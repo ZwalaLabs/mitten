@@ -1,0 +1,22 @@
+#!/bin/bash
+# Builds and installs the hands app, pairs it with Termux through a fresh token, and installs the phone command and pi notes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export JAVA_HOME="${HANDS_JAVA_HOME:-$(/usr/libexec/java_home -v 17)}"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+(cd hands && ./gradlew -q assembleDebug)
+adb install -r hands/build/outputs/apk/debug/hands-debug.apk
+TOKEN=$(openssl rand -hex 16)
+adb shell "run-as dev.irona.hands sh -c 'mkdir -p files && echo $TOKEN > files/token && chmod 600 files/token'"
+{
+  echo "umask 077; echo $TOKEN > ~/.phone_token; mkdir -p ~/work"
+  echo "cat > \$PREFIX/bin/phone <<'PHONE_EOF'"; cat phone/phone; echo "PHONE_EOF"
+  echo "cat > \$PREFIX/bin/irona-run <<'RUN_EOF'"; cat phone/irona-run; echo "RUN_EOF"
+  echo "cat > \$PREFIX/bin/irona-stop <<'STOP_EOF'"; cat phone/irona-stop; echo "STOP_EOF"
+  echo "chmod 700 \$PREFIX/bin/phone \$PREFIX/bin/irona-run \$PREFIX/bin/irona-stop"
+  echo "mkdir -p ~/.termux; touch ~/.termux/termux.properties; sed -i '/^allow-external-apps/d' ~/.termux/termux.properties; echo 'allow-external-apps = true' >> ~/.termux/termux.properties; termux-reload-settings 2>/dev/null"
+  echo "cat > ~/work/AGENTS.md <<'AGENTS_EOF'"; cat phone/AGENTS.md; echo "AGENTS_EOF"
+} | scripts/tmx.sh
+adb shell pm grant dev.irona.hands com.termux.permission.RUN_COMMAND || echo "grant the Termux permission from the Ask screen instead"
+adb shell cmd notification allow_listener dev.irona.hands/dev.irona.hands.NotifReader || echo "turn on notification access for Irona Hands in Settings"
+echo "installed. If this is the first install, turn on Irona Hands in Accessibility settings."

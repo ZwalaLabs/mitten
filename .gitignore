@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.DS_Store
+build/
+.gradle/
+local.properties
+*.apk
+.kotlin/
+
+# Demo videos and other media; large, kept out of git
+content/

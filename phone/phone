@@ -1,0 +1,38 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Reads and drives the phone's screen through the Irona Hands accessibility service.
+TOKEN=$(cat "$HOME/.phone_token" 2>/dev/null)
+call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -G "http://127.0.0.1:8765/$1" "${@:2}" || echo "error: hands service not reachable; is Irona Hands on in Accessibility settings?"; }
+case "${1:-}" in
+  screen|apps) call "$1" ;;
+  tap) call tap --data-urlencode "id=${2:-}" ;;
+  tapxy) call tapxy --data-urlencode "x=${2:-}" --data-urlencode "y=${3:-}" ;;
+  longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "id=${2:-}"; fi ;;
+  type) if [ $# -ge 3 ]; then call type --data-urlencode "id=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
+  swipe) call swipe --data-urlencode "dir=${2:-}" ;;
+  back|home|recents|notifications) call key --data-urlencode "k=$1" ;;
+  open) call open --data-urlencode "app=${*:2}" ;;
+  notifs) call notifs --data-urlencode "n=${2:-15}" ;;
+  ask) WAIT=200 call ask --data-urlencode "q=${*:2}" ;;
+  when) call when --data-urlencode "app=${2:-}" --data-urlencode "match=${3:-}" --data-urlencode "task=${*:4}" ;;
+  rules) call rules ;;
+  forget) call forget --data-urlencode "n=${2:-}" ;;
+  done) call done --data-urlencode "text=${*:2}" --data-urlencode "run=${RUN_ID:-}" ;;
+  *) cat <<'USAGE'
+phone screen            list what is on screen, one numbered element per line
+phone tap N             tap element N from the latest screen
+phone longpress N       long-press element N (or: phone longpress X Y)
+phone type N "text"     put text into input N (omit N to use the focused input)
+phone swipe up|down|left|right
+phone back | home | recents | notifications
+phone open NAME         open an app by name or package
+phone apps              list installed apps
+phone tapxy X Y         tap a screen coordinate (last resort)
+phone notifs [N]        the N most recent notifications, newest first (default 15)
+phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
+phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
+phone rules             list saved rules
+phone forget N          delete rule N
+Every action prints the new screen. Element numbers change after each action.
+USAGE
+  ;;
+esac

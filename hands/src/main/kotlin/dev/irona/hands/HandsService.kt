@@ -1,0 +1,445 @@
+package dev.irona.hands
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Bundle
+import android.util.DisplayMetrics
+import android.util.Log
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.TreeMap
+import kotlin.concurrent.thread
+
+class HandsService : AccessibilityService() {
+    companion object {
+        const val PORT = 8765
+        private const val STOPPED = "error: stopped by the user. Stop now and report what you had done."
+
+        @Volatile
+        var running = false
+
+        private const val MAX_LABEL = 120
+        private const val MAX_ABSORBED_PIECES = 4
+        private const val SETTLE_MS = 700L
+        private const val MAX_HEADERS = 50
+        private const val MAX_LINE = 8192
+        private val ACTIONS = setOf("/tap", "/tapxy", "/longpress", "/type", "/swipe", "/key", "/open")
+    }
+
+    @Volatile
+    private var server: ServerSocket? = null
+    private val nodes = ArrayList<AccessibilityNodeInfo>()
+    private val workers = java.util.concurrent.Executors.newFixedThreadPool(6)
+    private val bounds = ArrayList<Rect>()
+
+    override fun onServiceConnected() {
+        Agent.reset(this)
+        thread(name = "hands-server", isDaemon = true) { serve() }
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+    override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        running = false
+        runCatching { server?.close() }
+        super.onDestroy()
+    }
+
+    private fun serve() {
+        while (true) {
+            try {
+                ServerSocket().use { s ->
+                    s.reuseAddress = true
+                    s.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT), 8)
+                    server = s
+                    running = true
+                    while (!s.isClosed) {
+                        val c = try { s.accept() } catch (e: IOException) { if (s.isClosed) break else continue }
+                        // Several workers: `phone ask` waits minutes, and stop or done must still get through.
+                        workers.execute {
+                            c.use {
+                                runCatching {
+                                    it.soTimeout = 5000
+                                    handle(it)
+                                }.onFailure { e -> Log.w("hands", "request failed", e) }
+                            }
+                        }
+                    }
+                }
+                break
+            } catch (e: IOException) {
+                Log.e("hands", "could not listen on port $PORT, retrying", e)
+                running = false
+                Thread.sleep(5000)
+            }
+        }
+        running = false
+    }
+
+    private fun handle(c: Socket) {
+        val input = c.getInputStream().bufferedReader()
+        val requestLine = readLine(input) ?: return
+        var token = ""
+        for (n in 0 until MAX_HEADERS) {
+            val line = readLine(input)
+            if (line.isNullOrEmpty()) break
+            val i = line.indexOf(':')
+            if (i > 0 && line.substring(0, i).trim().equals("X-Token", ignoreCase = true)) {
+                token = line.substring(i + 1).trim()
+            }
+        }
+        val target = requestLine.split(" ").getOrElse(1) { "/" }
+        val path = target.substringBefore('?')
+        val params = parseQuery(target.substringAfter('?', ""))
+
+        // The token header keeps other apps and web pages on this phone from driving the screen through localhost.
+        val expected = readToken()
+        val authorised = expected != null &&
+            MessageDigest.isEqual(expected.toByteArray(), token.toByteArray())
+        var status = 200
+        val body = if (!authorised) {
+            status = 403
+            "error: bad or missing token"
+        } else {
+            try {
+                route(path, params)
+            } catch (e: RuntimeException) {
+                status = 500
+                "error: $e"
+            }
+        }
+        val bytes = (body + "\n").toByteArray()
+        val head = "HTTP/1.1 $status ${if (status == 200) "OK" else "Error"}\r\n" +
+            "Content-Type: text/plain; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        c.getOutputStream().apply {
+            write(head.toByteArray())
+            write(bytes)
+            flush()
+        }
+    }
+
+    private fun readLine(r: java.io.BufferedReader): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val ch = r.read()
+            if (ch == -1) return if (sb.isEmpty()) null else sb.toString()
+            if (ch == '\n'.code) return sb.toString().trimEnd('\r')
+            if (sb.length >= MAX_LINE) throw IOException("request line too long")
+            sb.append(ch.toChar())
+        }
+    }
+
+    private fun readToken(): String? = try {
+        File(filesDir, "token").takeIf { it.isFile }?.readLines()?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+    } catch (e: IOException) {
+        null
+    }
+
+    private fun parseQuery(query: String): Map<String, String> =
+        query.split("&").mapNotNull { pair ->
+            val i = pair.indexOf('=')
+            if (i <= 0) return@mapNotNull null
+            runCatching {
+                URLDecoder.decode(pair.substring(0, i), "UTF-8") to URLDecoder.decode(pair.substring(i + 1), "UTF-8")
+            }.getOrNull()
+        }.toMap()
+
+    private fun route(path: String, p: Map<String, String>): String = when (path) {
+        "/ask" -> if (Agent.stopped) STOPPED else Agent.ask(this, p["q"].orEmpty().ifBlank { "Continue?" }, 180)
+        "/done" -> { Agent.done(this, p["text"].orEmpty(), p["run"]?.toIntOrNull()); "ok" }
+        "/notifs" -> NotifReader.list(p.int("n").takeIf { it > 0 } ?: 15)
+        "/rules" -> Triggers.list(this)
+        "/forget" -> Triggers.remove(this, p.int("n"))
+        "/when" -> addRule(p)
+        "/apps" -> apps()
+        else -> synchronized(nodes) { screenRoute(path, p) }
+    }
+
+    private fun addRule(p: Map<String, String>): String {
+        val app = p["app"].orEmpty()
+        val match = p["match"].orEmpty()
+        val task = p["task"].orEmpty()
+        // A run steered by a malicious message could otherwise make itself permanent, so every rule needs the user's OK.
+        val q = "Save a rule? When ${app.ifBlank { "?" }}${if (match.isNotBlank()) " says \"$match\"" else ""}: $task"
+        if (Agent.ask(this, q, 180) != "approved") return "error: the user did not approve this rule"
+        return Triggers.add(this, app, match, task)
+    }
+
+    private fun screenRoute(path: String, p: Map<String, String>): String {
+        if (Agent.stopped && path in ACTIONS) return STOPPED
+        // While a question is open only the user may answer it; the agent must not tap its own Approve button.
+        if (Agent.waiting && path in ACTIONS) return "error: waiting for the user's answer"
+        describe(path, p)?.let { Agent.note(it) }
+        if (path in ACTIONS) {
+            moveSheet()
+            if (Agent.stopped) return STOPPED
+        }
+        return when (path) {
+            "/screen" -> screen()
+            "/tap" -> then(tap(p.int("id")))
+            "/tapxy" -> then(if (gestureTap(p.int("x"), p.int("y"))) "tapped" else "error: tap failed")
+            "/longpress" -> then(longPress(p))
+            "/type" -> then(type(p["id"], p["text"]))
+            "/swipe" -> then(swipe(p["dir"].orEmpty()))
+            "/key" -> then(key(p["k"].orEmpty()))
+            "/open" -> then(open(p["app"].orEmpty()))
+            else -> "error: unknown command $path"
+        }
+    }
+
+    private fun moveSheet() {
+        val sheet = Agent.sheet ?: return
+        // Someone who opened the sheet mid-run gets a moment to read it or press stop before the agent's taps close it.
+        if (sheet.userOpened) {
+            val until = System.currentTimeMillis() + 5_000
+            while (Agent.sheet === sheet && !Agent.stopped && System.currentTimeMillis() < until) Thread.sleep(200)
+            if (Agent.stopped) return
+        }
+        Agent.sheet?.close?.invoke()
+        Thread.sleep(400)
+    }
+
+    private fun describe(path: String, p: Map<String, String>): String? {
+        fun el(): String = p.int("id").takeIf { it in 1..nodes.size }?.let { label(nodes[it - 1]) }.orEmpty()
+        return when (path) {
+            "/screen" -> "looking at the screen"
+            "/tap" -> el().let { if (it.isEmpty()) "tapping" else "tapping \u201c$it\u201d" }
+            "/tapxy" -> "tapping"
+            "/longpress" -> el().let { if (it.isEmpty()) "pressing and holding" else "holding \u201c$it\u201d" }
+            "/type" -> "typing"
+            "/swipe" -> "scrolling"
+            "/key" -> "going ${p["k"].orEmpty()}"
+            "/open" -> "opening ${p["app"].orEmpty()}"
+            else -> null
+        }
+    }
+
+    private fun Map<String, String>.int(key: String): Int = this[key]?.trim()?.toIntOrNull() ?: -1
+
+    private fun longPress(p: Map<String, String>): String {
+        if (p.containsKey("x")) return if (gestureHold(p.int("x"), p.int("y"))) "long-pressed" else "error: long press failed"
+        val id = p.int("id")
+        if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
+        var t: AccessibilityNodeInfo? = nodes[id - 1]
+        while (t != null) {
+            if (t.isLongClickable && t.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return "long-pressed [$id]"
+            t = t.parent
+        }
+        val r = bounds[id - 1]
+        return if (gestureHold(r.centerX(), r.centerY())) "long-pressed [$id]" else "error: long press failed"
+    }
+
+    private fun gestureHold(x: Int, y: Int): Boolean {
+        if (x < 0 || y < 0) return false
+        return gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, 900)
+    }
+
+    private fun then(result: String): String {
+        if (result.startsWith("error")) return result
+        Thread.sleep(SETTLE_MS)
+        return result + "\n" + screen()
+    }
+
+    private fun realMetrics(): DisplayMetrics = DisplayMetrics().also {
+        @Suppress("DEPRECATION")
+        (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(it)
+    }
+
+    private fun screen(): String {
+        nodes.clear()
+        bounds.clear()
+        val root = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName != packageName }?.root
+            ?: rootInActiveWindow ?: return "screen unavailable (no active window)"
+        val dm = realMetrics()
+        val sb = StringBuilder("app: ${root.packageName} | screen ${dm.widthPixels}x${dm.heightPixels}\n")
+        walk(root, false, sb, 0)
+        if (nodes.isEmpty()) sb.append("(no readable elements)")
+        return sb.toString().trim()
+    }
+
+    private fun walk(n: AccessibilityNodeInfo?, absorbed: Boolean, sb: StringBuilder, depth: Int) {
+        if (n == null || depth > 60) return
+        var childAbsorbed = absorbed
+        if (n.isVisibleToUser) {
+            val own = label(n)
+            val tappable = n.isClickable || n.isCheckable || n.isLongClickable
+            if (tappable || n.isEditable) {
+                var text = own
+                childAbsorbed = false
+                if (text.isEmpty() && tappable) {
+                    val pieces = ArrayList<String>()
+                    collect(n, pieces, 0)
+                    if (pieces.size <= MAX_ABSORBED_PIECES) {
+                        text = clip(pieces.joinToString(" · "))
+                        childAbsorbed = true
+                    }
+                }
+                emit(n, text, sb)
+            } else if (n.isScrollable) {
+                emit(n, own, sb)
+                childAbsorbed = false
+            } else if (own.isNotEmpty() && !absorbed) {
+                emit(n, own, sb)
+            }
+        }
+        for (i in 0 until n.childCount) walk(n.getChild(i), childAbsorbed, sb, depth + 1)
+    }
+
+    private fun collect(n: AccessibilityNodeInfo, pieces: MutableList<String>, depth: Int) {
+        if (depth > 12 || pieces.size > MAX_ABSORBED_PIECES) return
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            if (!c.isVisibleToUser || c.isClickable || c.isCheckable || c.isEditable) continue
+            label(c).takeIf { it.isNotEmpty() }?.let { pieces.add(it) }
+            collect(c, pieces, depth + 1)
+        }
+    }
+
+    private fun emit(n: AccessibilityNodeInfo, text: String, sb: StringBuilder) {
+        nodes.add(n)
+        bounds.add(Rect().also { n.getBoundsInScreen(it) })
+        sb.append('[').append(nodes.size).append("] ").append(role(n))
+        val viewId = n.viewIdResourceName
+        if (text.isNotEmpty()) {
+            sb.append(" \"").append(text).append('"')
+        } else if (viewId != null) {
+            sb.append(" #").append(viewId.substringAfterLast('/'))
+        }
+        if (n.isCheckable) sb.append(if (n.isChecked) " ON" else " OFF")
+        if (n.isSelected) sb.append(" selected")
+        if (n.isScrollable) sb.append(" scrollable")
+        if (n.isEditable && n.isFocused) sb.append(" focused")
+        if (!n.isEnabled) sb.append(" disabled")
+        sb.append('\n')
+    }
+
+    private fun role(n: AccessibilityNodeInfo): String {
+        val c = n.className?.toString().orEmpty()
+        return when {
+            n.isEditable -> "input"
+            n.isCheckable -> if ("Radio" in c) "radio" else if ("CheckBox" in c) "checkbox" else "switch"
+            n.isClickable || n.isLongClickable -> "button"
+            n.isScrollable -> "list"
+            else -> "text"
+        }
+    }
+
+    private fun label(n: AccessibilityNodeInfo): String {
+        if (n.isPassword) return "(password field)"
+        val raw = n.text?.takeIf { it.isNotEmpty() } ?: n.contentDescription ?: return ""
+        val s = clip(raw.toString().replace(Regex("\\s+"), " ").trim())
+        return if (n.isEditable && n.isShowingHintText) "(hint) $s" else s
+    }
+
+    private fun clip(s: String): String = if (s.length > MAX_LABEL) s.substring(0, MAX_LABEL) + "…" else s
+
+    private fun tap(id: Int): String {
+        if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
+        var t: AccessibilityNodeInfo? = nodes[id - 1]
+        while (t != null) {
+            if (t.isClickable) {
+                if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "tapped [$id]"
+                break
+            }
+            t = t.parent
+        }
+        val r = bounds[id - 1]
+        return if (gestureTap(r.centerX(), r.centerY())) "tapped [$id]" else "error: tap failed"
+    }
+
+    private fun gestureTap(x: Int, y: Int): Boolean {
+        if (x < 0 || y < 0) return false
+        return gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, 60)
+    }
+
+    private fun gesture(path: Path, durationMs: Long): Boolean {
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build()
+        val ok = dispatchGesture(g, null, null)
+        Thread.sleep(durationMs + 100)
+        return ok
+    }
+
+    private fun swipe(dir: String): String {
+        val dm = realMetrics()
+        val cx = dm.widthPixels / 2f
+        val cy = dm.heightPixels / 2f
+        val dx = dm.widthPixels * 0.3f
+        val dy = dm.heightPixels * 0.22f
+        val path = Path()
+        when (dir) {
+            "up" -> { path.moveTo(cx, cy + dy); path.lineTo(cx, cy - dy) }
+            "down" -> { path.moveTo(cx, cy - dy); path.lineTo(cx, cy + dy) }
+            "left" -> { path.moveTo(cx + dx, cy); path.lineTo(cx - dx, cy) }
+            "right" -> { path.moveTo(cx - dx, cy); path.lineTo(cx + dx, cy) }
+            else -> return "error: swipe needs up, down, left or right"
+        }
+        return if (gesture(path, 300)) "swiped $dir" else "error: swipe failed"
+    }
+
+    private fun type(idParam: String?, text: String?): String {
+        if (text == null) return "error: type needs text"
+        val target = if (idParam != null) {
+            val id = idParam.trim().toIntOrNull() ?: return "error: bad element number"
+            if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
+            nodes[id - 1]
+        } else {
+            rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        } ?: return "error: no focused input; give an element number"
+        if (target.isPassword) return "error: refusing to type into a password field; ask the user to do it"
+        if (!target.isEditable) return "error: that element is not a text input"
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) "typed" else "error: typing failed"
+    }
+
+    private fun key(k: String): String {
+        val action = when (k) {
+            "back" -> GLOBAL_ACTION_BACK
+            "home" -> GLOBAL_ACTION_HOME
+            "recents" -> GLOBAL_ACTION_RECENTS
+            "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
+            else -> return "error: unknown key $k"
+        }
+        return if (performGlobalAction(action)) "pressed $k" else "error: $k failed"
+    }
+
+    private fun launchable(): Map<String, String> {
+        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
+        for (ri in packageManager.queryIntentActivities(main, 0)) {
+            apps[ri.loadLabel(packageManager).toString()] = ri.activityInfo.packageName
+        }
+        return apps
+    }
+
+    private fun apps(): String = launchable().entries.joinToString("\n") { "${it.key} (${it.value})" }
+
+    private fun open(app: String): String {
+        val want = app.trim().lowercase()
+        if (want.isEmpty()) return "error: open needs an app name"
+        val all = launchable()
+        val pkg = all.entries.firstOrNull { it.key.lowercase() == want || it.value == want }?.value
+            ?: all.entries.firstOrNull { want in it.key.lowercase() }?.value
+        val launch = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
+            ?: return "error: no app matching \"$app\"; run `phone apps`"
+        startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "opened $pkg"
+    }
+}
