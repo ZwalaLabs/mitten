@@ -26,6 +26,8 @@ import kotlin.concurrent.thread
 class HandsService : AccessibilityService() {
     companion object {
         const val PORT = 8765
+        private const val WAITING = "error: waiting for the user's answer"
+        private const val MAX_TASK = 200
         private const val STOPPED = "error: stopped by the user. Stop now and report what you had done."
 
         @Volatile
@@ -35,8 +37,16 @@ class HandsService : AccessibilityService() {
         private const val MAX_ABSORBED_PIECES = 4
         private const val SETTLE_MS = 700L
         private const val MAX_HEADERS = 50
-        private const val MAX_LINE = 8192
-        private val ACTIONS = setOf("/tap", "/tapxy", "/longpress", "/type", "/swipe", "/key", "/open")
+        private const val MAX_LINE = 65536
+        private val ACTIONS = setOf("/tap", "/tapxy", "/longpress", "/type", "/swipe", "/key", "/open", "/do", "/intent", "/link", "/wait")
+        private const val MAX_STEPS = 10
+        private const val TARGET_WAIT_MS = 3000L
+        private const val POLL_MS = 250L
+        private const val MAX_STEP_WAIT_S = 10
+        // Well inside phone's 60 s curl limit, so a batch never outlives the call that started it.
+        private const val BATCH_MS = 25_000L
+        private val NOT_IN_BATCH = setOf("ask", "done", "when", "remember", "forget", "intent", "link")
+        private const val NO_RUN = "error: no task is running"
     }
 
     @Volatile
@@ -44,6 +54,14 @@ class HandsService : AccessibilityService() {
     private val nodes = ArrayList<AccessibilityNodeInfo>()
     private val workers = java.util.concurrent.Executors.newFixedThreadPool(6)
     private val bounds = ArrayList<Rect>()
+    private val texts = ArrayList<String>()
+    private var shown = ""
+
+    @Volatile
+    private var batchEnd = 0L
+
+    @Volatile
+    private var batchInRun = false
 
     override fun onServiceConnected() {
         Agent.reset(this)
@@ -57,6 +75,7 @@ class HandsService : AccessibilityService() {
     override fun onDestroy() {
         running = false
         runCatching { server?.close() }
+        workers.shutdownNow()
         super.onDestroy()
     }
 
@@ -93,10 +112,11 @@ class HandsService : AccessibilityService() {
 
     private fun handle(c: Socket) {
         val input = c.getInputStream().bufferedReader()
-        val requestLine = readLine(input) ?: return
+        val deadline = System.currentTimeMillis() + 5000
+        val requestLine = readLine(input, deadline) ?: return
         var token = ""
         for (n in 0 until MAX_HEADERS) {
-            val line = readLine(input)
+            val line = readLine(input, deadline)
             if (line.isNullOrEmpty()) break
             val i = line.indexOf(':')
             if (i > 0 && line.substring(0, i).trim().equals("X-Token", ignoreCase = true)) {
@@ -105,7 +125,9 @@ class HandsService : AccessibilityService() {
         }
         val target = requestLine.split(" ").getOrElse(1) { "/" }
         val path = target.substringBefore('?')
-        val params = parseQuery(target.substringAfter('?', ""))
+        val pairs = parseQuery(target.substringAfter('?', ""))
+        val params = pairs.toMap()
+        val steps = pairs.filter { it.first == "s" }.map { it.second }
 
         // The token header keeps other apps and web pages on this phone from driving the screen through localhost.
         val expected = readToken()
@@ -117,7 +139,7 @@ class HandsService : AccessibilityService() {
             "error: bad or missing token"
         } else {
             try {
-                route(path, params)
+                route(path, params, steps)
             } catch (e: RuntimeException) {
                 status = 500
                 "error: $e"
@@ -133,9 +155,10 @@ class HandsService : AccessibilityService() {
         }
     }
 
-    private fun readLine(r: java.io.BufferedReader): String? {
+    private fun readLine(r: java.io.BufferedReader, deadline: Long): String? {
         val sb = StringBuilder()
         while (true) {
+            if (System.currentTimeMillis() > deadline) throw IOException("request too slow")
             val ch = r.read()
             if (ch == -1) return if (sb.isEmpty()) null else sb.toString()
             if (ch == '\n'.code) return sb.toString().trimEnd('\r')
@@ -150,54 +173,61 @@ class HandsService : AccessibilityService() {
         null
     }
 
-    private fun parseQuery(query: String): Map<String, String> =
+    private fun parseQuery(query: String): List<Pair<String, String>> =
         query.split("&").mapNotNull { pair ->
             val i = pair.indexOf('=')
             if (i <= 0) return@mapNotNull null
             runCatching {
                 URLDecoder.decode(pair.substring(0, i), "UTF-8") to URLDecoder.decode(pair.substring(i + 1), "UTF-8")
             }.getOrNull()
-        }.toMap()
+        }
 
-    private fun route(path: String, p: Map<String, String>): String = when (path) {
-        "/ask" -> if (Agent.stopped) STOPPED else Agent.ask(this, p["q"].orEmpty().ifBlank { "Continue?" }, 180)
+    private fun route(path: String, p: Map<String, String>, steps: List<String>): String = when (path) {
+        "/ask" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else Agent.ask(this, p["q"].orEmpty().ifBlank { "Continue?" }, 180)
         "/done" -> { Agent.done(this, p["text"].orEmpty(), p["run"]?.toIntOrNull()); "ok" }
         "/notifs" -> NotifReader.list(p.int("n").takeIf { it > 0 } ?: 15)
         "/rules" -> Triggers.list(this)
         "/forget" -> Triggers.remove(this, p.int("n"))
-        "/when" -> addRule(p)
+        "/when" -> if (!Agent.running) NO_RUN else addRule(p)
         "/apps" -> apps()
-        else -> synchronized(nodes) { screenRoute(path, p) }
+        else -> synchronized(nodes) { screenRoute(path, p, steps) }
     }
 
     private fun addRule(p: Map<String, String>): String {
         val app = p["app"].orEmpty()
         val match = p["match"].orEmpty()
         val task = p["task"].orEmpty()
+        // The approval prompt has to show the whole rule, so rules stay short.
+        if (task.length > MAX_TASK || match.length > 60) return "error: keep the task under $MAX_TASK characters and the words under 60"
         // A run steered by a malicious message could otherwise make itself permanent, so every rule needs the user's OK.
         val q = "Save a rule? When ${app.ifBlank { "?" }}${if (match.isNotBlank()) " says \"$match\"" else ""}: $task"
-        if (Agent.ask(this, q, 180) != "approved") return "error: the user did not approve this rule"
+        if (Agent.ask(this, q.replace(Regex("\\s+"), " "), 180) != "approved") return "error: the user did not approve this rule"
         return Triggers.add(this, app, match, task)
     }
 
-    private fun screenRoute(path: String, p: Map<String, String>): String {
-        if (Agent.stopped && path in ACTIONS) return STOPPED
+    private fun screenRoute(path: String, p: Map<String, String>, steps: List<String>): String {
+        if (Agent.halted() && path in ACTIONS) return STOPPED
         // While a question is open only the user may answer it; the agent must not tap its own Approve button.
-        if (Agent.waiting && path in ACTIONS) return "error: waiting for the user's answer"
+        if (Agent.waiting && path in ACTIONS) return WAITING
         describe(path, p)?.let { Agent.note(it) }
         if (path in ACTIONS) {
             moveSheet()
-            if (Agent.stopped) return STOPPED
+            if (Agent.halted()) return STOPPED
+            if (Agent.waiting) return WAITING
         }
         return when (path) {
             "/screen" -> screen()
-            "/tap" -> then(tap(p.int("id")))
+            "/tap" -> then(pick(p) { tap(it) })
             "/tapxy" -> then(if (gestureTap(p.int("x"), p.int("y"))) "tapped" else "error: tap failed")
-            "/longpress" -> then(longPress(p))
-            "/type" -> then(type(p["id"], p["text"]))
+            "/longpress" -> then(
+                if (p.containsKey("x")) { if (gestureHold(p.int("x"), p.int("y"))) "long-pressed" else "error: long press failed" }
+                else pick(p) { longPress(it) },
+            )
+            "/type" -> then(if (p.containsKey("sel") || p.containsKey("id")) pick(p) { type(it, p["text"]) } else type(null, p["text"]))
             "/swipe" -> then(swipe(p["dir"].orEmpty()))
             "/key" -> then(key(p["k"].orEmpty()))
             "/open" -> then(open(p["app"].orEmpty()))
+            "/do" -> batch(steps)
             else -> "error: unknown command $path"
         }
     }
@@ -207,15 +237,18 @@ class HandsService : AccessibilityService() {
         // Someone who opened the sheet mid-run gets a moment to read it or press stop before the agent's taps close it.
         if (sheet.userOpened) {
             val until = System.currentTimeMillis() + 5_000
-            while (Agent.sheet === sheet && !Agent.stopped && System.currentTimeMillis() < until) Thread.sleep(200)
-            if (Agent.stopped) return
+            while (Agent.sheet === sheet && !Agent.halted() && System.currentTimeMillis() < until) Thread.sleep(200)
+            if (Agent.halted()) return
         }
         Agent.sheet?.close?.invoke()
         Thread.sleep(400)
     }
 
     private fun describe(path: String, p: Map<String, String>): String? {
-        fun el(): String = p.int("id").takeIf { it in 1..nodes.size }?.let { label(nodes[it - 1]) }.orEmpty()
+        fun el(): String {
+            val t = target(p["sel"] ?: p["id"] ?: return "")
+            return if (t.num > 0) t.num.takeIf { it <= nodes.size }?.let { label(nodes[it - 1]) }.orEmpty() else t.id ?: t.text
+        }
         return when (path) {
             "/screen" -> "looking at the screen"
             "/tap" -> el().let { if (it.isEmpty()) "tapping" else "tapping \u201c$it\u201d" }
@@ -223,21 +256,26 @@ class HandsService : AccessibilityService() {
             "/longpress" -> el().let { if (it.isEmpty()) "pressing and holding" else "holding \u201c$it\u201d" }
             "/type" -> "typing"
             "/swipe" -> "scrolling"
-            "/key" -> "going ${p["k"].orEmpty()}"
+            "/key" -> when (val k = p["k"].orEmpty()) {
+                "back", "home" -> "going $k"
+                else -> "opening $k"
+            }
             "/open" -> "opening ${p["app"].orEmpty()}"
+            "/do" -> "working through a few steps"
             else -> null
         }
     }
 
     private fun Map<String, String>.int(key: String): Int = this[key]?.trim()?.toIntOrNull() ?: -1
 
-    private fun longPress(p: Map<String, String>): String {
-        if (p.containsKey("x")) return if (gestureHold(p.int("x"), p.int("y"))) "long-pressed" else "error: long press failed"
-        val id = p.int("id")
+    private fun longPress(id: Int): String {
         if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
         var t: AccessibilityNodeInfo? = nodes[id - 1]
         while (t != null) {
-            if (t.isLongClickable && t.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return "long-pressed [$id]"
+            if (t.isLongClickable) {
+                Agent.injected()
+                if (t.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return "long-pressed [$id]"
+            }
             t = t.parent
         }
         val r = bounds[id - 1]
@@ -263,13 +301,15 @@ class HandsService : AccessibilityService() {
     private fun screen(): String {
         nodes.clear()
         bounds.clear()
+        texts.clear()
         val root = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName != packageName }?.root
-            ?: rootInActiveWindow ?: return "screen unavailable (no active window)"
+            ?: rootInActiveWindow ?: return "screen unavailable (no active window)".also { shown = it }
         val dm = realMetrics()
         val sb = StringBuilder("app: ${root.packageName} | screen ${dm.widthPixels}x${dm.heightPixels}\n")
         walk(root, false, sb, 0)
         if (nodes.isEmpty()) sb.append("(no readable elements)")
-        return sb.toString().trim()
+        shown = sb.toString().trim()
+        return shown
     }
 
     private fun walk(n: AccessibilityNodeInfo?, absorbed: Boolean, sb: StringBuilder, depth: Int) {
@@ -313,6 +353,7 @@ class HandsService : AccessibilityService() {
     private fun emit(n: AccessibilityNodeInfo, text: String, sb: StringBuilder) {
         nodes.add(n)
         bounds.add(Rect().also { n.getBoundsInScreen(it) })
+        texts.add(text)
         sb.append('[').append(nodes.size).append("] ").append(role(n))
         val viewId = n.viewIdResourceName
         if (text.isNotEmpty()) {
@@ -353,6 +394,7 @@ class HandsService : AccessibilityService() {
         var t: AccessibilityNodeInfo? = nodes[id - 1]
         while (t != null) {
             if (t.isClickable) {
+                Agent.injected()
                 if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "tapped [$id]"
                 break
             }
@@ -370,8 +412,10 @@ class HandsService : AccessibilityService() {
     private fun gesture(path: Path, durationMs: Long): Boolean {
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build()
+        Agent.injected()
         val ok = dispatchGesture(g, null, null)
         Thread.sleep(durationMs + 100)
+        Agent.injected()
         return ok
     }
 
@@ -392,10 +436,9 @@ class HandsService : AccessibilityService() {
         return if (gesture(path, 300)) "swiped $dir" else "error: swipe failed"
     }
 
-    private fun type(idParam: String?, text: String?): String {
+    private fun type(id: Int?, text: String?): String {
         if (text == null) return "error: type needs text"
-        val target = if (idParam != null) {
-            val id = idParam.trim().toIntOrNull() ?: return "error: bad element number"
+        val target = if (id != null) {
             if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
             nodes[id - 1]
         } else {
@@ -417,7 +460,206 @@ class HandsService : AccessibilityService() {
             "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
             else -> return "error: unknown key $k"
         }
+        Agent.injected()
         return if (performGlobalAction(action)) "pressed $k" else "error: $k failed"
+    }
+
+    private class Target(val num: Int = -1, val id: String? = null, val text: String = "")
+
+    private fun target(raw: String, quoted: Boolean = false): Target {
+        val s = raw.trim()
+        if (quoted) return Target(text = s)
+        if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) return Target(text = s.substring(1, s.length - 1))
+        s.toIntOrNull()?.let { return Target(num = it) }
+        if (s.length > 1 && s.startsWith('#')) return Target(id = s.substring(1))
+        return Target(text = s)
+    }
+
+    private fun norm(s: String) = s.removePrefix("(hint) ").replace(Regex("\\s+"), " ").trim().lowercase()
+
+    // Returns a 0-based index into nodes, or an error. Text and #id selectors read the current screen first.
+    private fun locate(t: Target, exactOnly: Boolean): Any {
+        if (t.num > 0 || (t.id == null && t.text.isBlank())) {
+            return if (t.num in 1..nodes.size) t.num - 1 else "error: no element [${t.num}]; run `phone screen` first"
+        }
+        screen()
+        val want = norm(t.text)
+        val exact = if (t.id != null) {
+            nodes.indices.filter { nodes[it].viewIdResourceName?.substringAfterLast('/') == t.id }
+        } else {
+            nodes.indices.filter { i -> norm(texts[i]) == want || texts[i].split(" · ").any { norm(it) == want } }
+        }
+        val partial = exact.isEmpty() && t.id == null && !exactOnly
+        val hits = if (partial) nodes.indices.filter { want in norm(texts[it]) } else exact
+        val what = t.id?.let { "#$it" } ?: "\"${t.text}\""
+        // A page title often repeats the label of the row that opened it; the one you can act on wins.
+        val acts = hits.filter { nodes[it].run { isClickable || isCheckable || isLongClickable || isEditable } }
+        return when {
+            hits.size == 1 -> hits[0]
+            acts.size == 1 && !partial -> acts[0]
+            hits.isEmpty() -> "error: nothing on screen matches $what"
+            else -> "error: ${hits.size} elements match $what: " +
+                hits.take(8).joinToString(", ") { "[${it + 1}] \"${texts[it]}\"" } + "; use a number or a longer label"
+        }
+    }
+
+    private fun pick(p: Map<String, String>, act: (Int) -> String): String {
+        val raw = p["sel"] ?: p["id"] ?: return "error: give an element number, \"text\" or #viewId"
+        val t = target(raw)
+        val r = locate(t, exactOnly = false)
+        val out = if (r is Int) act(r + 1) else r as String
+        // A label or #id lookup re-reads the screen, so an error must show it: numbers always refer to the last printed screen.
+        return if (t.num > 0 || !out.startsWith("error")) out else "$out\n$shown"
+    }
+
+    private fun guard(): String? = when {
+        Agent.halted() -> STOPPED
+        Agent.waiting -> WAITING
+        batchInRun && !Agent.running -> "error: the task has ended"
+        batchEnd > 0 && System.currentTimeMillis() > batchEnd -> "error: phone do ran out of time"
+        else -> null
+    }
+
+    private fun pause(ms: Long): String? {
+        val until = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < until) {
+            guard()?.let { return it }
+            Thread.sleep(minOf(POLL_MS, until - System.currentTimeMillis()).coerceAtLeast(0))
+        }
+        return guard()
+    }
+
+    // Only exact matches count while waiting, so `tap "Delete"` can never land on "Delete all".
+    private fun waitFor(t: Target, act: (Int) -> String): String {
+        val until = System.currentTimeMillis() + TARGET_WAIT_MS
+        while (true) {
+            guard()?.let { return it }
+            val r = locate(t, exactOnly = true)
+            if (r is Int) return act(r + 1)
+            if ((r as String).contains(" elements match ") || System.currentTimeMillis() >= until) return r
+            Thread.sleep(POLL_MS)
+        }
+    }
+
+    private fun tokens(step: String): List<Pair<String, Boolean>> {
+        val out = ArrayList<Pair<String, Boolean>>()
+        var i = 0
+        while (i < step.length) {
+            val c = step[i]
+            when {
+                c.isWhitespace() -> i++
+                c == '"' || c == '\'' -> {
+                    val end = step.indexOf(c, i + 1).let { if (it < 0) step.length else it }
+                    out.add(step.substring(i + 1, end) to true)
+                    i = end + 1
+                }
+                else -> {
+                    var end = i
+                    while (end < step.length && !step[end].isWhitespace()) end++
+                    out.add(step.substring(i, end) to false)
+                    i = end
+                }
+            }
+        }
+        return out
+    }
+
+    private fun check(t: List<Pair<String, Boolean>>, first: Boolean): String? {
+        val verb = t.firstOrNull()?.first?.lowercase() ?: return "empty step"
+        val n = t.size - 1
+        val numbered = verb in setOf("tap", "longpress") || (verb == "type" && n == 2)
+        if (!first && numbered && n >= 1 && target(t[1].first, t[1].second).num > 0) {
+            return "use a \"label\" or #viewId after the first step; numbers change"
+        }
+        return when (verb) {
+            in NOT_IN_BATCH -> "phone $verb is not allowed inside phone do; run it on its own"
+            "tap", "longpress", "expect" -> if (n == 1) null else "$verb needs one target"
+            "type" -> if (n in 1..2) null else "type needs \"text\" or a target and \"text\""
+            "swipe" -> if (n == 1) null else "swipe needs up, down, left or right"
+            "back", "home", "recents", "notifications" -> if (n == 0) null else "$verb takes no arguments"
+            "open" -> if (n >= 1) null else "open needs an app name"
+            "wait" -> if (n == 1 && t[1].first.toDoubleOrNull()?.let { it > 0 && it <= MAX_STEP_WAIT_S } == true) null
+                else "wait needs a number of seconds up to $MAX_STEP_WAIT_S"
+            else -> "unknown step $verb"
+        }
+    }
+
+    private fun step(t: List<Pair<String, Boolean>>): String {
+        val verb = t[0].first.lowercase()
+        fun tgt(i: Int) = target(t[i].first, t[i].second)
+        val r = when (verb) {
+            "tap" -> waitFor(tgt(1)) { tap(it) }
+            "longpress" -> waitFor(tgt(1)) { longPress(it) }
+            "type" -> if (t.size == 3) waitFor(tgt(1)) { type(it, t[2].first) } else typeFocused(t[1].first)
+            "swipe" -> swipe(t[1].first)
+            "back", "home", "recents", "notifications" -> key(verb)
+            "open" -> open(t.drop(1).joinToString(" ") { it.first })
+            "wait" -> return pause((t[1].first.toDouble() * 1000).toLong()) ?: "ok"
+            "expect" -> return expect(t[1].first)
+            else -> "error: unknown step $verb"
+        }
+        if (r.startsWith("error")) return r
+        return pause(SETTLE_MS) ?: "ok"
+    }
+
+    private fun typeFocused(text: String): String {
+        val until = System.currentTimeMillis() + TARGET_WAIT_MS
+        while (true) {
+            guard()?.let { return it }
+            if (rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) != null || System.currentTimeMillis() >= until) {
+                return type(null, text)
+            }
+            Thread.sleep(POLL_MS)
+        }
+    }
+
+    // Mid-transition there can briefly be no active window to read.
+    private fun finalScreen(): String {
+        repeat(8) {
+            val s = screen()
+            if (!s.startsWith("screen unavailable")) return s
+            Thread.sleep(POLL_MS)
+        }
+        return screen()
+    }
+
+    private fun expect(text: String): String {
+        val word = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(text.trim()) + "(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+        val until = System.currentTimeMillis() + TARGET_WAIT_MS
+        while (true) {
+            guard()?.let { return it }
+            if (word.containsMatchIn(screen().substringAfter('\n', ""))) return "ok"
+            if (System.currentTimeMillis() >= until) return "error: \"$text\" is not on screen"
+            Thread.sleep(POLL_MS)
+        }
+    }
+
+    private fun batch(steps: List<String>): String {
+        if (steps.isEmpty()) return "error: phone do needs steps, each as its own quoted argument"
+        if (steps.size > MAX_STEPS) return "error: phone do takes at most $MAX_STEPS steps"
+        val parsed = steps.map { tokens(it) }
+        parsed.forEachIndexed { i, t -> check(t, i == 0)?.let { return "error: step ${i + 1} (${steps[i]}): $it; nothing was done" } }
+        val out = StringBuilder()
+        batchInRun = Agent.running
+        batchEnd = System.currentTimeMillis() + BATCH_MS
+        try {
+            for ((i, t) in parsed.withIndex()) {
+                val r = guard() ?: run {
+                    Agent.note("step ${i + 1} of ${steps.size}: ${steps[i]}")
+                    step(t)
+                }
+                out.append(i + 1).append(". ").append(steps[i]).append(": ").append(r).append('\n')
+                if (r == STOPPED || r == WAITING || (batchInRun && !Agent.running)) return out.toString().trim()
+                if (r.startsWith("error")) {
+                    out.append("stopped at step ${i + 1}\n")
+                    break
+                }
+            }
+        } finally {
+            batchEnd = 0L
+            batchInRun = false
+        }
+        return out.append(finalScreen()).toString()
     }
 
     private fun launchable(): Map<String, String> {

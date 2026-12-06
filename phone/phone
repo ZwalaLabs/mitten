@@ -1,27 +1,33 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Reads and drives the phone's screen through the Irona Hands accessibility service.
+# Reads and drives the phone's screen through the Ask agent accessibility service.
 TOKEN=$(cat "$HOME/.phone_token" 2>/dev/null)
-call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -G "http://127.0.0.1:8765/$1" "${@:2}" || echo "error: hands service not reachable; is Irona Hands on in Accessibility settings?"; }
+call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -G "http://127.0.0.1:8765/$1" "${@:2}" || echo "error: hands service not reachable; is Ask agent on in Accessibility settings?"; }
 case "${1:-}" in
   screen|apps) call "$1" ;;
-  tap) call tap --data-urlencode "id=${2:-}" ;;
+  tap) call tap --data-urlencode "sel=${2:-}" ;;
   tapxy) call tapxy --data-urlencode "x=${2:-}" --data-urlencode "y=${3:-}" ;;
-  longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "id=${2:-}"; fi ;;
-  type) if [ $# -ge 3 ]; then call type --data-urlencode "id=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
+  longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "sel=${2:-}"; fi ;;
+  type) if [ $# -ge 3 ]; then call type --data-urlencode "sel=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
   swipe) call swipe --data-urlencode "dir=${2:-}" ;;
   back|home|recents|notifications) call key --data-urlencode "k=$1" ;;
   open) call open --data-urlencode "app=${*:2}" ;;
+  do) steps=(); for s in "${@:2}"; do steps+=(--data-urlencode "s=$s"); done; WAIT=60 call do "${steps[@]}" ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
   ask) WAIT=200 call ask --data-urlencode "q=${*:2}" ;;
-  when) call when --data-urlencode "app=${2:-}" --data-urlencode "match=${3:-}" --data-urlencode "task=${*:4}" ;;
+  when) WAIT=200 call when --data-urlencode "app=${2:-}" --data-urlencode "match=${3:-}" --data-urlencode "task=${*:4}" ;;
   rules) call rules ;;
   forget) call forget --data-urlencode "n=${2:-}" ;;
   done) call done --data-urlencode "text=${*:2}" --data-urlencode "run=${RUN_ID:-}" ;;
   *) cat <<'USAGE'
 phone screen            list what is on screen, one numbered element per line
-phone tap N             tap element N from the latest screen
-phone longpress N       long-press element N (or: phone longpress X Y)
-phone type N "text"     put text into input N (omit N to use the focused input)
+phone tap T             tap a target: element number N, exact "label" or #viewId
+phone longpress T       long-press a target (or: phone longpress X Y)
+phone type T "text"     put text into input T (omit T to use the focused input)
+phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
+                        tap T, longpress T, type [T] "text", swipe DIR, back, home,
+                        recents, notifications, open NAME, wait SECONDS, expect "text"
+                        each step waits up to 3 s for an exact label; stops at the first miss
+                        or after 25 s; a number T works only in the first step
 phone swipe up|down|left|right
 phone back | home | recents | notifications
 phone open NAME         open an app by name or package
@@ -33,6 +39,7 @@ phone when APP "words" "task"   save a rule: when a notification from APP (or "a
 phone rules             list saved rules
 phone forget N          delete rule N
 Every action prints the new screen. Element numbers change after each action.
+A label matches exactly (any case); a part of a label matches only if one element has it.
 USAGE
   ;;
 esac

@@ -17,7 +17,7 @@ class NotifReader : NotificationListenerService() {
         var connected = false
 
         fun list(limit: Int): String = synchronized(recent) {
-            if (!connected) return "error: notification access is off for Irona Hands"
+            if (!connected) return "error: notification access is off for Ask agent"
             if (recent.isEmpty()) return "(no notifications yet)"
             recent.values.reversed().take(limit).joinToString("\n")
         }

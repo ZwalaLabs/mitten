@@ -11,7 +11,9 @@ object Look {
     val line = Color.parseColor("#DDD4C5")
     val ink = Color.parseColor("#1E1C19")
     val soft = Color.parseColor("#776F65")
-    val tangerine = Color.parseColor("#FF6A3D")
+    val accent = Color.parseColor("#FF6A3D")
+    val cheek = Color.parseColor("#FFB199")
+    val drop = Color.parseColor("#7CC8FF")
     val white = Color.WHITE
 
     fun dp(ctx: Context, v: Float): Int =

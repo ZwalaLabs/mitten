@@ -2,17 +2,30 @@
 # Runs one agent task, started by the Ask screen through Termux's RUN_COMMAND; reports back as a notification.
 source "$HOME/.bashrc" 2>/dev/null
 mkdir -p "$HOME/work/runs" && cd "$HOME/work" || exit 1
-log="runs/$(date +%Y%m%d-%H%M%S).txt"
+ls -1t runs/*.txt 2>/dev/null | tail -n +50 | while read -r old; do rm -f "$old" "${old%.txt}.stats.json" "${old%.txt}.jsonl"; done
+find runs -name '*.stop' -mmin +60 -delete 2>/dev/null
+base="runs/$(date +%Y%m%d-%H%M%S)"
+log="$base.txt"
 printf 'task: %s\n\n' "$1" > "$log"
 head=$(wc -l < "$log")
+fifo="runs/$2.fifo"
+rm -f "$fifo" && mkfifo "$fifo" || exit 1
+node "$PREFIX/bin/irona-stats" "$base" < "$fifo" >> "$log" &
+stats=$!
 # pi's "#!/usr/bin/env node" line fails outside a Termux terminal session, so call node directly.
-timeout -k 10 900 node /data/data/com.termux/files/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js --provider openrouter --model "${IRONA_MODEL:-deepseek/deepseek-v4.1-flash-1017}" --no-session -p "$1" < /dev/null >> "$log" 2>&1 &
-echo $! > runs/current.pid
+timeout -k 10 900 node /data/data/com.termux/files/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js --provider openrouter --model "${IRONA_MODEL:-deepseek/deepseek-v4.1-flash-1017}" --no-session --mode json -p "Task: $1" < /dev/null > "$fifo" 2>> "$log" &
+echo $! > "runs/$2.pid"
+# A stop that landed before the pid file existed leaves a marker instead.
+[ -e "runs/$2.stop" ] && kill $!
 wait $!
 code=$?
-rm -f runs/current.pid
+# An agent killed before it opened the fifo leaves the recorder waiting for a writer; this open gives it end of file.
+( : > "$fifo" ) & unblock=$!
+wait $stats
+kill $unblock 2>/dev/null
+rm -f "runs/$2.pid" "runs/$2.stop" "$fifo"
 answer=$(tail -n +$((head + 1)) "$log" | tail -c 1500)
 [ $code -eq 124 ] && answer="Timed out after 15 minutes. $answer"
 [ $code -eq 143 ] && answer="Stopped. $answer"
-# Only this line knows the run id, so the agent itself cannot end its run early.
+# The hands app kills any agent still alive when a run ends, so ending a run early gains the agent nothing.
 for try in 1 2 3; do RUN_ID="$2" phone done "$answer" | grep -q '^ok' && break; sleep 5; done

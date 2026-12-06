@@ -2,17 +2,21 @@ package dev.irona.hands
 
 import android.Manifest
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -28,7 +32,7 @@ import android.widget.TextView
 import android.widget.Toast
 
 class AskActivity : Activity() {
-    private lateinit var eye: EyeView
+    private lateinit var eye: PebbleView
     private lateinit var title: TextView
     private lateinit var subtitle: TextView
     private lateinit var stepRow: LinearLayout
@@ -38,6 +42,7 @@ class AskActivity : Activity() {
     private lateinit var chips: View
     private lateinit var field: EditText
     private lateinit var action: ImageButton
+    private lateinit var inputRow: View
 
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
@@ -47,6 +52,12 @@ class AskActivity : Activity() {
     private var wasRunning = false
     private var pendingPrompt: String? = null
     private var pendingListen = false
+    private var approveShown = 0L
+    private var stopShown = 0L
+    private var rendered = false
+    private var approveFor: CharSequence = ""
+    private var assisted = false
+    private var resumed = false
 
     private val closer = { runOnUiThread { finish() } }
 
@@ -60,18 +71,22 @@ class AskActivity : Activity() {
         setContentView(build())
         showResult = intent?.getBooleanExtra(EXTRA_RESULT, false) == true
         wasRunning = Agent.running
-        if (savedInstanceState == null && intent?.action == Intent.ACTION_ASSIST && !Agent.running) listen()
+        assisted = fromAssistant(intent)
+        if (savedInstanceState == null && assisted && !Agent.running && fresh(intent)) listen()
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        showResult = intent?.getBooleanExtra(EXTRA_RESULT, false) == true
-        if (intent?.action == Intent.ACTION_ASSIST && !Agent.running) listen()
+        setIntent(intent)
+        if (intent?.hasExtra(EXTRA_RESULT) == true) showResult = intent.getBooleanExtra(EXTRA_RESULT, false)
+        assisted = fromAssistant(intent)
+        if (assisted && !Agent.running && fresh(intent)) listen()
         render()
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         Agent.onChange = { runOnUiThread { render() } }
         Agent.sheet = Agent.Sheet(userOpened = Agent.running, close = closer)
         render()
@@ -81,19 +96,23 @@ class AskActivity : Activity() {
         super.onPause()
         Agent.onChange = null
         Agent.sheet = null
-        if (listening) {
-            recognizer?.cancel()
-            listening = false
-        }
+        resumed = false
+        rendered = false
+        stopMic()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (assisted && !awake() && !Agent.running && !Agent.waiting && Agent.proposal() == null) finish()
     }
 
     override fun onDestroy() {
-        recognizer?.destroy()
+        stopMic()
         super.onDestroy()
     }
 
     private fun build(): View {
-        eye = EyeView(this)
+        eye = PebbleView(this)
         title = TextView(this).apply {
             textSize = 24f
             setTextColor(Look.ink)
@@ -105,6 +124,7 @@ class AskActivity : Activity() {
             setTextColor(Look.soft)
             setLineSpacing(0f, 1.18f)
             maxLines = 8
+            movementMethod = android.text.method.ScrollingMovementMethod()
             setPadding(0, dp(4f), 0, 0)
         }
         val words = LinearLayout(this).apply {
@@ -124,8 +144,11 @@ class AskActivity : Activity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        val dot = View(this).apply { background = Look.pill(Look.tangerine, dp(4f).toFloat()) }
-        stopBtn = button("stop", filled = false) { Agent.stop(this); render() }
+        val dot = View(this).apply { background = Look.pill(Look.accent, dp(4f).toFloat()) }
+        stopBtn = button("stop", filled = false) {
+            // Stop takes the mic's place when a spoken task starts, so a tap meant for the mic must not end the run.
+            if (SystemClock.uptimeMillis() - stopShown >= 1500) { Agent.stop(this); render() }
+        }
         stepRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(dot, LinearLayout.LayoutParams(dp(8f), dp(8f)).apply { marginEnd = dp(10f) })
@@ -134,8 +157,8 @@ class AskActivity : Activity() {
         }
 
         approveRow = LinearLayout(this).apply {
-            addView(button("yes, go ahead", filled = true) { Agent.answer("approved") }, LinearLayout.LayoutParams(0, dp(48f), 1f).apply { marginEnd = dp(10f) })
-            addView(button("no", filled = false) { Agent.answer("denied") }, LinearLayout.LayoutParams(0, dp(48f), 1f))
+            addView(button("yes, go ahead", filled = true) { decide(true) }, LinearLayout.LayoutParams(0, dp(48f), 1f).apply { marginEnd = dp(10f) })
+            addView(button("no", filled = false) { decide(false) }, LinearLayout.LayoutParams(0, dp(48f), 1f))
         }
 
         val chipRow = LinearLayout(this)
@@ -179,6 +202,7 @@ class AskActivity : Activity() {
             }
         }
         val input = LinearLayout(this).apply {
+            inputRow = this
             gravity = Gravity.CENTER_VERTICAL
             background = Look.pill(Look.well, dp(28f).toFloat())
             setPadding(0, dp(6f), dp(6f), dp(6f))
@@ -208,6 +232,8 @@ class AskActivity : Activity() {
         setTextColor(if (filled) Look.white else Look.ink)
         background = if (filled) Look.pill(Look.ink, dp(24f).toFloat()) else Look.pill(0, dp(24f).toFloat(), dp(1.5f), Look.ink)
         setPadding(dp(18f), dp(8f), dp(18f), dp(8f))
+        // A hardware Enter that sends a task would otherwise land on stop or yes once focus moves off the hidden text box.
+        isFocusable = false
         setOnClickListener { onClick() }
     }
 
@@ -223,6 +249,9 @@ class AskActivity : Activity() {
 
     private fun render() {
         if (wasRunning && !Agent.running) showResult = true
+        // Only a run that starts under an open sheet arms the stop guard; a sheet opened mid-run is opened to press stop.
+        val justStarted = rendered && Agent.running && !wasRunning
+        rendered = true
         wasRunning = Agent.running
         val running = Agent.running
         var stepVisible = false
@@ -230,51 +259,103 @@ class AskActivity : Activity() {
         var chipsVisible = false
         when {
             listening -> {
-                eye.mood = EyeView.Mood.LISTENING
+                eye.mood = PebbleView.Mood.LISTENING
                 title.text = "listening…"
                 subtitle.text = heard.ifBlank { "go ahead, i'm all ears." }
             }
-            running && Agent.waiting -> {
-                eye.mood = EyeView.Mood.ASKING
+            Agent.waiting -> {
+                eye.mood = PebbleView.Mood.ASKING
                 title.text = "can i go ahead?"
-                subtitle.text = Agent.step
+                subtitle.text = Agent.question
+                approveVisible = true
+            }
+            !running && Agent.proposal() != null -> {
+                eye.mood = PebbleView.Mood.ASKING
+                title.text = "run your rule?"
+                subtitle.text = Agent.proposal()?.second.orEmpty()
                 approveVisible = true
             }
             running -> {
-                eye.mood = EyeView.Mood.WORKING
+                eye.mood = PebbleView.Mood.WORKING
                 title.text = if (Agent.stopped) "stopping…" else "on it."
                 subtitle.text = "“${Agent.task}”"
                 step.text = Agent.step.ifBlank { "getting started" }
                 stepVisible = !Agent.stopped
             }
             showResult && Agent.result.isNotEmpty() -> {
-                eye.mood = EyeView.Mood.HAPPY
-                title.text = "done."
+                eye.mood = if (Agent.resultOk) PebbleView.Mood.HAPPY else PebbleView.Mood.IDLE
+                title.text = when {
+                    Agent.resultOk -> "done."
+                    Agent.result.startsWith("Stopped") -> "stopped."
+                    else -> "that didn't finish."
+                }
                 subtitle.text = Agent.result
             }
             oops -> {
-                eye.mood = EyeView.Mood.IDLE
+                eye.mood = PebbleView.Mood.IDLE
                 title.text = "didn't catch that."
                 subtitle.text = "tap the mic and try again, or type it."
                 chipsVisible = true
             }
             else -> {
-                eye.mood = EyeView.Mood.IDLE
+                eye.mood = PebbleView.Mood.IDLE
                 title.text = "what should i do?"
                 subtitle.text = "say it or type it. i'll use your apps for you."
                 chipsVisible = true
             }
         }
+        if (justStarted) stopShown = SystemClock.uptimeMillis()
         stepRow.visibility = if (stepVisible) View.VISIBLE else View.GONE
+        if (approveVisible && (approveRow.visibility != View.VISIBLE || approveFor != subtitle.text)) {
+            approveShown = System.currentTimeMillis()
+            approveFor = subtitle.text
+        }
         approveRow.visibility = if (approveVisible) View.VISIBLE else View.GONE
+        // Mid-run or mid-question the only useful controls are stop and yes/no; a new task here would just be refused.
+        inputRow.visibility = if ((running || approveVisible) && !listening) View.GONE else View.VISIBLE
         chips.visibility = if (chipsVisible) View.VISIBLE else View.GONE
         renderAction()
+    }
+
+    // Only our own assistant session may open the sheet straight into listening; another app could otherwise play a command at it.
+    private fun fromAssistant(i: Intent?) = i?.action == Intent.ACTION_ASSIST && i.getStringExtra(EXTRA_KEY) == VoiceSessionService.KEY
+
+    private fun awake() = getSystemService(PowerManager::class.java).isInteractive && !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    // A hold that ColorOS delivers late, or that also unlocked the phone, opens the sheet idle: the user never saw a mic start.
+    private fun fresh(i: Intent?): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val age = now - (i?.getLongExtra(EXTRA_AT, 0L) ?: 0L)
+        val sincePresent = now - Agent.presentAt
+        val awake = awake()
+        val ok = awake && age < 2000 && sincePresent > 1500
+        Log.i(TAG, "assist age=${age}ms sincePresent=${sincePresent}ms awake=$awake listen=$ok")
+        return ok
+    }
+
+    // cancel() leaves Google's recogniser recording for seconds; destroy() closes the mic.
+    private fun stopMic() {
+        recognizer?.destroy()
+        recognizer = null
+        listening = false
+    }
+
+    private fun decide(yes: Boolean) {
+        // A sheet that pops up under a moving finger must not take that tap as an answer.
+        if (System.currentTimeMillis() - approveShown < 700) return
+        // The user has just seen the sheet, so the agent's next tap need not wait for them to read it.
+        Agent.sheet = Agent.Sheet(userOpened = false, close = closer)
+        if (Agent.waiting) Agent.answer(if (yes) "approved" else "denied")
+        else Agent.proposal()?.let { Agent.decide(this, it.first, yes) }
+        render()
     }
 
     private fun renderAction() {
         val typed = field.text.isNotBlank()
         action.setImageResource(if (typed) R.drawable.ic_send else R.drawable.ic_mic)
-        action.background = Look.pill(if (typed || listening) Look.ink else Look.tangerine, dp(22f).toFloat())
+        val accent = !typed && !listening
+        action.background = Look.pill(if (accent) Look.accent else Look.ink, dp(22f).toFloat())
+        action.imageTintList = android.content.res.ColorStateList.valueOf(if (accent) Look.ink else Look.white)
     }
 
     private fun googleRecognizer(): ComponentName? =
@@ -315,7 +396,8 @@ class AskActivity : Activity() {
                     eye.hear(-2f)
                     if (said.isBlank()) { oops = true; render(); return }
                     field.setText(said)
-                    send(said)
+                    // A mic left open in a pocket must not start a run on its own.
+                    if (awake() && resumed) send(said) else render()
                 }
                 override fun onError(error: Int) {
                     listening = false
@@ -347,10 +429,7 @@ class AskActivity : Activity() {
     private fun send(text: String) {
         val prompt = text.trim()
         if (prompt.isEmpty()) return
-        if (listening) {
-            recognizer?.cancel()
-            listening = false
-        }
+        if (listening) stopMic()
         if (checkSelfPermission(Agent.RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
             pendingPrompt = prompt
             requestPermissions(arrayOf(Agent.RUN_PERMISSION), REQ_RUN)
@@ -359,6 +438,7 @@ class AskActivity : Activity() {
         val error = Agent.run(this, prompt, prompt, interactive = true)
         if (error != null) {
             Toast.makeText(this, "Could not start the agent: $error", Toast.LENGTH_LONG).show()
+            render()
             return
         }
         Agent.sheet = Agent.Sheet(userOpened = false, close = closer)
@@ -385,6 +465,9 @@ class AskActivity : Activity() {
 
     companion object {
         const val EXTRA_RESULT = "result"
+        const val EXTRA_KEY = "key"
+        const val EXTRA_AT = "at"
+        private const val TAG = "AskActivity"
         private const val REQ_RUN = 2
         private const val REQ_MIC = 3
     }

@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -25,15 +26,25 @@ object Agent {
     private const val ID_RESULT = 3
     private const val ACTION_STOP = "dev.irona.hands.STOP"
     private const val ACTION_ANSWER = "dev.irona.hands.ANSWER"
+    private const val ACTION_RULE = "dev.irona.hands.RULE"
+    private const val ID_RULE_BASE = 100
     private const val WATCHDOG_MS = 16 * 60_000L
-    private const val HARD_STOP_MS = 20_000L
     private const val MAX_QUEUE = 3
+    private const val INJECT_COOLDOWN_MS = 1500L
+    private const val HALT_MS = 40_000L
+    private val KILL_RETRIES_MS = longArrayOf(3_000L, 20_000L)
 
     class Sheet(val userOpened: Boolean, val close: () -> Unit)
 
     @Volatile
     var stopped = false
         private set
+
+    @Volatile
+    private var stoppedAt = 0L
+
+    // A stopped run's agent can still be alive for a moment after the run ends; refuse its commands until it is surely dead.
+    fun halted() = stopped || (stoppedAt > 0 && SystemClock.elapsedRealtime() - stoppedAt < HALT_MS)
 
     @Volatile
     var running = false
@@ -52,6 +63,14 @@ object Agent {
         private set
 
     @Volatile
+    var resultOk = true
+        private set
+
+    @Volatile
+    var question = ""
+        private set
+
+    @Volatile
     var waiting = false
         private set
 
@@ -60,6 +79,24 @@ object Agent {
 
     @Volatile
     var sheet: Sheet? = null
+
+    @Volatile
+    var presentAt = 0L
+
+    @Volatile
+    private var injectedAt = 0L
+
+    fun injected() {
+        injectedAt = SystemClock.uptimeMillis()
+    }
+
+    // The agent's own tap or gesture can land on Approve or Run; only a tap well clear of one counts as the user's.
+    private fun tooSoon(): Boolean {
+        val since = SystemClock.uptimeMillis() - injectedAt
+        if (since >= INJECT_COOLDOWN_MS) return false
+        Log.i("hands", "approval ignored ${since}ms after injected input")
+        return true
+    }
 
     // Seeded from the clock so a run orphaned by a restart of this app cannot end a new run with a reused id.
     @Volatile
@@ -73,6 +110,10 @@ object Agent {
     private var pending: Pending? = null
     private val askIds = AtomicInteger()
     private val askLock = Any()
+    private class Proposal(val prompt: String, val display: String, val why: String)
+
+    private val proposals = LinkedHashMap<Int, Proposal>()
+    private val proposalIds = AtomicInteger()
     private var channels = false
 
     private var interactive = false
@@ -84,20 +125,69 @@ object Agent {
         onChange?.invoke()
     }
 
+    // Rule runs happen while nobody is watching, so each one waits for a tap on Run before the agent starts.
+    @Synchronized
+    fun propose(context: Context, prompt: String, display: String, why: String) {
+        val ctx = context.applicationContext
+        // A newer match for the same rule replaces the waiting one, so a dismissed prompt never silences a rule.
+        proposals.entries.firstOrNull { it.value.display == display }?.let { decide(ctx, it.key, false) }
+        if (proposals.size >= MAX_QUEUE) decide(ctx, proposals.keys.first(), false)
+        val id = proposalIds.incrementAndGet()
+        proposals[id] = Proposal(prompt, display, why)
+        post(
+            ctx, ID_RULE_BASE + id, CHANNEL_ASK, "Run your rule?", "$display\n\n$why", ongoing = false,
+            actions = listOf(
+                "Run" to ruleIntent(ctx, id, true),
+                "Skip" to ruleIntent(ctx, id, false),
+            ),
+            onSwipe = ruleIntent(ctx, id, false),
+        )
+        onChange?.invoke()
+        show(ctx)
+    }
+
+    // Do Not Disturb hides notifications, so questions also open the sheet; being the assistant lets us start it from the background.
+    private fun show(ctx: Context) {
+        runCatching { ctx.startActivity(Intent(ctx, AskActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    @Synchronized
+    fun proposal(): Pair<Int, String>? = proposals.entries.firstOrNull()?.let { it.key to "${it.value.display}\n\n${it.value.why}" }
+
+    @Synchronized
+    fun decide(ctx: Context, id: Int, run: Boolean) {
+        // Run tapped on the lock screen waits: the sheet that opened behind the lock shows the question again once unlocked.
+        if (run && ctx.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return
+        if (run && tooSoon()) return
+        manager(ctx).cancel(ID_RULE_BASE + id)
+        val p = proposals.remove(id) ?: return
+        onChange?.invoke()
+        if (run) runOrQueue(ctx, p.prompt, p.display)
+    }
+
+    private fun ruleIntent(ctx: Context, id: Int, run: Boolean): PendingIntent =
+        PendingIntent.getBroadcast(
+            ctx, 1000 + id * 2 + (if (run) 0 else 1),
+            Intent(ctx, ActionReceiver::class.java).setAction(ACTION_RULE).putExtra("rule", id).putExtra("run", run),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
     @Synchronized
     fun runOrQueue(ctx: Context, prompt: String, display: String) {
         if (running) {
             if (queue.size < MAX_QUEUE && queue.none { it.second == display }) queue.addLast(prompt to display)
             return
         }
-        run(ctx, prompt, display, interactive = false)?.let { Log.w("hands", "could not start a rule's task: $it") }
+        run(ctx, prompt, display, interactive = false)?.let {
+            post(ctx, ID_RESULT, CHANNEL_RUN, "Couldn't start your rule", it, ongoing = false, actions = emptyList())
+        }
     }
 
     @Synchronized
     fun run(context: Context, prompt: String, display: String, interactive: Boolean): String? {
         val ctx = context.applicationContext
         if (running) return "the agent is still working on the last task"
-        if (!HandsService.running) return "Irona Hands is off in Accessibility settings"
+        if (!HandsService.running) return "Ask agent is off in Accessibility settings"
         val id = runId + 1
         val started = try {
             ctx.startForegroundService(termux("irona-run", arrayOf(prompt, id.toString())))
@@ -106,6 +196,7 @@ object Agent {
         } ?: return "Termux is not installed"
         runId = id
         stopped = false
+        stoppedAt = 0L
         running = true
         task = display
         step = "getting started"
@@ -114,8 +205,8 @@ object Agent {
         post(ctx, ID_RUN, CHANNEL_RUN, "Working", display, ongoing = true, actions = listOf("Stop" to broadcast(ctx, ACTION_STOP, null, 0)))
         main.postDelayed({
             if (running && runId == id) {
-                kill(ctx)
-                done(ctx, "The agent stopped responding, so I ended the task.", id)
+                kill(ctx, id)
+                done(ctx, "The agent stopped responding, so I ended the task.", id, failed = true)
             }
         }, WATCHDOG_MS)
         Log.i("hands", "run $id started by ${started.className}")
@@ -123,10 +214,11 @@ object Agent {
     }
 
     @Synchronized
-    fun done(ctx: Context, text: String, id: Int?) {
+    fun done(ctx: Context, text: String, id: Int?, failed: Boolean = false) {
         if (!running || id != runId) return
         running = false
-        val title = if (stopped) "Stopped" else "Done"
+        resultOk = !stopped && !failed && !text.startsWith("Timed out")
+        val title = if (stopped) "Stopped" else if (resultOk) "Done" else "Didn't finish"
         stopped = false
         pending?.slot?.offer("the task has ended")
         result = text.ifBlank { "(no answer)" }
@@ -134,6 +226,8 @@ object Agent {
         onChange?.invoke()
         manager(ctx).cancel(ID_RUN)
         manager(ctx).cancel(ID_ASK)
+        // An agent that ends its own run early must not keep acting after the stop button is gone.
+        kill(ctx, id)
         post(ctx, ID_RESULT, CHANNEL_RUN, title, result, ongoing = false, actions = emptyList())
         if (interactive) {
             interactive = false
@@ -150,18 +244,14 @@ object Agent {
         if (!running || stopped) return
         queue.clear()
         stopped = true
+        stoppedAt = SystemClock.elapsedRealtime()
         pending?.slot?.offer("stopped by the user")
-        onChange?.invoke()
-        post(ctx, ID_RUN, CHANNEL_RUN, "Stopping", "The agent will stop at its next step.", ongoing = true, actions = emptyList())
-        val id = runId
-        // Stop is a request the agent honours at its next phone command; a run busy elsewhere is killed shortly after.
         val app = ctx.applicationContext
-        main.postDelayed({
-            if (running && runId == id) {
-                kill(app)
-                done(app, "Stopped.", id)
-            }
-        }, HARD_STOP_MS)
+        val id = runId
+        // Waiting for the agent's next phone command could take a whole model turn; ending the run kills it now.
+        done(app, "Stopped. I won't do anything more.", id)
+        // The first kill misses an agent whose pid file is not written yet; repeating it is harmless.
+        KILL_RETRIES_MS.forEach { main.postDelayed({ kill(app, id) }, it) }
     }
 
     fun reset(ctx: Context) {
@@ -172,8 +262,9 @@ object Agent {
         manager(ctx).cancel(ID_ASK)
     }
 
-    private fun kill(ctx: Context) {
-        runCatching { ctx.startForegroundService(termux("irona-stop", emptyArray())) }
+    private fun kill(ctx: Context, id: Int? = null) {
+        val args = id?.let { arrayOf(it.toString()) } ?: emptyArray()
+        runCatching { ctx.startForegroundService(termux("irona-stop", args)) }
     }
 
     private fun termux(script: String, args: Array<String>) = Intent("com.termux.RUN_COMMAND")
@@ -184,11 +275,13 @@ object Agent {
         .putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
 
     fun ask(ctx: Context, question: String, timeoutSeconds: Long): String = synchronized(askLock) {
-        if (stopped) return "stopped by the user"
+        if (halted()) return "stopped by the user"
         val p = Pending(askIds.incrementAndGet())
         pending = p
         waiting = true
-        note(question)
+        this.question = question
+        onChange?.invoke()
+        show(ctx)
         post(
             ctx, ID_ASK, CHANNEL_ASK, "The agent needs your OK", question, ongoing = true,
             actions = listOf(
@@ -211,6 +304,7 @@ object Agent {
     }
 
     fun answer(a: String) {
+        if (a == "approved" && tooSoon()) return
         pending?.slot?.offer(a)
     }
 
@@ -233,15 +327,16 @@ object Agent {
 
     private fun post(
         ctx: Context, id: Int, channel: String, title: String, text: String,
-        ongoing: Boolean, actions: List<Pair<String, PendingIntent>>,
+        ongoing: Boolean, actions: List<Pair<String, PendingIntent>>, onSwipe: PendingIntent? = null,
     ) {
         val b = Notification.Builder(ctx, channel)
-            .setSmallIcon(R.drawable.ic_eye_small)
-            .setColor(Look.tangerine)
+            .setSmallIcon(R.drawable.ic_pebble_small)
+            .setColor(Look.accent)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setOngoing(ongoing)
+            .setAutoCancel(!ongoing && actions.isEmpty())
             .setOnlyAlertOnce(id == ID_RUN)
             .setContentIntent(
                 PendingIntent.getActivity(
@@ -249,6 +344,7 @@ object Agent {
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 ),
             )
+        onSwipe?.let { b.setDeleteIntent(it) }
         for ((label, pi) in actions) b.addAction(Notification.Action.Builder(null, label, pi).build())
         manager(ctx).notify(id, b.build())
     }
@@ -257,8 +353,13 @@ object Agent {
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
                 ACTION_STOP -> stop(ctx)
+                ACTION_RULE -> decide(ctx, intent.getIntExtra("rule", -1), intent.getBooleanExtra("run", false))
                 // A tap on an older question's notification carries that question's id and is ignored.
-                ACTION_ANSWER -> pending?.takeIf { it.id == intent.getIntExtra("ask", -1) }?.slot?.offer(intent.getStringExtra("answer") ?: "denied")
+                ACTION_ANSWER -> {
+                    val a = intent.getStringExtra("answer") ?: "denied"
+                    if (a == "approved" && tooSoon()) return
+                    pending?.takeIf { it.id == intent.getIntExtra("ask", -1) }?.slot?.offer(a)
+                }
             }
         }
     }

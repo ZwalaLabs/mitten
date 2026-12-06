@@ -31,7 +31,7 @@ class MainActivity : Activity() {
         status.text = if (HandsService.running) {
             "Hands service is running on 127.0.0.1:${HandsService.PORT}"
         } else {
-            "Hands service is off. Turn on Irona Hands in Accessibility settings."
+            "Hands service is off. Turn on Ask agent in Accessibility settings."
         }
     }
 }
