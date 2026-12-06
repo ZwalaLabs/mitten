@@ -1,6 +1,8 @@
 #!/bin/bash
 # hold.sh <ms>: holds the power button for <ms> with injected key events; builds and pushes the helper on first use.
 set -e
+: "${ANDROID_SERIAL:?set ANDROID_SERIAL to the target device}"
+adb() { command adb -s "$ANDROID_SERIAL" "$@"; }
 D=$(cd "$(dirname "$0")" && pwd)
 if [ -z "$(adb shell ls /data/local/tmp/hold.dex 2>/dev/null | grep hold.dex)" ]; then
   SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}

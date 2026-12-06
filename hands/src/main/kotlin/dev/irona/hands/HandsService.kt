@@ -33,6 +33,15 @@ class HandsService : AccessibilityService() {
         @Volatile
         var running = false
 
+        @Volatile
+        private var instance: HandsService? = null
+
+        // Nobody touches the phone during a scheduled run, so without this the screen would time out and lock mid-task.
+        fun keepAwake(on: Boolean) {
+            val svc = instance ?: return
+            android.os.Handler(android.os.Looper.getMainLooper()).post { svc.awake(on) }
+        }
+
         private const val MAX_LABEL = 120
         private const val MAX_ABSORBED_PIECES = 4
         private const val SETTLE_MS = 700L
@@ -63,9 +72,45 @@ class HandsService : AccessibilityService() {
     @Volatile
     private var batchInRun = false
 
+    // A manifest receiver never gets USER_PRESENT on Android 8+, and this service runs whenever the agent can.
+    private val unlocked = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: android.content.Intent) = Scheduler.unlocked(c)
+    }
+
+    private var awakeView: android.view.View? = null
+
+    private fun awake(on: Boolean) {
+        val wm = getSystemService(android.view.WindowManager::class.java)
+        if (on && awakeView == null) {
+            val v = android.view.View(this)
+            val lp = android.view.WindowManager.LayoutParams(
+                1, 1, android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                android.graphics.PixelFormat.TRANSLUCENT,
+            )
+            lp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            if (runCatching { wm.addView(v, lp) }.isSuccess) awakeView = v
+        } else if (!on) {
+            awakeView?.let { runCatching { wm.removeView(it) } }
+            awakeView = null
+        }
+    }
+
+    // Pressing power during a scheduled run means "not now": end it rather than act on a dark screen.
+    private val screenOff = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+            if (Agent.scheduled()) Agent.stop(c)
+        }
+    }
+
     override fun onServiceConnected() {
+        instance = this
+        registerReceiver(screenOff, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
         Agent.reset(this)
         thread(name = "hands-server", isDaemon = true) { serve() }
+        registerReceiver(unlocked, android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT))
+        Scheduler.fire(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -74,6 +119,10 @@ class HandsService : AccessibilityService() {
 
     override fun onDestroy() {
         running = false
+        runCatching { unregisterReceiver(unlocked) }
+        runCatching { unregisterReceiver(screenOff) }
+        awake(false)
+        instance = null
         runCatching { server?.close() }
         workers.shutdownNow()
         super.onDestroy()
@@ -189,8 +238,33 @@ class HandsService : AccessibilityService() {
         "/rules" -> Triggers.list(this)
         "/forget" -> Triggers.remove(this, p.int("n"))
         "/when" -> if (!Agent.running) NO_RUN else addRule(p)
+        "/every" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else addSchedule(p)
+        "/schedules" -> Schedules.list(this)
+        "/unschedule" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else removeSchedule(p["id"].orEmpty().trim().trimEnd('.'))
         "/apps" -> apps()
         else -> synchronized(nodes) { screenRoute(path, p, steps) }
+    }
+
+    private fun addSchedule(p: Map<String, String>): String {
+        val task = p["task"].orEmpty().trim()
+        // A task started by a notification could be steered by its text, so only the user's own requests may set up schedules.
+        if (!Agent.interactive) return "error: schedules can only be set up in a task the user started"
+        if (task.isEmpty() || task.length > MAX_TASK) return "error: give a task under $MAX_TASK characters"
+        val plan = when (val r = Schedules.resolve(this, p["when"].orEmpty())) {
+            is Schedules.Plan -> r
+            else -> return r.toString()
+        }
+        Scheduler.blocker(this)?.let { return it }
+        val q = "Save a schedule that runs by itself? ${plan.text}: $task"
+        if (Agent.ask(this, q.replace(Regex("\\s+"), " "), 180) != "approved") return "error: the user did not approve this schedule"
+        return Schedules.add(this, plan, task)
+    }
+
+    private fun removeSchedule(id: String): String {
+        if (!Agent.interactive) return "error: schedules can only be removed in a task the user started"
+        val s = Schedules.load(this).firstOrNull { it.id == id } ?: return "error: no schedule $id; run `phone schedules`"
+        if (Agent.ask(this, "Delete the schedule? ${Schedules.describe(s)}: ${s.task}", 180) != "approved") return "error: the user did not approve deleting it"
+        return Schedules.remove(this, id)
     }
 
     private fun addRule(p: Map<String, String>): String {

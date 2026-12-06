@@ -1,0 +1,244 @@
+---
+import Mitten from './Mitten.astro';
+
+const { id = 'run' } = Astro.props as { id?: string };
+---
+
+<div class="phone" id={id} data-run data-state="asking" data-app="query added cart">
+  <div class="phone-screen" aria-hidden="true">
+    <div class="status">
+      <span>9:41</span>
+      <span class="status-icons">
+        <svg viewBox="0 0 18 12" width="18" height="12"><rect x="0" y="8" width="3" height="4" rx="1"></rect><rect x="5" y="5" width="3" height="7" rx="1"></rect><rect x="10" y="2.5" width="3" height="9.5" rx="1"></rect><rect x="15" y="0" width="3" height="12" rx="1"></rect></svg>
+        <svg viewBox="0 0 26 12" width="24" height="12"><rect x="0.5" y="0.5" width="21" height="11" rx="3" fill="none" stroke="currentColor"></rect><rect x="2.5" y="2.5" width="13" height="7" rx="1.5"></rect><rect x="23" y="4" width="2" height="4" rx="1"></rect></svg>
+      </span>
+    </div>
+
+    <div class="app">
+      <div class="app-name">swiggy</div>
+      <div class="app-search"><svg viewBox="0 0 16 16" width="13" height="13"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.8"></circle><path d="M11 11l3.5 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg><span class="app-query"><span class="q-empty">search for dishes</span><span class="q-full">masala dosa</span></span></div>
+      <ul class="app-list">
+        <li><span class="thumb"></span><span class="lines"><b>masala dosa</b><i>₹149</i></span><span class="add"><span class="add-label">add</span><span class="add-count">1</span><span class="ripple"></span></span></li>
+        <li><span class="thumb t2"></span><span class="lines"><b>rava dosa</b><i>₹169</i></span><span class="add"><span class="add-label">add</span></span></li>
+        <li><span class="thumb t3"></span><span class="lines"><b>onion uttapam</b><i>₹159</i></span><span class="add"><span class="add-label">add</span></span></li>
+        <li><span class="thumb t2"></span><span class="lines"><b>filter coffee</b><i>₹59</i></span><span class="add"><span class="add-label">add</span></span></li>
+      </ul>
+      <div class="app-cart">1 item · ₹149 <span>view cart</span></div>
+    </div>
+
+    <div class="sheet">
+      <div class="sheet-head">
+        <Mitten mood="asking" size="var(--face)" class="sheet-face" />
+        <div class="sheet-words">
+          <p class="sheet-title">can i go ahead?</p>
+          <p class="sheet-sub">place the order? 1 masala dosa, ₹149, cash on delivery.</p>
+        </div>
+      </div>
+      <div class="sheet-step"><span class="dot"></span><span class="step-text">opening swiggy</span><span class="pill-stop">stop</span></div>
+      <div class="sheet-approve"><span class="pill-yes">yes, go ahead</span><span class="pill-no">no</span></div>
+      <div class="sheet-chips"><span>turn on wi-fi</span><span>set an alarm for 7 am</span><span>read my notifications</span></div>
+      <div class="sheet-input"><span>ask me anything…</span><span class="mic"><svg viewBox="0 0 24 24" width="16" height="16"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M6 11a6 6 0 0 0 12 0M12 17v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg></span></div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .phone {
+    --face: 52px;
+    position: relative;
+    width: var(--phone-w, 300px);
+    aspect-ratio: 9 / 19;
+    border-radius: calc(var(--phone-w, 300px) * 0.15);
+    padding: calc(var(--phone-w, 300px) * 0.032);
+    background: #141311;
+    box-shadow:
+      inset 0 0 0 1.5px #3a3732,
+      0 2px 4px rgb(30 28 25 / 0.18),
+      0 30px 60px -20px rgb(40 20 60 / 0.45);
+    font-size: calc(var(--phone-w, 300px) * 0.045);
+    line-height: 1.3;
+  }
+  .phone-screen {
+    position: relative;
+    height: 100%;
+    overflow: hidden;
+    border-radius: calc(var(--phone-w, 300px) * 0.12);
+    background: #fff;
+    color: var(--ink);
+  }
+  .status {
+    position: relative; z-index: 2;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 1.1em 1.5em 0.4em;
+    font-size: 0.8em; font-weight: 650;
+  }
+  .status-icons { display: flex; gap: 0.4em; align-items: center; }
+  .status svg { fill: currentColor; width: auto; height: 0.85em; }
+
+  .app { padding: 0.4em 1.1em; }
+  .app-name { font-weight: 750; font-size: 1.15em; letter-spacing: -0.02em; margin-bottom: 0.5em; }
+  .app-search {
+    display: flex; align-items: center; gap: 0.5em;
+    height: 2.4em; padding: 0 0.9em; border-radius: 0.8em;
+    background: #f1eee9; color: #5f5950; font-size: 0.85em;
+  }
+  .app-search svg { width: 1em; height: 1em; }
+  .app-query { position: relative; }
+  .q-full { display: none; color: var(--ink); font-weight: 600; }
+  .app-list { margin-top: 0.8em; display: grid; gap: 0.7em; }
+  .app-list li { display: flex; align-items: center; gap: 0.7em; }
+  .thumb { width: 3em; height: 3em; border-radius: 0.8em; background: #f0c9a4; flex: none; }
+  .thumb.t2 { background: #ecd5b0; }
+  .thumb.t3 { background: #d9b89a; }
+  .lines { flex: 1; display: grid; gap: 0.1em; font-size: 0.85em; }
+  .lines b { font-weight: 650; }
+  .lines i { font-style: normal; color: #6b645b; }
+  .add {
+    position: relative; overflow: hidden;
+    display: grid; place-items: center;
+    min-width: 3.4em; height: 1.9em; border-radius: 0.6em;
+    border: 1px solid #ddd4c5; font-size: 0.8em; font-weight: 700; color: #2f6b3a;
+  }
+  .add-count { display: none; }
+  .ripple {
+    position: absolute; inset: 50% auto auto 50%; width: 2.6em; height: 2.6em; margin: -1.3em;
+    border-radius: 50%; background: rgb(255 106 61 / 0.45); transform: scale(0); opacity: 0;
+  }
+  .app-cart {
+    position: absolute; left: 1.1em; right: 1.1em; top: 27.4em;
+    display: flex; justify-content: space-between; align-items: center;
+    height: 2.5em; padding: 0 1em; border-radius: 0.8em;
+    background: #2f6b3a; color: #fff; font-size: 0.82em; font-weight: 650;
+    opacity: 0; transform: translateY(0.6em);
+    transition: opacity 0.4s var(--ease-out), transform 0.4s var(--ease-out);
+  }
+
+  .sheet {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
+    padding: 1.2em 1.1em 1.3em;
+    background: var(--paper);
+    border-radius: 1.5em 1.5em 0 0;
+    box-shadow: 0 -10px 30px -12px rgb(30 28 25 / 0.28);
+    display: grid; gap: 0.85em;
+  }
+  .phone-screen::after {
+    content: ''; position: absolute; inset: 0; z-index: 2;
+    background: rgb(30 28 25 / 0.12); pointer-events: none;
+    transition: opacity 0.5s;
+  }
+  .sheet-head { display: flex; gap: 0.8em; align-items: flex-start; }
+  .sheet-words { padding-top: 0.35em; min-height: calc(var(--face) - 0.35em); }
+  .sheet-title { font-size: 1.3em; font-weight: 600; letter-spacing: -0.015em; line-height: 1.15; }
+  .sheet-sub { margin-top: 0.25em; color: #6b645b; font-size: 0.88em; min-height: 2.6em; }
+  .sheet-step, .sheet-approve, .sheet-chips, .sheet-input { display: none; }
+  .sheet-step { align-items: center; gap: 0.6em; font-size: 0.82em; color: #5f5950; }
+  .dot { width: 0.55em; height: 0.55em; border-radius: 50%; background: var(--tangerine); flex: none; }
+  .step-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill-stop, .pill-no, .pill-yes, .sheet-chips span {
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 999px; font-weight: 650; white-space: nowrap;
+  }
+  .pill-stop { height: 2.2em; padding: 0 1.1em; border: 1.5px solid var(--line); color: var(--ink); background: #fff; }
+  .sheet-approve { gap: 0.6em; }
+  .pill-yes, .pill-no { flex: 1; height: 2.9em; font-size: 0.9em; transition: transform 0.2s var(--ease-out), background-color 0.2s; }
+  .pill-yes { background: var(--ink); color: var(--paper); }
+  .pill-no { border: 1.5px solid var(--line); background: #fff; }
+  .sheet-chips { gap: 0.45em; overflow: hidden; }
+  .sheet-chips span { height: 2.2em; padding: 0 0.85em; border: 1.5px solid var(--line); background: #fff; font-size: 0.75em; font-weight: 600; }
+  .sheet-input {
+    align-items: center; justify-content: space-between;
+    height: 2.9em; padding: 0 0.35em 0 1.1em; border-radius: 999px;
+    background: var(--well); color: #6b645b; font-size: 0.88em;
+  }
+  .mic { display: grid; place-items: center; width: 2.3em; height: 2.3em; border-radius: 50%; background: var(--ink); color: #fff; transition: background-color 0.3s; }
+  .mic svg { width: 1.1em; height: 1.1em; fill: currentColor; }
+
+  [data-state='idle'] .sheet-chips,
+  [data-state='idle'] .sheet-input,
+  [data-state='listening'] .sheet-input { display: flex; }
+  [data-state='listening'] .mic { background: var(--tangerine); color: var(--ink); }
+  [data-state='working'] .sheet-step { display: flex; }
+  [data-state='asking'] .sheet-approve, [data-state='approved'] .sheet-approve { display: flex; }
+  [data-state='approved'] .pill-yes { transform: scale(0.95); background: #3a3530; }
+  [data-state='working'] .phone-screen::after,
+  [data-state='asking'] .phone-screen::after,
+  [data-state='approved'] .phone-screen::after,
+  [data-state='happy'] .phone-screen::after { opacity: 0.5; }
+
+  [data-app~='query'] .q-empty { display: none; }
+  [data-app~='query'] .q-full { display: inline; }
+  [data-app~='tap'] .ripple { animation: tap 0.7s var(--ease-out); }
+  [data-app~='added'] li:first-child .add-label { display: none; }
+  [data-app~='added'] li:first-child .add-count { display: inline; }
+  [data-app~='added'] li:first-child .add { background: #2f6b3a; color: #fff; border-color: #2f6b3a; }
+  [data-app~='cart'] .app-cart { opacity: 1; transform: none; }
+  @keyframes tap { 0% { transform: scale(0); opacity: 1; } 100% { transform: scale(1.6); opacity: 0; } }
+</style>
+
+<script>
+  type Mood = 'idle' | 'listening' | 'working' | 'asking' | 'happy';
+  type Beat = { state: string; mood: Mood; title: string; sub?: string; step?: string; app?: string; ms: number; type?: boolean };
+  const task = 'order a masala dosa on swiggy';
+  const beats: Beat[] = [
+    { state: 'idle', mood: 'idle', title: 'what should i do?', sub: "say it or type it. i'll use your apps for you.", ms: 2200 },
+    { state: 'listening', mood: 'listening', title: 'listening…', sub: task, type: true, ms: 2800 },
+    { state: 'working', mood: 'working', title: 'on it.', sub: `“${task}”`, step: 'opening swiggy', ms: 1500 },
+    { state: 'working', mood: 'working', title: 'on it.', sub: `“${task}”`, step: 'searching “masala dosa”', app: 'query', ms: 1600 },
+    { state: 'working', mood: 'working', title: 'on it.', sub: `“${task}”`, step: 'tapping “add”', app: 'query tap added', ms: 1500 },
+    { state: 'working', mood: 'working', title: 'on it.', sub: `“${task}”`, step: 'opening the cart', app: 'query added cart', ms: 1500 },
+    { state: 'asking', mood: 'asking', title: 'can i go ahead?', sub: 'place the order? 1 masala dosa, ₹149, cash on delivery.', app: 'query added cart', ms: 2600 },
+    { state: 'approved', mood: 'asking', title: 'can i go ahead?', sub: 'place the order? 1 masala dosa, ₹149, cash on delivery.', app: 'query added cart', ms: 700 },
+    { state: 'working', mood: 'working', title: 'on it.', sub: `“${task}”`, step: 'placing the order', app: 'query added cart', ms: 1500 },
+    { state: 'happy', mood: 'happy', title: 'done.', sub: 'ordered, cash on delivery. pay ₹149 when it arrives.', app: 'query added cart', ms: 3200 },
+  ];
+
+  for (const phone of document.querySelectorAll<HTMLElement>('[data-run]')) {
+    const face = phone.querySelector<SVGElement>('.mitten')!;
+    const title = phone.querySelector<HTMLElement>('.sheet-title')!;
+    const sub = phone.querySelector<HTMLElement>('.sheet-sub')!;
+    const step = phone.querySelector<HTMLElement>('.step-text')!;
+    const toggle = document.querySelector<HTMLButtonElement>(`[data-run-toggle="${phone.id}"]`);
+    const still = matchMedia('(prefers-reduced-motion: reduce)');
+    let i = 0;
+    let timer = 0;
+    let typer = 0;
+    let visible = false;
+    let paused = still.matches;
+
+    const show = (b: Beat) => {
+      phone.dataset.state = b.state;
+      phone.dataset.app = b.app ?? '';
+      face.dataset.mood = b.mood;
+      title.textContent = b.title;
+      if (b.step) step.textContent = b.step;
+      clearInterval(typer);
+      if (b.type && b.sub && !paused) {
+        let n = 0;
+        sub.textContent = '';
+        typer = window.setInterval(() => {
+          sub.textContent = b.sub!.slice(0, ++n);
+          if (n >= b.sub!.length) clearInterval(typer);
+        }, 55);
+      } else sub.textContent = b.sub ?? '';
+    };
+    const tick = () => {
+      show(beats[i]);
+      timer = window.setTimeout(() => { i = (i + 1) % beats.length; tick(); }, beats[i].ms);
+    };
+    const stop = () => { clearTimeout(timer); clearInterval(typer); timer = 0; };
+    const sync = () => {
+      const run = visible && !paused && !document.hidden;
+      if (run && !timer) tick();
+      if (!run && timer) stop();
+      toggle?.setAttribute('aria-pressed', String(paused));
+      document.documentElement.toggleAttribute('data-still', paused);
+    };
+
+    show(beats[6]);
+    i = 0;
+    new IntersectionObserver(([e]) => { visible = e.isIntersecting; sync(); }, { threshold: 0.2 }).observe(phone);
+    document.addEventListener('visibilitychange', sync);
+    toggle?.addEventListener('click', () => { paused = !paused; sync(); });
+    sync();
+  }
+</script>

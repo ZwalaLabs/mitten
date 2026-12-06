@@ -1,4 +1,6 @@
-# Shared helpers for the power-button race scripts. Source it; needs one adb device.
+# Shared helpers for the power-button race scripts. Source it; targets the device named by ANDROID_SERIAL.
+: "${ANDROID_SERIAL:?set ANDROID_SERIAL to the target device}"
+adb() { command adb -s "$ANDROID_SERIAL" "$@"; }
 D=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 LOGDIR=${LOGDIR:-${TMPDIR:-/tmp}/irona-race}
 mkdir -p "$LOGDIR"

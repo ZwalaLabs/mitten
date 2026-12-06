@@ -1,0 +1,112 @@
+---
+// Redrawn from PebbleView.kt on its 120-unit grid; every mood's face is present and CSS shows the one in data-mood.
+type Mood = 'idle' | 'listening' | 'working' | 'asking' | 'happy';
+interface Props {
+  mood?: Mood;
+  size?: number | string;
+  class?: string;
+  label?: string;
+}
+const { mood = 'idle', size = 120, class: className = '', label } = Astro.props;
+const dim = typeof size === 'number' ? `${size}px` : size;
+---
+
+<svg
+  class:list={['mitten', className]}
+  data-mood={mood}
+  viewBox="0 0 120 120"
+  style={`width:${dim};height:${dim}`}
+  role={label ? 'img' : undefined}
+  aria-label={label}
+  aria-hidden={label ? undefined : 'true'}
+>
+  <circle class="m-halo" cx="60" cy="60" r="52"></circle>
+  <g class="m-orbit"><circle cx="114" cy="60" r="4"></circle></g>
+  <g class="m-bob">
+    <g class="m-tilt">
+      <path class="m-body" d="M60 14C92 14 106 32 106 62C106 92 90 106 60 106C30 106 14 92 14 62C14 32 28 14 60 14Z"></path>
+      <circle class="m-cheek" cx="35" cy="72" r="6"></circle>
+      <circle class="m-cheek" cx="85" cy="72" r="6"></circle>
+
+      <g class="m-face m-idle">
+        <g class="m-eyes m-look"><ellipse cx="46" cy="58" rx="5" ry="7"></ellipse><ellipse cx="74" cy="58" rx="5" ry="7"></ellipse></g>
+        <path class="m-line" d="M54 73Q60 80 66 73"></path>
+      </g>
+
+      <g class="m-face m-listening">
+        <g><ellipse cx="46" cy="52" rx="5.5" ry="7.7"></ellipse><ellipse cx="74" cy="52" rx="5.5" ry="7.7"></ellipse></g>
+        <ellipse class="m-say" cx="60" cy="76" rx="6" ry="5"></ellipse>
+      </g>
+
+      <g class="m-face m-working">
+        <g class="m-eyes m-scan"><ellipse cx="46" cy="58" rx="5" ry="7"></ellipse><ellipse cx="74" cy="58" rx="5" ry="7"></ellipse></g>
+        <path class="m-line" d="M54 76H66"></path>
+      </g>
+
+      <g class="m-face m-asking">
+        <g class="m-eyes"><ellipse cx="46" cy="58" rx="5.5" ry="7.7"></ellipse><ellipse cx="74" cy="58" rx="5.5" ry="7.7"></ellipse></g>
+        <path class="m-line" d="M39 43Q46 35 53 42M68 46L80 45M52 77Q56 73 60 77Q64 81 68 77"></path>
+      </g>
+
+      <g class="m-face m-happy">
+        <path class="m-line" d="M39 60L46 52L53 60M67 60L74 52L81 60"></path>
+        <path class="m-fill" d="M50 72Q60 86 70 72Z"></path>
+      </g>
+    </g>
+    <g class="m-face m-asking m-q">
+      <path class="m-q-out" d="M96 15C96 9 106 9 106 15C106 20 101 20 101 25"></path>
+      <circle class="m-q-dot-out" cx="101" cy="31" r="4"></circle>
+      <path class="m-q-in" d="M96 15C96 9 106 9 106 15C106 20 101 20 101 25"></path>
+      <circle class="m-q-dot-in" cx="101" cy="31" r="2.4"></circle>
+    </g>
+  </g>
+</svg>
+
+<style is:global>
+  .mitten { display: block; overflow: visible; flex: none; }
+  .mitten .m-body { fill: var(--tangerine, #ff6a3d); }
+  .mitten .m-cheek { fill: #ffb199; }
+  .mitten ellipse, .mitten .m-fill { fill: var(--ink, #1e1c19); }
+  .mitten .m-line { fill: none; stroke: var(--ink, #1e1c19); stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; }
+  .mitten .m-halo { fill: var(--tangerine, #ff6a3d); opacity: 0; transform-box: fill-box; transform-origin: center; }
+  .mitten .m-orbit { display: none; fill: var(--ink, #1e1c19); transform-origin: 60px 60px; }
+  .mitten .m-face { display: none; }
+  .mitten .m-q path { fill: none; stroke-linecap: round; }
+  .mitten .m-q-out { stroke: #fff; stroke-width: 7; }
+  .mitten .m-q-in { stroke: var(--ink, #1e1c19); stroke-width: 3.8; }
+  .mitten .m-q-dot-out { fill: #fff; }
+  .mitten .m-q-dot-in { fill: var(--ink, #1e1c19); }
+  .mitten .m-tilt, .mitten .m-bob, .mitten .m-q { transform-origin: 60px 60px; }
+
+  .mitten[data-mood='idle'] .m-idle,
+  .mitten[data-mood='listening'] .m-listening,
+  .mitten[data-mood='working'] .m-working,
+  .mitten[data-mood='asking'] .m-asking,
+  .mitten[data-mood='happy'] .m-happy { display: inline; }
+  .mitten[data-mood='listening'] .m-halo { opacity: 0.35; }
+  .mitten[data-mood='working'] .m-orbit { display: inline; }
+  .mitten[data-mood='asking'] .m-tilt { transform: rotate(-7deg); }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .mitten[data-mood='idle'] .m-bob,
+    .mitten[data-mood='happy'] .m-bob { animation: m-bob 2.6s ease-in-out infinite; }
+    .mitten .m-eyes ellipse { transform-box: fill-box; transform-origin: center; animation: m-blink 4.2s infinite; }
+    .mitten .m-look { animation: m-look 9s ease-in-out infinite; }
+    .mitten .m-scan { animation: m-scan 2.7s ease-in-out infinite; }
+    .mitten[data-mood='listening'] .m-halo { animation: m-pulse 1.6s ease-in-out infinite; }
+    .mitten[data-mood='listening'] .m-say { transform-box: fill-box; transform-origin: center; animation: m-say 0.9s ease-in-out infinite; }
+    .mitten[data-mood='working'] .m-orbit { animation: m-spin 2.1s linear infinite; }
+    .mitten[data-mood='asking'] .m-tilt { animation: m-tilt 3.9s ease-in-out infinite; }
+    .mitten[data-mood='asking'] .m-q { transform-origin: 101px 24px; animation: m-wobble 2.1s ease-in-out infinite; }
+  }
+
+  @keyframes m-bob { 50% { transform: translateY(2.5px); } }
+  @keyframes m-blink { 0%, 95%, 100% { transform: scaleY(1); } 97.5% { transform: scaleY(0.12); } }
+  @keyframes m-look { 0%, 100% { transform: translateX(0); } 30% { transform: translateX(2px); } 70% { transform: translateX(-2px); } }
+  @keyframes m-scan { 0%, 100% { transform: translate(0, 0); } 25% { transform: translate(5px, 2px); } 50% { transform: translate(0, 3px); } 75% { transform: translate(-5px, -2px); } }
+  @keyframes m-pulse { 50% { transform: scale(1.12); opacity: 0.22; } }
+  @keyframes m-say { 50% { transform: scaleY(1.4); } }
+  @keyframes m-spin { to { transform: rotate(360deg); } }
+  @keyframes m-tilt { 0%, 100% { transform: rotate(-7deg); } 50% { transform: rotate(-4deg); } }
+  @keyframes m-wobble { 0%, 100% { transform: rotate(-9deg); } 50% { transform: rotate(9deg) translateY(1.5px); } }
+</style>

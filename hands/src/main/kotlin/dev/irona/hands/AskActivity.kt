@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
@@ -51,6 +52,7 @@ class AskActivity : Activity() {
     private var showResult = false
     private var wasRunning = false
     private var pendingPrompt: String? = null
+    private var askedNotify = false
     private var pendingListen = false
     private var approveShown = 0L
     private var stopShown = 0L
@@ -435,6 +437,14 @@ class AskActivity : Activity() {
             requestPermissions(arrayOf(Agent.RUN_PERMISSION), REQ_RUN)
             return
         }
+        // Android 13+ hides the Stop button and every question until notifications are allowed.
+        // The run waits for the answer, so the permission dialog never sits over a screen the agent is driving.
+        if (!askedNotify && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            askedNotify = true
+            pendingPrompt = prompt
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+            return
+        }
         val error = Agent.run(this, prompt, prompt, interactive = true)
         if (error != null) {
             Toast.makeText(this, "Could not start the agent: $error", Toast.LENGTH_LONG).show()
@@ -456,6 +466,11 @@ class AskActivity : Activity() {
                 pendingPrompt = null
                 if (granted) send(p) else Toast.makeText(this, "Termux permission is needed to run the agent", Toast.LENGTH_LONG).show()
             }
+            REQ_NOTIFY -> {
+                val p = pendingPrompt ?: return
+                pendingPrompt = null
+                send(p)
+            }
             REQ_MIC -> {
                 if (pendingListen && granted) listen()
                 pendingListen = false
@@ -470,5 +485,6 @@ class AskActivity : Activity() {
         private const val TAG = "AskActivity"
         private const val REQ_RUN = 2
         private const val REQ_MIC = 3
+        private const val REQ_NOTIFY = 4
     }
 }

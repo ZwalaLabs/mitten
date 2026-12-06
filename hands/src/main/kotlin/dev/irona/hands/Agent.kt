@@ -28,6 +28,9 @@ object Agent {
     private const val ACTION_ANSWER = "dev.irona.hands.ANSWER"
     private const val ACTION_RULE = "dev.irona.hands.RULE"
     private const val ID_RULE_BASE = 100
+    const val ID_UNLOCK = 4
+    // One notice per schedule: ids from here up are taken by missed-schedule notices.
+    const val ID_MISSED = 1000
     private const val WATCHDOG_MS = 16 * 60_000L
     private const val MAX_QUEUE = 3
     private const val INJECT_COOLDOWN_MS = 1500L
@@ -116,9 +119,44 @@ object Agent {
     private val proposalIds = AtomicInteger()
     private var channels = false
 
-    private var interactive = false
+    var interactive = false
+        private set
+    private var origin: String? = null
+
+    fun scheduled() = running && origin?.startsWith(Scheduler.ORIGIN) == true
+
+    enum class Queued { YES, FULL, IDLE }
+
+    @Synchronized
+    fun holds(origin: String) = (running && this.origin == origin) || queue.any { it.third == origin }
+
+    // A schedule waits in the queue by id; the scheduler decides afresh, when its turn comes, whether it may still run.
+    @Synchronized
+    fun queue(ctx: Context, origin: String): Queued {
+        if (!running) return Queued.IDLE
+        if (queue.any { it.third == origin }) return Queued.YES
+        if (queue.size >= MAX_QUEUE) return Queued.FULL
+        queue.addLast(Triple("", origin, origin))
+        return Queued.YES
+    }
+
+    // Starts the next waiting task once nothing runs. Called when a run ends and whenever a waiting schedule is settled without a run.
+    @Synchronized
+    fun next(ctx: Context) {
+        while (!running) {
+            val (prompt, display, from) = queue.removeFirstOrNull() ?: return
+            if (from != null && from.startsWith(Scheduler.ORIGIN)) {
+                main.post { Scheduler.start(ctx, from.removePrefix(Scheduler.ORIGIN)) }
+                return
+            }
+            run(ctx, prompt, display, interactive = false, origin = from)?.let {
+                Log.w("hands", "could not start a queued task: $it")
+                main.post { Scheduler.finished(ctx, from, "Missed", "Couldn't start: $it") }
+            }
+        }
+    }
     private val main = Handler(Looper.getMainLooper())
-    private val queue = ArrayDeque<Pair<String, String>>()
+    private val queue = ArrayDeque<Triple<String, String, String?>>()
 
     fun note(s: String) {
         step = s
@@ -173,21 +211,25 @@ object Agent {
         )
 
     @Synchronized
-    fun runOrQueue(ctx: Context, prompt: String, display: String) {
+    fun runOrQueue(ctx: Context, prompt: String, display: String, origin: String? = null): Boolean {
         if (running) {
-            if (queue.size < MAX_QUEUE && queue.none { it.second == display }) queue.addLast(prompt to display)
-            return
+            if (queue.size >= MAX_QUEUE || queue.any { it.second == display }) return false
+            queue.addLast(Triple(prompt, display, origin))
+            return true
         }
-        run(ctx, prompt, display, interactive = false)?.let {
-            post(ctx, ID_RESULT, CHANNEL_RUN, "Couldn't start your rule", it, ongoing = false, actions = emptyList())
+        run(ctx, prompt, display, interactive = false, origin = origin)?.let {
+            post(ctx, ID_RESULT, CHANNEL_RUN, if (origin == null) "Couldn't start your rule" else "Couldn't start your schedule", it, ongoing = false, actions = emptyList())
+            return false
         }
+        return true
     }
 
     @Synchronized
-    fun run(context: Context, prompt: String, display: String, interactive: Boolean): String? {
+    fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null): String? {
         val ctx = context.applicationContext
         if (running) return "the agent is still working on the last task"
         if (!HandsService.running) return "Ask agent is off in Accessibility settings"
+        if (origin != null) queue.removeAll { it.third == origin }
         val id = runId + 1
         val started = try {
             ctx.startForegroundService(termux("irona-run", arrayOf(prompt, id.toString())))
@@ -201,6 +243,8 @@ object Agent {
         task = display
         step = "getting started"
         this.interactive = interactive
+        this.origin = origin
+        HandsService.keepAwake(scheduled())
         onChange?.invoke()
         post(ctx, ID_RUN, CHANNEL_RUN, "Working", display, ongoing = true, actions = listOf("Stop" to broadcast(ctx, ACTION_STOP, null, 0)))
         main.postDelayed({
@@ -229,19 +273,25 @@ object Agent {
         // An agent that ends its own run early must not keep acting after the stop button is gone.
         kill(ctx, id)
         post(ctx, ID_RESULT, CHANNEL_RUN, title, result, ongoing = false, actions = emptyList())
+        val from = origin
+        // Posted, never called under this lock: the scheduler takes its own lock and then this one.
+        main.post { Scheduler.finished(ctx, from, title, result) }
+        origin = null
+        HandsService.keepAwake(false)
         if (interactive) {
             interactive = false
             ctx.startActivity(
                 Intent(ctx, AskActivity::class.java).putExtra(AskActivity.EXTRA_RESULT, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }
-        val (prompt, display) = queue.removeFirstOrNull() ?: return
-        run(ctx, prompt, display, interactive = false)?.let { Log.w("hands", "could not start a queued task: $it") }
+        next(ctx)
     }
 
     @Synchronized
     fun stop(ctx: Context) {
         if (!running || stopped) return
+        val dropped = queue.map { it.third }
+        main.post { dropped.forEach { Scheduler.finished(ctx, it, "Missed", "Skipped because you stopped the task before it.") } }
         queue.clear()
         stopped = true
         stoppedAt = SystemClock.elapsedRealtime()
@@ -324,6 +374,11 @@ object Agent {
         }
         return m
     }
+
+    fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>) =
+        post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions)
+
+    fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)
 
     private fun post(
         ctx: Context, id: Int, channel: String, title: String, text: String,

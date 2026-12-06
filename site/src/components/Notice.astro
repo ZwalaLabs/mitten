@@ -1,0 +1,33 @@
+---
+import Base from '../layouts/Base.astro';
+import Mitten from './Mitten.astro';
+
+interface Props {
+  title: string;
+  description: string;
+  mood: 'idle' | 'asking' | 'happy';
+}
+const { title, description, mood } = Astro.props;
+---
+
+<Base title={title} description={description}>
+  <main id="main" class="notice">
+    <div class="card">
+      <Mitten mood={mood} size={96} />
+      <slot />
+      <a class="btn btn-quiet" href="/">back to the home page</a>
+    </div>
+  </main>
+</Base>
+
+<style>
+  .notice { min-height: 100svh; display: grid; place-items: center; padding: 10px; background: var(--sky-dawn); }
+  .card {
+    width: min(560px, 100%); display: grid; justify-items: start; gap: 20px;
+    padding: clamp(28px, 6vw, 48px); border-radius: var(--r-tile); background: var(--page);
+    box-shadow: 0 30px 60px -30px rgb(40 20 60 / 0.4);
+  }
+  .card :global(h1) { font-size: clamp(1.8rem, 6vw, 2.4rem); line-height: 1.06; letter-spacing: -0.035em; font-weight: 560; color: var(--ink-3); text-wrap: balance; }
+  .card :global(h1 strong) { color: var(--ink); font-weight: inherit; }
+  .card :global(p) { color: var(--ink-2); max-width: 46ch; }
+</style>
