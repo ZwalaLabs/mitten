@@ -438,7 +438,11 @@ class AskActivity : Activity() {
         oops = false
     }
 
-    private fun setupFailed() = fail(Trouble.SETUP, Checks.blocking(this) ?: SETUP_LINE, { Checks.blocking(this) == null }) { openHome(MittenActivity.Page.SETTINGS) }
+    // "set me up" resumes first-run setup when screen access is what's missing and setup was never finished; anything
+    // else (the debug Termux engine) and every later time, Settings holds the fix.
+    private fun setupFailed() = fail(Trouble.SETUP, Checks.blocking(this) ?: SETUP_LINE, { Checks.blocking(this) == null }) {
+        openHome(if (!MittenService.running && Setup.unfinished(this)) MittenActivity.Page.SETUP else MittenActivity.Page.SETTINGS)
+    }
 
     private fun loudLine(on: Boolean) {
         if (on == loud) return

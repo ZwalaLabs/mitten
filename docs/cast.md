@@ -8,14 +8,15 @@ Names we use for test contacts, bots, demos and the landing page, and where they
 
 | Character | From | Kind, year | Where we use it | Why it's worth it |
 |---|---|---|---|---|
-| Dave Bowman | *2001: A Space Odyssey* (Stanley Kubrick; Arthur C. Clarke wrote the novel alongside it) | Film, 1968 | Telegram test bot `@mitten_dave_bowman_bot` | ★ The film every space movie answers to. Dave versus HAL is the original story of an assistant that won't do what it's told. |
+| Dave Bowman | *2001: A Space Odyssey* (Stanley Kubrick; Arthur C. Clarke wrote the novel alongside it) | Film, 1968 | Telegram test bot `@mitten_dave_bowman_bot`; avatar `docs/cast-avatars/dave-bowman.png` | ★ The film every space movie answers to. Dave versus HAL is the original story of an assistant that won't do what it's told. |
+| TARS | *Interstellar* (Christopher Nolan) | Film, 2014 | Telegram test bot `@mitten_tars_bot`; avatar `docs/cast-avatars/tars.png` | ★ TARS is the best robot sidekick on film: honest, funny, with a humour setting. |
 
 ## Planned
 
 | Character | From | Kind, year | Planned use | Why it's worth it |
 |---|---|---|---|---|
-| HAL 9000 | *2001: A Space Odyssey* | Film, 1968 | Easter egg: "i'm sorry, dave" moments | ★ The calm, polite computer. Our tone of voice should be everything HAL's isn't. |
-| TARS, Murph, Cooper | *Interstellar* (Christopher Nolan) | Film, 2014 | Test bot (TARS), demo contacts | ★ TARS is the best robot sidekick on film: honest, funny, with a humour setting. |
+| HAL 9000 | *2001: A Space Odyssey* | Film, 1968 | Easter egg: "i'm sorry, dave" moments; avatar ready in `docs/cast-avatars/hal-9000.png` | ★ The calm, polite computer. Our tone of voice should be everything HAL's isn't. |
+| Murph, Cooper | *Interstellar* (Christopher Nolan) | Film, 2014 | Demo contacts | ★ A father, a daughter and a bookshelf across space and time. |
 | Sarah Connor, the T-800 | *The Terminator*, *Terminator 2: Judgment Day* (James Cameron) | Films, 1984 and 1991 | Demo contacts ("Sarah: running late") | ★ Watch T2 first if you only watch one. |
 | Ellen Ripley | *Alien* (Ridley Scott) | Film, 1979 | Demo contact | ★ Horror on a spaceship; Ripley is one of film's great heroes. |
 | Roy Batty, Rachael | *Blade Runner* (Ridley Scott; based on Philip K. Dick) | Film, 1982 | Demo contacts | What makes a machine human. The look of half of all sci-fi since. |
@@ -39,5 +40,6 @@ Names we use for test contacts, bots, demos and the landing page, and where they
 
 - Mix eras and countries in every set of examples, alongside everyday names (Aisha, Kenji, Lucía, Arjun, Amara…).
 - Fictional characters only, never real people.
+- Pictures are our own drawings that nod to a character (Dave's red pod suit with HAL's eye in his visor, TARS's four slabs reading "HONESTY 90%", HAL's red lens), never stills, posters, book covers or fan art. `docs/cast-avatars/` holds them, with the script that draws them.
 - Bots and demo accounts are labelled as test accounts. Captions on shared clips say which app they show.
 - When a name is used somewhere new, add the place to "In use".

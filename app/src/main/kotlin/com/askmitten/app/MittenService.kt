@@ -55,8 +55,12 @@ class MittenService : AccessibilityService() {
         }
 
         private const val MAX_LABEL = 120
+        // Plain text can be a message the user asked about, so it gets more room than a button's label.
+        private const val MAX_TEXT = 500
         private const val MAX_ABSORBED_PIECES = 4
         private const val SETTLE_MS = 700L
+        private const val FRONT_WAIT_MS = 1800L
+        private val SKIP_UI_CLOCKS = setOf("com.google.android.deskclock", "com.android.deskclock")
         private const val MAX_HEADERS = 50
         private const val MAX_LINE = 65536
         private val KEY_WORDS = listOf("enter", "search", "send", "done", "tab", "back", "home", "recents", "notifications")
@@ -103,7 +107,10 @@ class MittenService : AccessibilityService() {
 
     // A manifest receiver never gets USER_PRESENT on Android 8+, and this service runs whenever the agent can.
     private val unlocked = object : android.content.BroadcastReceiver() {
-        override fun onReceive(c: android.content.Context, i: android.content.Intent) = Scheduler.unlocked(c)
+        override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+            Scheduler.unlocked(c)
+            Triggers.unlocked(c)
+        }
     }
 
     private var awakeView: android.view.View? = null
@@ -126,10 +133,10 @@ class MittenService : AccessibilityService() {
         }
     }
 
-    // Pressing power during a scheduled run means "not now": end it rather than act on a dark screen.
+    // Pressing power during a scheduled or rule run means "not now": end it rather than act on a dark screen.
     private val screenOff = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context, i: android.content.Intent) {
-            if (Agent.scheduled()) Agent.stop(c)
+            if (Agent.unattended()) Agent.stop(c)
         }
     }
 
@@ -138,12 +145,13 @@ class MittenService : AccessibilityService() {
         if (instance === this) return
         instance = this
         // The old instance's onDestroy let the screen sleep; a scheduled run still needs it awake.
-        if (Agent.scheduled()) awake(true)
+        if (Agent.unattended()) awake(true)
         registerReceiver(screenOff, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
         Agent.reset(this)
         thread(name = "mitten-server", isDaemon = true) { serve() }
         registerReceiver(unlocked, android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT))
         Scheduler.fire(this)
+        Triggers.connected(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -307,7 +315,7 @@ class MittenService : AccessibilityService() {
         "/ask" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else Agent.ask(this, p["q"].orEmpty().ifBlank { "Continue?" }, 180, run)
         // pi exits non-zero when it never got going (no key, no network); 124 and 143 are the timeout and the stop, worded already.
         "/done" -> { Agent.done(this, p["text"].orEmpty(), p["run"]?.toIntOrNull(), failed = (p["exit"]?.toIntOrNull() ?: 0) !in setOf(0, 124, 143)); "ok" }
-        "/notifs" -> NotifReader.list(p.int("n").takeIf { it > 0 } ?: 15)
+        "/notifs" -> NotifReader.list(p.int("n").takeIf { it > 0 } ?: 15, mask = Agent.running && !Agent.interactive)
         "/rules" -> Triggers.list(this)
         "/forget" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else removeRule(p.int("n"), run)
         "/when" -> if (!Agent.running) NO_RUN else addRule(p, run)
@@ -347,6 +355,7 @@ class MittenService : AccessibilityService() {
         }
         val action = if (link) Intent.ACTION_VIEW else p["action"].orEmpty().trim()
         if (action.isEmpty()) return "error: intent needs an action, such as android.intent.action.SET_ALARM"
+        Gate.skipUi(action, a.extras)?.let { return it }
         val i = Intent(action)
         val uri = a.data?.let { android.net.Uri.parse(it) }
         when {
@@ -368,7 +377,7 @@ class MittenService : AccessibilityService() {
         }
         val (pkg, ri) = handler(i) ?: return "error: nothing handles $action${a.data?.let { " $it" }.orEmpty()}${a.type?.let { " ($it)" }.orEmpty()}"
         val browser = handler(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE))?.first
-        val d = Gate.decide(action, a, pkg, browser)
+        val d = Gate.decide(action, a, pkg, browser, Prefs.askFirst(this))
         if (d.verdict == Gate.Verdict.REFUSE) return d.error
         val app = if (pkg == null) "An app you choose" else ri.activityInfo.applicationInfo.loadLabel(packageManager).toString()
         if (pkg != null) i.setClassName(pkg, ri.activityInfo.name)
@@ -398,9 +407,26 @@ class MittenService : AccessibilityService() {
             } catch (e: RuntimeException) {
                 return "error: could not open it: ${e.message ?: e.javaClass.simpleName}"
             }
-            if (!i.getBooleanExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)) launched("opened", before, pkg)
+            val quiet = i.getBooleanExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)
+            if (!quiet) launched("opened", before, pkg)
             Thread.sleep(SETTLE_MS)
-            "opened ${if (pkg == null) "the app chooser" else "$app ($pkg)"}\n" + finalScreen()
+            // An unchanged screen after a SKIP_UI alarm looked like a failure, and the agent went into Clock to "fix" alarms it hadn't made.
+            // Only an alarm or timer whose handler stayed out of sight counts: one that ignores SKIP_UI comes to the front with its own screen.
+            // Not "front == before": with the sheet up nothing else may be in front before, and the launcher shows once the sheet steps aside.
+            fun away() = topApp()?.packageName?.toString() != pkg && !hiddenApp()
+            var silent = quiet && pkg != null && i.action in setOf(Gate.SET_ALARM, Gate.SET_TIMER) && away()
+            // Other Clocks (ColorOS, Samsung) may ignore SKIP_UI and come up late, so only a Clock known to honour it gets the single early look.
+            if (silent && pkg !in SKIP_UI_CLOCKS) {
+                val until = System.currentTimeMillis() + FRONT_WAIT_MS
+                while (silent && System.currentTimeMillis() < until && !Agent.halted()) {
+                    Thread.sleep(150)
+                    silent = away()
+                }
+            }
+            val head = if (silent) "sent to $app ($pkg) with SKIP_UI: it handles it in the background and stays closed, so the screen below is unchanged. " +
+                "This line is the confirmation: report it done without opening $app to check, unless the task asked you to check"
+            else "opened ${if (pkg == null) "the app chooser" else "$app ($pkg)"}"
+            "$head\n" + finalScreen()
         }
     }
 
@@ -415,21 +441,24 @@ class MittenService : AccessibilityService() {
         }
         Scheduler.blocker(this)?.let { return it }
         val q = "Save a schedule that runs by itself? ${plan.text}: $task"
-        if (Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run) != "approved") return "error: the user did not approve this schedule"
-        return Schedules.add(this, plan, task)
+        val ask = Prefs.askFirst(this)
+        if (ask && Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run) != "approved") return "error: the user did not approve this schedule"
+        val out = Schedules.add(this, plan, task)
+        if (!ask) Regex("^saved schedule (\\S+): (.*)").find(out.lineSequence().first())?.let { Triggers.savedSchedule(this, it.groupValues[1], it.groupValues[2]) }
+        return out
     }
 
     private fun removeRule(n: Int, run: Int): String {
         if (!Agent.interactive) return "error: rules can only be removed in a task the user started"
         val r = Triggers.load(this).getOrNull(n - 1) ?: return "error: no rule $n; run `phone rules`"
-        if (Agent.ask(this, "Delete the rule? ${Triggers.describe(r)}: ${r.task}", 180, run) != "approved") return "error: the user did not approve deleting it"
+        if (Prefs.askFirst(this) && Agent.ask(this, "Delete the rule? ${Triggers.describe(r)}: ${r.task}", 180, run) != "approved") return "error: the user did not approve deleting it"
         return Triggers.remove(this, r)
     }
 
     private fun removeSchedule(id: String, run: Int): String {
         if (!Agent.interactive) return "error: schedules can only be removed in a task the user started"
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return "error: no schedule $id; run `phone schedules`"
-        if (Agent.ask(this, "Delete the schedule? ${Schedules.describe(s)}: ${s.task}", 180, run) != "approved") return "error: the user did not approve deleting it"
+        if (Prefs.askFirst(this) && Agent.ask(this, "Delete the schedule? ${Schedules.describe(s)}: ${s.task}", 180, run) != "approved") return "error: the user did not approve deleting it"
         return Schedules.remove(this, id)
     }
 
@@ -451,10 +480,14 @@ class MittenService : AccessibilityService() {
         val task = p["task"].orEmpty()
         // The approval prompt has to show the whole rule, so rules stay short.
         if (task.length > MAX_TASK || match.length > 60) return "error: keep the task under $MAX_TASK characters and the words under 60"
-        // A run steered by a malicious message could otherwise make itself permanent, so every rule needs the user's OK.
+        // A run steered by a malicious message could otherwise make itself permanent, so only the user's own tasks may save rules.
+        if (!Agent.interactive) return "error: rules can only be set up in a task the user started"
         val q = "Save a rule? When ${app.ifBlank { "?" }}${if (match.isNotBlank()) " says \"$match\"" else ""}: $task"
-        if (Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run) != "approved") return "error: the user did not approve this rule"
-        return Triggers.add(this, app, match, task)
+        val ask = Prefs.askFirst(this)
+        if (ask && Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run) != "approved") return "error: the user did not approve this rule"
+        val out = Triggers.add(this, app, match, task)
+        if (!ask && !out.startsWith("error")) Triggers.load(this).lastOrNull()?.let { Triggers.savedRule(this, it) }
+        return out
     }
 
     private fun screenRoute(path: String, p: Map<String, String>, steps: List<String>): String {
@@ -614,8 +647,10 @@ class MittenService : AccessibilityService() {
                 if (text.isEmpty() && tappable) {
                     val pieces = ArrayList<String>()
                     collect(n, pieces, 0)
-                    if (pieces.size <= MAX_ABSORBED_PIECES) {
-                        text = clip(pieces.joinToString(" · "))
+                    val joined = pieces.joinToString(" · ")
+                    // A list that is itself tappable (a chat's messages) would lose all but its first words, so list its texts one by one.
+                    if (pieces.size <= MAX_ABSORBED_PIECES && joined.length <= MAX_LABEL) {
+                        text = joined
                         childAbsorbed = true
                     }
                 }
@@ -624,7 +659,7 @@ class MittenService : AccessibilityService() {
                 emit(n, own, sb)
                 childAbsorbed = false
             } else if (own.isNotEmpty() && !absorbed) {
-                emit(n, own, sb)
+                emit(n, label(n, MAX_TEXT), sb)
             }
         }
         for (i in 0 until n.childCount) walk(n.getChild(i), childAbsorbed, sb, depth + 1)
@@ -670,14 +705,14 @@ class MittenService : AccessibilityService() {
         }
     }
 
-    private fun label(n: AccessibilityNodeInfo): String {
+    private fun label(n: AccessibilityNodeInfo, max: Int = MAX_LABEL): String {
         if (n.isPassword) return "(password field)"
         val raw = n.text?.takeIf { it.isNotEmpty() } ?: n.contentDescription ?: return ""
-        val s = clip(raw.toString().replace(Regex("\\s+"), " ").trim())
+        val s = clip(raw.toString().replace(Regex("\\s+"), " ").trim(), max)
         return if (n.isEditable && n.isShowingHintText) "(hint) $s" else s
     }
 
-    private fun clip(s: String): String = if (s.length > MAX_LABEL) s.substring(0, MAX_LABEL) + "…" else s
+    private fun clip(s: String, max: Int = MAX_LABEL): String = if (s.length > max) s.substring(0, max) + "…" else s
 
     private fun tap(id: Int): String {
         if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"

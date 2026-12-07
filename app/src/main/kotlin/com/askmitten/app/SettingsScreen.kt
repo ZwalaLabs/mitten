@@ -34,6 +34,25 @@ private fun MittenActivity.facts(rows: List<Pair<String, String>>) = card().appl
     }
 }
 
+// Android 13+ greys out the screen-access switch for an app installed from a file; these steps lift that. Settings and setup both show them.
+fun MittenActivity.restrictedSteps() = column {
+    listOf(
+        "tap “open app info” below.",
+        "tap ⋮ at the top right, then “allow restricted settings”, and confirm.",
+        "come back here and tap “turn on”.",
+    ).forEachIndexed { i, s ->
+        addView(row {
+            gravity = Gravity.TOP
+            addView(FrameLayout(context).apply {
+                background = box(Look.well, 11f)
+                addView(text(Look.Type.MICRO, "${i + 1}"), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+            }, lp(dp(22f), dp(22f)) { marginEnd = dp(10f) })
+            addView(text(Look.Type.SMALL, s), lp(0, WRAP_CONTENT, 1f))
+        }, lp { bottomMargin = dp(10f) })
+    }
+    addView(button("open app info", Btn.PRIMARY, small = true) { Checks.openAppInfo(this@restrictedSteps) }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = -dp(2f); bottomMargin = -dp(6f) })
+}
+
 class SettingsScreen(app: MittenActivity) : PageScreen(app) {
     private val summary = c.text(Look.Type.BODY, "", Look.soft).apply { setPadding(c.dp(4f), c.dp(6f), c.dp(4f), 0) }
     private val segments = c.row()
@@ -73,7 +92,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         rows.addView(c.section("nice to have"))
         rows.addView(c.group(nice.map(::niceRow)))
         rows.addView(c.section("how i behave"))
-        rows.addView(c.group(listOf(listenRow(), lookRow())))
+        rows.addView(c.group(listOf(askFirstRow(), listenRow(), lookRow())))
         rows.addView(c.section("about"))
         rows.addView(c.group(listOf(
             c.groupRow(null, "what leaves your phone", "", trailing = c.chevron()).apply {
@@ -82,6 +101,19 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             },
             c.groupRow(null, "version", "", trailing = c.text(Look.Type.BODY, version(), Look.soft)),
         )))
+        // Debug builds only: walk through first-run setup again without wiping the app's data.
+        if (c.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            rows.addView(c.section("debug"))
+            rows.addView(c.group(listOf(
+                c.groupRow(null, "show setup again", "first-run setup, from the start", trailing = c.chevron()).apply {
+                    setOnClickListener {
+                        Setup.reset(c)
+                        app.push(MittenActivity.Page.SETUP)
+                    }
+                    pressable()
+                },
+            )))
+        }
     }
 
     private fun version() = runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull().orEmpty()
@@ -106,7 +138,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
                     }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(8f) })
                 }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(4f); bottomMargin = -c.dp(6f) })
             }
-            if (restricted && guide) addView(steps(), lp { topMargin = c.dp(14f) })
+            if (restricted && guide) addView(c.restrictedSteps(), lp { topMargin = c.dp(14f) })
         }, lp(0, WRAP_CONTENT, 1f))
         if (k.id == Checks.Id.ENGINE) {
             addView(c.chevron(), lp(c.dp(18f), c.dp(18f)) { marginStart = c.dp(8f); topMargin = c.dp(11f) })
@@ -114,24 +146,6 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             setOnClickListener { app.push(MittenActivity.Page.ENGINE) }
             pressable()
         }
-    }
-
-    private fun steps() = c.column {
-        listOf(
-            "tap “open app info” below.",
-            "tap ⋮ at the top right, then “allow restricted settings”, and confirm.",
-            "come back here and tap “turn on”.",
-        ).forEachIndexed { i, s ->
-            addView(c.row {
-                gravity = Gravity.TOP
-                addView(FrameLayout(c).apply {
-                    background = c.box(Look.well, 11f)
-                    addView(c.text(Look.Type.MICRO, "${i + 1}"), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
-                }, lp(c.dp(22f), c.dp(22f)) { marginEnd = c.dp(10f) })
-                addView(c.text(Look.Type.SMALL, s), lp(0, WRAP_CONTENT, 1f))
-            }, lp { bottomMargin = c.dp(10f) })
-        }
-        addView(c.button("open app info", Btn.PRIMARY, small = true) { Checks.openAppInfo(app) }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = -c.dp(2f); bottomMargin = -c.dp(6f) })
     }
 
     private fun niceRow(k: Checks.Check): View {
@@ -171,6 +185,15 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         }
     }
 
+    private fun askFirstRow(): View {
+        val toggle = Toggle(c).apply {
+            set(Prefs.askFirst(c))
+            contentDescription = "ask before acting"
+            onChange = { Prefs.setAskFirst(c, it) }
+        }
+        return c.groupRow(null, "ask before acting", "i check with you before i send, delete, order or run a routine", Look.soft, toggle)
+    }
+
     private fun listenRow(): View {
         val toggle = Toggle(c).apply {
             set(Prefs.listenOnOpen(c))
@@ -198,14 +221,14 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
             val ep = Endpoint.load(c)
             body.addView(c.facts(listOf(
                 "runs in" to "this app",
-                "model at" to (ep?.base?.let { android.net.Uri.parse(it).authority } ?: "—"),
+                "model at" to (android.net.Uri.parse(ep.base).authority ?: "—"),
                 "AI key" to when {
-                    ep == null -> "not set"
-                    ep.base != Endpoint.BASE -> "not sent to this host"
+                    ep.proxy -> "mitten's"
+                    ep.base != Endpoint.OPENROUTER -> "not sent to this host"
                     else -> "set"
                 },
             )), lp { topMargin = c.dp(18f) })
-            if (ep == null) body.addView(c.note("for now the key is added from a computer: run scripts/dev-key.sh."))
+            if (ep.proxy) body.addView(c.note("the AI is on me, up to a free allowance each day."))
             return
         }
         val state = when {

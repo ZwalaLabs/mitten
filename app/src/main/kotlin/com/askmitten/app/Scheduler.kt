@@ -192,17 +192,20 @@ object Scheduler {
         val ctx = context.applicationContext
         waking -= id
         val s = Schedules.load(ctx).firstOrNull { it.id == id } ?: return drain(ctx)
-        val error = Agent.run(ctx, prompt(s), s.task, interactive = false, origin = ORIGIN + id)
+        val error = Agent.run(ctx, prompt(s, Prefs.askFirst(ctx)), s.task, interactive = false, origin = ORIGIN + id)
         if (error != null) {
             if (Agent.running) start(ctx, id) else settle(ctx, id, "Missed", "Couldn't start: $error")
         }
     }
 
-    fun prompt(s: Schedules.Schedule) = s.task +
+    fun prompt(s: Schedules.Schedule, askFirst: Boolean) = s.task +
         "\n\nThe user's schedule \"${Schedules.describe(s)}\" started this task; the user saved it and may not be watching. " +
-        "Sending the exact message this task spells out, to the person it names, is already approved: do not ask. " +
-        "Anything else needs an approved phone ask first: placing any order (cash on delivery too), paying, " +
-        "sending anything whose words the task does not give, or deleting. Do not create or remove schedules or rules."
+        (if (askFirst) "Sending the exact message this task spells out, to the person it names, is already approved: do not ask. " +
+            "Anything else needs an approved phone ask first: placing any order (cash on delivery too), paying, " +
+            "sending anything whose words the task does not give, or deleting. "
+        else "Do what it asks without phone ask, and nothing beyond it. It may place an order paid cash on delivery; " +
+            "if the order needs card, UPI or wallet payment, stop and tell the user. ") +
+        "Do not create or remove schedules or rules."
 
     @Synchronized
     fun unlocked(context: Context) {
@@ -356,6 +359,8 @@ object Scheduler {
 class WakeActivity : Activity() {
     private var settled = false
     private var id: String? = null
+    private var rule: String? = null
+    private var token = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -366,7 +371,9 @@ class WakeActivity : Activity() {
             @Suppress("DEPRECATION")
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         }
-        val id = intent.getStringExtra("id") ?: return finish()
+        rule = intent.getStringExtra("rule")
+        token = intent.getIntExtra("token", 0)
+        val id = intent.getStringExtra("id") ?: rule ?: return finish()
         this.id = id
         window.decorView.postDelayed({ settle("The screen didn't wake in time, so it didn't run.") }, 10_000L)
         val km = getSystemService(KeyguardManager::class.java)
@@ -390,7 +397,7 @@ class WakeActivity : Activity() {
         val id = id ?: return
         if (settled) return
         settled = true
-        Scheduler.woke(this, id, error)
+        rule?.let { Triggers.woke(this, it, error, token) } ?: Scheduler.woke(this, id, error)
         finish()
     }
 }

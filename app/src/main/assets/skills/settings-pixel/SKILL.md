@@ -32,7 +32,7 @@ phone intent android.settings.ZEN_MODE_SETTINGS
 - Dark theme: DARK_THEME_SETTINGS, tap "Use Dark theme".
 - Do Not Disturb: ZEN_MODE_SETTINGS, tap "Turn on now" or "Turn off now".
 - Bluetooth: `BLUETOOTH_SETTINGS`, then `phone do 'tap "Connection preferences"' 'tap "Bluetooth"' 'tap "Use Bluetooth"'`.
-- App info (`APPLICATION_DETAILS_SETTINGS data=package:PKG`): "Force stop", "Storage & cache" then "Clear cache". "Clear storage" wipes the app's data: `phone ask` first.
+- App info (`APPLICATION_DETAILS_SETTINGS data=package:PKG`): "Force stop", "Storage & cache" then "Clear cache". "Clear storage" wipes the app's data: only when the task asks for it.
 
 ## Gotchas
 

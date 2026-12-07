@@ -21,7 +21,7 @@ abstract class Screen(val app: MittenActivity) {
 }
 
 class MittenActivity : Activity() {
-    enum class Page { HOME, ROUTINES, ROUTINE, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY }
+    enum class Page { HOME, ROUTINES, ROUTINE, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP }
 
     class Entry(val page: Page, val arg: Any? = null)
 
@@ -65,7 +65,13 @@ class MittenActivity : Activity() {
         stack.add(Entry(Page.HOME))
         val kept = savedInstanceState?.let(::restore).orEmpty()
         // A recreate restores what was open, even just Home; only a fresh start honours the intent's page.
-        if (savedInstanceState != null) stack.addAll(kept) else trusted(intent)?.takeIf { it.page != Page.HOME }?.let { stack.add(it) }
+        if (savedInstanceState != null) {
+            stack.addAll(kept)
+        } else {
+            val asked = trusted(intent)?.takeIf { it.page != Page.HOME }
+            // A new install opens on setup, and so does each fresh start until it is finished, at the step left off.
+            if (asked != null) stack.add(asked) else if (Setup.unfinished(this)) stack.add(Entry(Page.SETUP))
+        }
         show(0)
     }
 
@@ -200,6 +206,7 @@ class MittenActivity : Activity() {
         Page.ACTIVITY -> ActivityScreen(this)
         Page.MEMORY -> MemoryScreen(this)
         Page.RUN -> RunScreen(this, e.arg as String)
+        Page.SETUP -> SetupScreen(this)
     }
 
     private fun show(direction: Int) {
@@ -274,7 +281,7 @@ class MittenActivity : Activity() {
     private fun trusted(i: Intent?): Entry? {
         if (i?.getStringExtra(EXTRA_KEY) != KEY) return null
         return runCatching { Page.valueOf(i.getStringExtra(EXTRA_PAGE).orEmpty()) }.getOrNull()
-            ?.takeIf { it == Page.HOME || it == Page.ROUTINES || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN }
+            ?.takeIf { it == Page.HOME || it == Page.ROUTINES || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN || it == Page.SETUP }
             ?.let { p -> if (p == Page.RUN) i.getStringExtra(EXTRA_RUN)?.let { Entry(p, it) } else Entry(p) }
     }
 

@@ -10,6 +10,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -51,13 +52,11 @@ object AgentLoop {
         var conn: HttpURLConnection? = null
     }
 
-    // The message can carry the provider's own words, so release logs show only the code.
-    private class Http(val code: Int, message: String) : IOException(message)
-
     @Volatile
     private var debug = false
 
-    private fun brief(e: Throwable) = if (debug) e.toString() else if (e is Http) "HTTP ${e.code}" else e.javaClass.simpleName
+    // An Http message can carry the provider's own words, so release logs show only the code.
+    private fun brief(e: Throwable) = if (debug) e.toString() else if (e is Endpoint.Http) "HTTP ${e.code}" else e.javaClass.simpleName
 
     private class Cancelled : Exception()
 
@@ -75,6 +74,9 @@ object AgentLoop {
                 loop(ctx, r)
             } catch (e: Cancelled) {
                 Log.i(TAG, "run $id cancelled")
+            } catch (e: Limited) {
+                Log.i(TAG, "run $id: over the proxy's limit")
+                runCatching { end(ctx, r, e.message ?: "", failed = true) }
             } catch (e: ModelFailed) {
                 Log.w(TAG, "run $id: model unreachable: ${brief(e.cause ?: e)}")
                 runCatching { end(ctx, r, "I couldn't get an answer from the AI model, so I stopped. ${e.message}", failed = true) }
@@ -97,13 +99,13 @@ object AgentLoop {
     }
 
     private fun loop(ctx: Context, r: Run) {
-        val ep = Endpoint.load(ctx) ?: return end(ctx, r, "I have no model key yet. Run scripts/dev-key.sh from the computer that set up this phone.", failed = true)
+        val ep = Endpoint.load(ctx)
         val t0 = SystemClock.elapsedRealtime()
         val messages = JSONArray().put(Chat.system(Skills.brief(ctx, inApp = true))).put(Chat.user(opening(r.task)))
         Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "")
         var format = 0
-        var lastStep: String? = null
-        var repeats = 0
+        val cycles = Cycle.Tracker()
+        var warned = false
         for (turn in 1..MAX_TURNS) {
             val reply = ask(ctx, ep, r, messages, turn)
             messages.put(Chat.assistant(reply))
@@ -137,14 +139,24 @@ object AgentLoop {
                 // Release builds log only the verb: command text can hold what the user typed or read.
                 Log.i(TAG, "tool ${SystemClock.elapsedRealtime() - t0} ms: " + if (debug) command(call).take(120) else verb(c))
                 check(r)
-                messages.put(Chat.tool(call.id, out))
-                if (c is PhoneCommand.Call.Route && (c.path == "/ask" && out.trim() != "approved" || out.startsWith("error: the user did not approve"))) refused = true
-                val step = if (c is PhoneCommand.Call.Route) c.path + "\u0000" + c.pairs + "\u0000" + out else null
-                repeats = if (step != null && step == lastStep) repeats + 1 else 1
-                lastStep = step
-                if (c is PhoneCommand.Call.Route && c.path !in READS && repeats >= MAX_REPEAT) {
-                    return end(ctx, r, "I tried the same step $MAX_REPEAT times and the screen stayed the same, so I stopped.", failed = true)
+                val loop = when {
+                    c is PhoneCommand.Call.Wait || c is PhoneCommand.Call.Route && c.path == "/wait" -> cycles.waited()
+                    c is PhoneCommand.Call.Route && c.path in READS -> cycles.read(out)
+                    c is PhoneCommand.Call.Route -> cycles.action(c.path + "\u0000" + c.pairs, out)
+                    else -> null
                 }
+                if (loop != null && loop.repeats >= MAX_REPEAT) {
+                    Log.i(TAG, "run ${r.id}: stopped on a cycle of ${loop.period} step(s) repeated ${loop.repeats} times")
+                    return end(ctx, r, if (loop.period == 1) "I tried the same step $MAX_REPEAT times and the screen stayed the same, so I stopped."
+                    else "I kept going round the same few steps and the screens kept coming back the same, so I stopped.", failed = true)
+                }
+                val nudge = loop?.takeIf { it.period > 1 && !warned }
+                if (nudge != null) {
+                    warned = true
+                    Log.i(TAG, "run ${r.id}: warned about a cycle of ${nudge.period} steps")
+                }
+                messages.put(Chat.tool(call.id, if (nudge == null) out else "$out\n\n" + cycleNote(nudge.period)))
+                if (c is PhoneCommand.Call.Route && (c.path == "/ask" && out.trim() != "approved" || out.startsWith("error: the user did not approve"))) refused = true
             }
         }
         end(ctx, r, "I reached my limit of $MAX_TURNS steps without finishing, so I stopped.", failed = true)
@@ -152,6 +164,52 @@ object AgentLoop {
 
     private fun check(r: Run) {
         if (r.cancelled) throw Cancelled()
+    }
+
+    private fun cycleNote(period: Int) = "note from Mitten: your last $period actions repeated the $period before them and brought back the same screens, " +
+        "so this is going in a circle. Don't repeat them: answer from what you have, try a different way, or say what blocks you."
+
+    // Each step is an action, what it printed and the screen a read showed just before it. A cycle is a block of 1 to MAX_PERIOD
+    // steps that the tail repeats back to back, all of that identical, so scrolling or reading item by item (new screens) never counts.
+    object Cycle {
+        const val MAX_PERIOD = 4
+        private const val KEEP = MAX_PERIOD * MAX_REPEAT
+
+        class Tracker {
+            private val steps = ArrayList<String>()
+            private var seen = ""
+
+            // A read moves nothing, but what it showed tells two otherwise identical actions apart, such as a page that was still loading.
+            fun read(out: String): Found? {
+                seen = out
+                return null
+            }
+
+            // Waiting is how the agent lets the app change on its own, so polling starts the count again, as it did before cycles.
+            fun waited(): Found? {
+                steps.clear()
+                seen = ""
+                return null
+            }
+
+            fun action(key: String, out: String): Found? {
+                steps += key + "\u0000" + out + "\u0000" + seen
+                seen = ""
+                if (steps.size > KEEP) steps.subList(0, steps.size - KEEP).clear()
+                return find(steps)
+            }
+        }
+
+        data class Found(val period: Int, val repeats: Int)
+
+        fun find(steps: List<String>): Found? {
+            for (p in 1..MAX_PERIOD) {
+                var n = 1
+                while ((n + 1) * p <= steps.size && (0 until p).all { steps[steps.size - 1 - it] == steps[steps.size - 1 - it - n * p] }) n++
+                if (n >= 2) return Found(p, n)
+            }
+            return null
+        }
     }
 
     private fun opening(task: String): String {
@@ -220,19 +278,30 @@ object AgentLoop {
     }
 
     // One model turn, retried on network errors, 408, 429 and 5xx; the loop has run nothing from a reply until it is whole.
+    // On the proxy, a refused token is replaced once, and a spending limit ends the run at once.
     private fun ask(ctx: Context, ep: Endpoint.Config, r: Run, messages: JSONArray, turn: Int): Chat.Reply {
         val body = Chat.body(messages, r.session).toString().toByteArray()
         var attempt = 0
+        var bearer = ep.bearer
+        var renewed = false
         while (true) {
             check(r)
             try {
-                return once(ctx, ep, r, body, turn)
+                if (ep.proxy && bearer == null) bearer = Endpoint.token(ctx, ep)
+                return once(ctx, ep, bearer, r, body, turn)
             } catch (e: IOException) {
                 if (r.cancelled) {
                     Log.i(TAG, "request closed ${SystemClock.elapsedRealtime() - r.stoppedAt} ms after stop")
                     throw Cancelled()
                 }
-                val retry = e !is Http || e.code == 408 || e.code == 429 || e.code >= 500
+                if (e is Endpoint.Http && Endpoint.limited(e)) throw Limited(Endpoint.limitText(e, ZoneId.systemDefault()) { Routines.clockText(ctx, it) })
+                if (e is Endpoint.Http && e.code == 401 && ep.proxy && !renewed && bearer != null) {
+                    Log.w(TAG, "turn $turn: the proxy refused this install's token; getting a new one")
+                    renewed = true
+                    bearer = runCatching { Endpoint.renew(ctx, ep, bearer!!) }.getOrNull()
+                    continue
+                }
+                val retry = e !is Endpoint.Http || e.code == 408 || e.code == 429 || e.code >= 500
                 if (!retry || attempt >= RETRY_MS.size) throw ModelFailed(e.message ?: e.javaClass.simpleName, e)
                 Log.w(TAG, "turn $turn attempt ${attempt + 1} failed, retrying: ${brief(e)}")
                 pause(r, RETRY_MS[attempt++])
@@ -242,6 +311,8 @@ object AgentLoop {
 
     private class ModelFailed(message: String, cause: Throwable) : Exception(message, cause)
 
+    private class Limited(message: String) : Exception(message)
+
     private fun pause(r: Run, ms: Long) {
         val until = SystemClock.elapsedRealtime() + ms
         while (SystemClock.elapsedRealtime() < until) {
@@ -250,7 +321,7 @@ object AgentLoop {
         }
     }
 
-    private fun once(ctx: Context, ep: Endpoint.Config, r: Run, body: ByteArray, turn: Int): Chat.Reply {
+    private fun once(ctx: Context, ep: Endpoint.Config, bearer: String?, r: Run, body: ByteArray, turn: Int): Chat.Reply {
         val t0 = SystemClock.elapsedRealtime()
         val c = URL("${ep.base}/chat/completions").openConnection() as HttpURLConnection
         // Published before connecting, and checked again after, so a Stop at any point closes this request.
@@ -269,7 +340,7 @@ object AgentLoop {
             // Gzip would hold back small SSE chunks.
             c.setRequestProperty("Accept-Encoding", "identity")
             c.setRequestProperty("X-Title", "Mitten")
-            ep.bearer?.let { c.setRequestProperty("Authorization", "Bearer $it") }
+            bearer?.let { c.setRequestProperty("Authorization", "Bearer $it") }
             c.connect()
             check(r)
             val sent = SystemClock.elapsedRealtime()
@@ -277,9 +348,7 @@ object AgentLoop {
             val code = c.responseCode
             val headers = SystemClock.elapsedRealtime()
             if (code !in 200..299) {
-                val msg = runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
-                val detail = runCatching { JSONObject(msg).optJSONObject("error")?.optString("message") }.getOrNull() ?: msg
-                throw Http(code, "HTTP $code: ${detail.take(300)}")
+                throw Endpoint.http(code, runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty())
             }
             val s = Chat.Stream()
             var first = 0L
@@ -294,7 +363,7 @@ object AgentLoop {
                 }
             }
             // Nothing from a reply has run yet, so a broken stream is retried whole, even when some text or calls came first.
-            s.failure()?.let { throw if (it.code != null) Http(it.code, it.message) else IOException(it.message) }
+            s.failure()?.let { throw if (it.code != null) Endpoint.Http(it.code, null, it.message, null, it.message) else IOException(it.message) }
             val reply = s.reply()
             val end = SystemClock.elapsedRealtime()
             report(ctx, r, turn, t0, sent, headers, first, end, body.size, reply)

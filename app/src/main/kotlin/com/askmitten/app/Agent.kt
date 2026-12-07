@@ -104,6 +104,8 @@ object Agent {
         return true
     }
 
+    fun mayApprove(ctx: Context) = !ctx.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked && !tooSoon()
+
     // Seeded from the clock so a run orphaned by a restart of this app cannot end a new run with a reused id.
     @Volatile
     private var runId = (System.currentTimeMillis() / 1000 % 1_000_000).toInt()
@@ -116,7 +118,8 @@ object Agent {
     private var pending: Pending? = null
     private val askIds = AtomicInteger()
     private val askLock = Any()
-    private class Proposal(val prompt: String, val display: String, val why: String)
+    // origin is the rule's identity ("rule:" + pkg, words and task), so two rules with the same task never take each other's place.
+    private class Proposal(val prompt: String, val display: String, val why: String, val origin: String)
 
     private val proposals = LinkedHashMap<Int, Proposal>()
     private val proposalIds = AtomicInteger()
@@ -133,6 +136,9 @@ object Agent {
         private set
 
     fun scheduled() = running && origin?.startsWith(Scheduler.ORIGIN) == true
+
+    // A schedule's or a rule's run: nobody asked for it just now, so the screen is kept on and pressing power ends it.
+    fun unattended() = running && (origin?.startsWith(Scheduler.ORIGIN) == true || origin?.startsWith(Triggers.ORIGIN) == true)
 
     enum class Queued { YES, FULL, IDLE }
 
@@ -192,15 +198,15 @@ object Agent {
         onChange?.invoke()
     }
 
-    // Rule runs happen while nobody is watching, so each one waits for a tap on Run before the agent starts.
+    // With "ask before acting" on, a rule run waits for a slide on Run before the agent starts.
     @Synchronized
-    fun propose(context: Context, prompt: String, display: String, why: String) {
+    fun propose(context: Context, prompt: String, display: String, why: String, origin: String) {
         val ctx = context.applicationContext
         // A newer match for the same rule replaces the waiting one, so a dismissed prompt never silences a rule.
-        proposals.entries.firstOrNull { it.value.display == display }?.let { decide(ctx, it.key, false) }
+        proposals.entries.firstOrNull { it.value.origin == origin }?.let { decide(ctx, it.key, false) }
         if (proposals.size >= MAX_QUEUE) decide(ctx, proposals.keys.first(), false)
         val id = proposalIds.incrementAndGet()
-        proposals[id] = Proposal(prompt, display, why)
+        proposals[id] = Proposal(prompt, display, why, origin)
         post(
             ctx, ID_RULE_BASE + id, CHANNEL_ASK, "Run your routine?", "$display\n\n$why", ongoing = false,
             actions = listOf(
@@ -211,6 +217,27 @@ object Agent {
         )
         onChange?.invoke()
         show(ctx)
+    }
+
+    // A newer match for a rule whose question is still open goes into that question instead of being lost to the cooldown.
+    // Same id and notification, and the sheet isn't raised again; false when nothing for that rule is waiting.
+    @Synchronized
+    fun amend(context: Context, origin: String, prompt: String, why: String): Boolean {
+        val ctx = context.applicationContext
+        val (id, old) = proposals.entries.firstOrNull { it.value.origin == origin }?.toPair() ?: return false
+        val display = old.display
+        proposals[id] = Proposal(prompt, display, why, origin)
+        post(
+            ctx, ID_RULE_BASE + id, CHANNEL_ASK, "Run your routine?", "$display\n\n$why", ongoing = false,
+            actions = listOf(
+                "Look" to look(ctx),
+                "Skip" to ruleIntent(ctx, id, false),
+            ),
+            onSwipe = ruleIntent(ctx, id, false),
+            quiet = true,
+        )
+        onChange?.invoke()
+        return true
     }
 
     // The agent asks to remember something and carries on; only the user's save on the sheet keeps it.
@@ -284,7 +311,7 @@ object Agent {
         manager(ctx).cancel(ID_RULE_BASE + id)
         val p = proposals.remove(id) ?: return
         onChange?.invoke()
-        if (run) runOrQueue(ctx, p.prompt, p.display)
+        if (run) runOrQueue(ctx, p.prompt, p.display, p.origin)
     }
 
     private fun ruleIntent(ctx: Context, id: Int, run: Boolean): PendingIntent =
@@ -297,7 +324,7 @@ object Agent {
     @Synchronized
     fun runOrQueue(ctx: Context, prompt: String, display: String, origin: String? = null): Boolean {
         if (running) {
-            if (queue.size >= MAX_QUEUE || queue.any { it.second == display }) return false
+            if (queue.size >= MAX_QUEUE || queue.any { if (origin != null) it.third == origin else it.second == display }) return false
             queue.addLast(Triple(prompt, display, origin))
             return true
         }
@@ -317,7 +344,6 @@ object Agent {
         val id = runId + 1
         val key = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val loop = Prefs.inApp(ctx)
-        if (loop && !Endpoint.ready(ctx)) return "no model key in this app"
         val started = if (loop) "the in-app loop" else try {
             ctx.startForegroundService(termux("bash", arrayOf("-c", runner(ctx), "mitten-run", prompt, id.toString(), key) + listOfNotNull(testModels(ctx))))?.className
         } catch (e: Exception) {
@@ -344,7 +370,7 @@ object Agent {
         }
         // Runs only queues the write, so this takes no lock the scheduler could be holding.
         Runs.open(ctx, "$id-$now", display, source, origin?.takeIf { source == RunSource.ROUTINE }?.removePrefix(Scheduler.ORIGIN), now)
-        MittenService.keepAwake(scheduled())
+        MittenService.keepAwake(unattended())
         onChange?.invoke()
         post(ctx, ID_RUN, CHANNEL_RUN, "Mitten is on it", display, ongoing = true, actions = listOf("Stop" to broadcast(ctx, ACTION_STOP, null, 0)))
         main.postDelayed({
@@ -382,6 +408,7 @@ object Agent {
         val from = origin
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
         main.post { Scheduler.finished(ctx, from, title, result) }
+        main.post { Triggers.ended(ctx, from) }
         origin = null
         MittenService.keepAwake(false)
         if (interactive) {
@@ -398,6 +425,7 @@ object Agent {
         if (!running || stopped) return
         val dropped = queue.map { it.third }
         main.post { dropped.forEach { Scheduler.finished(ctx, it, "Missed", "Skipped because you stopped the task before it.") } }
+        main.post { Triggers.stopped(ctx) }
         queue.clear()
         stopped = true
         stoppedAt = SystemClock.elapsedRealtime()
@@ -543,7 +571,7 @@ object Agent {
 
     private fun post(
         ctx: Context, id: Int, channel: String, title: String, text: String,
-        ongoing: Boolean, actions: List<Pair<String, PendingIntent>>, onSwipe: PendingIntent? = null,
+        ongoing: Boolean, actions: List<Pair<String, PendingIntent>>, onSwipe: PendingIntent? = null, quiet: Boolean = false,
     ) {
         val b = Notification.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_pebble_small)
@@ -553,7 +581,7 @@ object Agent {
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing && actions.isEmpty())
-            .setOnlyAlertOnce(id == ID_RUN)
+            .setOnlyAlertOnce(id == ID_RUN || quiet)
             .setContentIntent(
                 PendingIntent.getActivity(
                     ctx, id, Intent(ctx, AskActivity::class.java).putExtra(AskActivity.EXTRA_RESULT, id == ID_RESULT),

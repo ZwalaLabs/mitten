@@ -30,8 +30,8 @@ phone intent android.intent.action.SHOW_TIMERS
 - Open one: `tap "Expand 7:30 AM alarm"`. It shows "Add label" (or the label), seven day boxes, "Delete".
 - Label: tap "Add label" or the label, `type "Gym"`, tap "OK".
 - New time: tap "7:30 AM", tap "Switch to text input mode for the time input.", `type "07"`, tap the minutes, type them, tap "AM" or "PM", tap "OK".
-- Days: a new alarm takes `DAYS:ints` (android-basics). The boxes show only letters and start on Clock's "Start week on" day (it follows the locale): count from the "M" box (next is Tue; Sun is just before M, or last) and tap by number from the latest screen.
-- Delete an alarm or timer: open it, ask first unless the task named it, tap "Delete".
+- Days: a new alarm takes `DAYS:ints` (android-basics). The boxes show only letters and start on Clock's "Start week on" day: count from the "M" box (next is Tue; Sun is just before M, or last) and tap by number from the latest screen.
+- Change or delete only alarms the task named, else ask; never edit one into a new alarm. Delete: open it, tap "Delete".
 - Stopwatch tab: "Start", "Lap", "Pause", "Reset".
 
 ## Gotchas

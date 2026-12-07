@@ -1,0 +1,121 @@
+#!/bin/bash
+# Builds the signed release APK for the version in app/gradle.properties, checks it, and prints the command that
+# publishes it on GitHub Releases. It publishes nothing itself.
+# Usage: scripts/release.sh        (raise mitten.version in app/gradle.properties and commit first)
+set -euo pipefail
+set +x
+cd "$(dirname "$0")/.."
+export JAVA_HOME="${MITTEN_JAVA_HOME:-${JAVA_HOME:-$(/usr/libexec/java_home -v 17)}}"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+export PATH="$JAVA_HOME/bin:$PATH"
+PROPS="${MITTEN_RELEASE_PROPERTIES:-$HOME/.config/mitten/release.properties}"
+PIN=app/release-cert.sha256
+
+VERSION=$(sed -n 's/^mitten\.version=//p' app/gradle.properties | tr -d '[:space:]')
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "mitten.version in app/gradle.properties must be MAJOR.MINOR.PATCH, got '$VERSION'" >&2; exit 1; }
+TAG="v$VERSION"
+
+if [ -n "$(git status --porcelain)" ] && [ "${ALLOW_DIRTY:-}" != 1 ]; then
+  echo "the tree has uncommitted changes; a release must be a commit (ALLOW_DIRTY=1 to build anyway)" >&2
+  exit 1
+fi
+git fetch -q --tags origin 2>/dev/null || true
+if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+  echo "$TAG is already tagged. Raise mitten.version in app/gradle.properties: phones only update to a higher version." >&2
+  exit 1
+fi
+
+# A release build has no other way to reach a model: without the hosted proxy it can't run a single task.
+if [ "${ALLOW_NO_PROXY:-}" != 1 ]; then
+  # A string literal, not the comment that mentions the proxy before it lands.
+  if ! grep -v '^[[:space:]]*//' app/src/main/kotlin/com/askmitten/app/Endpoint.kt | grep -q '"[^"]*api\.askmitten\.com'; then
+    echo "Endpoint.kt doesn't point at api.askmitten.com yet, so a release build couldn't run tasks. Merge the hosted proxy first (ALLOW_NO_PROXY=1 builds anyway, for testing only)." >&2
+    exit 1
+  fi
+  if ! curl -fsS -o /dev/null --max-time 15 https://api.askmitten.com/v1/models; then
+    echo "https://api.askmitten.com/v1/models isn't answering, so a release build couldn't run tasks. Deploy the proxy first (ALLOW_NO_PROXY=1 builds anyway, for testing only)." >&2
+    exit 1
+  fi
+fi
+
+# The password comes from release.properties or the environment; if neither has it, ask once, hidden, for this build only.
+if [ -z "${MITTEN_STORE_PASSWORD:-}" ] && ! grep -q '^storePassword=.' "$PROPS" 2>/dev/null; then
+  [ -t 0 ] || { echo "no keystore password in $PROPS or MITTEN_STORE_PASSWORD, and no terminal to ask in" >&2; exit 1; }
+  IFS= read -rsp "Release keystore password (hidden): " MITTEN_STORE_PASSWORD
+  echo
+  export MITTEN_STORE_PASSWORD
+  export MITTEN_KEY_PASSWORD="${MITTEN_KEY_PASSWORD:-$MITTEN_STORE_PASSWORD}"
+fi
+
+# No Gradle daemon and no Kotlin compile daemon: either would inherit a password from the environment and keep it after this script exits.
+(cd app && ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process -q clean assembleRelease)
+unset MITTEN_STORE_PASSWORD MITTEN_KEY_PASSWORD
+
+OUT=app/build/outputs/apk/release
+APK="$OUT/mitten-release.apk"
+if [ ! -f "$APK" ]; then
+  echo "no signed APK in $OUT: the build found no release key. Run scripts/make-keystore.sh once, or check $PROPS." >&2
+  exit 1
+fi
+
+TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+"$TOOLS/apksigner" verify --min-sdk-version 26 "$APK"
+certs=$("$TOOLS/apksigner" verify --print-certs "$APK")
+signer=$(printf '%s\n' "$certs" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1)
+[ -n "$signer" ] || { echo "apksigner printed no signer SHA-256; refusing to write or compare the pin" >&2; exit 1; }
+[ "$(printf '%s\n' "$certs" | grep -c 'certificate SHA-256 digest')" = 1 ] || { echo "expected exactly one signer" >&2; exit 1; }
+badging=$("$TOOLS/aapt2" dump badging "$APK")
+pkg=$(printf '%s\n' "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+code=$(printf '%s\n' "$badging" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+name=$(printf '%s\n' "$badging" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+[ "$pkg" = com.askmitten.app ] || { echo "package is '$pkg', not com.askmitten.app" >&2; exit 1; }
+[ "$name" = "$VERSION" ] || { echo "versionName is '$name', expected $VERSION" >&2; exit 1; }
+if printf '%s\n' "$badging" | grep -q application-debuggable; then echo "the APK is debuggable" >&2; exit 1; fi
+
+# First release means no version tag yet: the pin file appears on the first run, before anything is published.
+first=0
+[ -n "$(git tag -l 'v[0-9]*')" ] || first=1
+# Every release must carry the same certificate, or phones refuse the update. The first release writes the pin; commit it.
+signer_colons=$(printf '%s' "$signer" | tr 'a-f' 'A-F' | sed 's/../&:/g; s/:$//')
+if [ -f "$PIN" ]; then
+  if [ "$(tr -d '[:space:]' < "$PIN")" != "$signer_colons" ]; then
+    echo "signed with $signer_colons, but $PIN pins $(cat "$PIN"). Phones won't update across keys; find the right keystore." >&2
+    exit 1
+  fi
+else
+  echo "$signer_colons" > "$PIN"
+  echo "first release: wrote the certificate fingerprint to $PIN; commit it so later releases are checked against it."
+fi
+
+mkdir -p dist
+DEST="dist/mitten-$VERSION.apk"
+cp "$APK" "$DEST"
+sha=$(shasum -a 256 "$DEST" | cut -d' ' -f1)
+commit=$(git rev-parse HEAD)
+# Test installs so far are debug-signed, and Android won't update across signing keys; only later releases update in place.
+if [ "$first" = 1 ]; then
+  install_note="Install: download mitten-$VERSION.apk on your Android phone and open it. If a test build of Mitten is installed, uninstall it first: it is signed differently, so this release can't update over it, and its routines and memory don't carry over."
+else
+  install_note="Install: download mitten-$VERSION.apk on your Android phone and open it. It updates an installed Mitten in place."
+fi
+
+cat <<EOF
+
+Built $DEST
+  package      com.askmitten.app
+  version      $name (versionCode $code)
+  APK SHA-256  $sha
+  signer       $signer_colons
+  commit       $commit
+
+To publish (not run; check the notes first):
+
+gh release create $TAG "$DEST" --target $commit --title "Mitten $VERSION" --notes "$install_note
+
+APK SHA-256: $sha
+Signing certificate SHA-256: $signer_colons"
+EOF
+if [ "${ALLOW_NO_PROXY:-}" = 1 ]; then
+  echo
+  echo "WARNING: built with ALLOW_NO_PROXY=1. This APK can't run tasks until the hosted proxy is live: test with it, don't publish it."
+fi

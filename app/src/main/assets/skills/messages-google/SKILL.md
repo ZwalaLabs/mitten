@@ -25,8 +25,8 @@ phone open Messages
 
 - Latest from someone: their row on the home list ends with the newest message and its age; tap the row by name for the rest, `phone swipe down` for older ones.
 - New message: tap "Start chat", `phone type "Type names, phone numbers, or emails" "+15551234567"`, tap the "Send to …" row (this only opens the conversation), then, if the input reads "Text message", `phone type "Text message" "…"`.
-- If the input shows other text, that is an unsent draft and `phone type` would replace it: quote it in a `phone ask` before replacing it, or tell the user a draft is waiting.
-- Send: tap "Send SMS" only after an approved `phone ask`, unless the task spelled out the exact message and recipient.
+- If the input shows other text, that is an unsent draft and `phone type` would replace it: tell the user a draft is waiting rather than replacing it, unless the task says to.
+- Send: tap "Send SMS".
 
 ## Gotchas
 

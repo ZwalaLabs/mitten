@@ -43,9 +43,21 @@ object Checks {
         readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx),
     )
 
-    fun required(ctx: Context) = listOf(screen(ctx), power(ctx), mic(ctx), engine(ctx))
+    // The power button and the microphone are optional: the dock opens the sheet, and typing always works.
+    fun required(ctx: Context) = listOf(screen(ctx), engine(ctx))
 
-    fun recommended(ctx: Context) = listOfNotNull(readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx))
+    fun recommended(ctx: Context) = listOfNotNull(power(ctx), mic(ctx), readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx))
+
+    fun one(ctx: Context, id: Id): Check? = when (id) {
+        Id.SCREEN -> screen(ctx)
+        Id.POWER -> power(ctx)
+        Id.MIC -> mic(ctx)
+        Id.ENGINE -> engine(ctx)
+        Id.READ_NOTIFS -> readNotifs(ctx)
+        Id.BACKGROUND -> background(ctx)
+        Id.NOTIFS -> notifs(ctx)
+        Id.SHORTCUT -> shortcut(ctx)
+    }
 
     // The first required check that is surely off; a check that can't tell doesn't count.
     fun firstOff(ctx: Context) = required(ctx).firstOrNull { it.state == State.OFF }
@@ -101,9 +113,8 @@ object Checks {
     private fun power(ctx: Context): Check {
         val on = runCatching { VoiceInteractionService.isActiveService(ctx, ComponentName(ctx, VoiceService::class.java)) }.getOrNull()
         return Check(
-            Id.POWER, true, when (on) { true -> State.ON; false -> State.OFF; null -> State.UNKNOWN }, "open when you hold power",
-            when (on) { true -> "on"; false -> "off. the power button opens something else."; null -> "can't tell" }, R.drawable.ic_home,
-            short = "the power button opens something else.",
+            Id.POWER, false, when (on) { true -> State.ON; false -> State.OFF; null -> State.UNKNOWN }, "open when you hold power",
+            when (on) { true -> "on"; false -> "so holding the power button opens me"; null -> "can't tell" }, R.drawable.ic_home,
             button = if (on == null) "check" else "choose mitten",
             fix = { open(it, Intent(Settings.ACTION_VOICE_INPUT_SETTINGS), Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS), Intent(Settings.ACTION_SETTINGS)) },
             tag = "power button isn't set",
@@ -113,9 +124,8 @@ object Checks {
     private fun mic(ctx: Context): Check {
         val on = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         return Check(
-            Id.MIC, true, if (on) State.ON else State.OFF, "hear you",
-            if (on) "on" else "off. you can still type.", R.drawable.ic_mic,
-            short = "i can't hear you yet.",
+            Id.MIC, false, if (on) State.ON else State.OFF, "hear you",
+            if (on) "on" else "so you can talk instead of type", R.drawable.ic_mic,
             button = "turn on",
             fix = { it.ask(Manifest.permission.RECORD_AUDIO) },
             tag = "microphone is off",
@@ -125,8 +135,7 @@ object Checks {
     private fun engine(ctx: Context): Check {
         val details: (MittenActivity) -> Unit = { it.push(MittenActivity.Page.ENGINE) }
         if (Prefs.inApp(ctx)) {
-            return if (Endpoint.ready(ctx)) Check(Id.ENGINE, true, State.ON, "my engine", "ready · built in", R.drawable.ic_spark, fix = details)
-            else Check(Id.ENGINE, true, State.OFF, "my engine", "needs an AI key.", R.drawable.ic_spark, "my engine isn't ready.", "show me", details, "engine needs a step")
+            return Check(Id.ENGINE, true, State.ON, "my engine", "ready · built in", R.drawable.ic_spark, fix = details)
         }
         val r = Engine.last
         val state = when {

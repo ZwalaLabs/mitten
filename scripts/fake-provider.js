@@ -10,7 +10,7 @@ const log = (o) => fs.appendFileSync(requests, JSON.stringify({ at: new Date().t
 // plan.json is a list of turns; turn N answers the request that already holds N assistant messages.
 // A turn is {"text": "..."}, {"bash": "command"} for pi, or {"phone": "command" | ["command", ...]} for the in-app loop.
 // A bash turn that is one phone command also serves the in-app loop. "delayMs" holds the reply back; "whole": true sends
-// each tool call in one chunk instead of streaming its arguments in pieces.
+// each tool call in one chunk instead of streaming its arguments in pieces; "cost" sets the usage chunk's cost in dollars.
 const plan = () => {
   try { return JSON.parse(fs.readFileSync(dir + '/plan.json', 'utf8')); } catch { return [{ text: 'fake answer' }]; }
 };
@@ -52,7 +52,7 @@ http.createServer((req, res) => {
     const model = body.model || 'fake';
     const tc = calls(body, turn);
     const prompt = JSON.stringify(body.messages || []).length >> 2;
-    const usage = { prompt_tokens: prompt, completion_tokens: 1, total_tokens: prompt + 1, prompt_tokens_details: { cached_tokens: 0 }, cost: 0 };
+    const usage = { prompt_tokens: prompt, completion_tokens: 1, total_tokens: prompt + 1, prompt_tokens_details: { cached_tokens: 0 }, cost: turn.cost || 0 };
     res.on('close', () => { if (!res.writableEnded) log({ aborted: true, path: req.url }); });
     const send = () => {
       if (res.destroyed) return;

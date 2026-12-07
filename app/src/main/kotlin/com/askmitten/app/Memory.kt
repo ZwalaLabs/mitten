@@ -53,6 +53,47 @@ object Memory {
         return words.containsMatchIn(s) || card.containsMatchIn(s) || near.containsMatchIn(s)
     }
 
+    // A run nobody watches fails closed: any lone 4-8 digit group or 3+3 digits is hidden, whatever the words around it.
+    private val number = Regex(
+        "(?<![\\p{L}\\d])(?:\\d{4,8}|\\d{3}[ -]\\d{3})(?![\\p{L}\\d])|(?<!\\p{L})(?:otps?|pins?|codes?|tan)\\d{3,8}(?!\\d)|" +
+            "(?<!\\p{L})cvvs?\\W{0,6}(?:is\\s+)?\\d{3,4}(?!\\d)",
+        RegexOption.IGNORE_CASE,
+    )
+    private const val SEP = "(?:\\s*(?:[:=]|->)|\\s+-|-\\s|\\s+(?:is|ist|est|es|è|é|lautet|är|to)(?!\\p{L}))+\\s*"
+    private val given = Regex(
+        "(?<!\\p{L})(?:codes?|otps?|pins?|pwd|pass(?:words?|codes?|wort)?|cvvs?|verification|mot de passe|código|codice|kod|clave|tan)(?!\\p{L})" +
+            "(?:\\s+\\p{L}+){0,4}?$SEP(\\d{1,4}(?:[ -]\\d{1,4})+|\\S+)|(?<!\\p{L})sign[ -]?in code\\s+(\\S+)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // Case matters here: "formal" or "ready" after "code:" is a word, "Kx-tRqM" or "XK4PD" is a code.
+    private fun codeLike(v: String): Boolean {
+        val t = v.trim('.', ',', '!', '?', ';', ':', '(', ')', '"', '\'', '«', '»')
+        if (t.length < 3) return false
+        return t.any { it.isDigit() } || (t.drop(1).any { it.isUpperCase() } && t.any { it.isLowerCase() }) ||
+            t.any { !it.isLetterOrDigit() && it != '\'' && it != '’' } || (t.length >= 4 && t.all { it.isUpperCase() })
+    }
+
+    fun leaks(text: String): Boolean =
+        card.containsMatchIn(text) || number.containsMatchIn(text) ||
+            given.findAll(text).any { codeLike(it.groups[1]?.value ?: it.groups[2]?.value ?: "") }
+
+    private val link = Regex("(?<![\\w@.])(?:[a-z][a-z0-9+.-]*://\\S+|www\\.\\S+|[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.[a-z]{2,}[/?]\\S*)", RegexOption.IGNORE_CASE)
+    private val scheme = Regex("^([a-z][a-z0-9+.-]*)://", RegexOption.IGNORE_CASE)
+
+    // A token in a query or a long path can sign someone in; a bare domain or one short path segment can't.
+    private fun tokenLink(u: String): Boolean {
+        val t = u.trimEnd('.', ',', '!', '?', ';', ':', ')', '"', '\'')
+        val s = scheme.find(t)?.groupValues?.get(1)?.lowercase()
+        if (s != null && s != "http" && s != "https") return true
+        val rest = t.substringAfter("://")
+        if ('?' in rest || '#' in rest) return true
+        val path = rest.substringAfter('/', "").trim('/')
+        return path.isNotEmpty() && ('/' in path || path.length > 16 || path.any { it.isDigit() })
+    }
+
+    fun hideLinks(text: String) = link.replace(text) { if (tokenLink(it.value)) "(link hidden)" else it.value }
+
     // Why a text can't be kept, or null when it can. Expects cleaned text.
     fun refuse(text: String): String? = when {
         text.isEmpty() -> "error: say what to remember"

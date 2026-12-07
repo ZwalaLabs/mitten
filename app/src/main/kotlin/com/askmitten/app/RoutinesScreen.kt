@@ -115,7 +115,8 @@ class RoutinesScreen(app: MittenActivity) : PageScreen(
             }
             rules.forEach { list.addView(rule(it), lp { bottomMargin = c.dp(10f) }) }
         }
-        list.addView(c.note("orders, messages and payments still wait for your ok, every time."))
+        list.addView(c.note(if (Prefs.askFirst(c)) "orders, messages and payments still wait for your ok, every time."
+        else "routines act on their own. card, upi and wallet payments always wait for you."))
     }
 
     private fun empty() {
@@ -124,7 +125,8 @@ class RoutinesScreen(app: MittenActivity) : PageScreen(
             setPadding(c.dp(20f), c.dp(72f), c.dp(20f), 0)
             addView(PebbleView(c), lp(c.dp(112f), c.dp(112f)) { bottomMargin = c.dp(20f) })
             addView(c.text(Look.Type.VOICE, "nothing on repeat yet.").apply { gravity = Gravity.CENTER })
-            addView(c.text(Look.Type.BODY, "say “every day at 7, order milk” or “whenever Mom messages, read it to me”. i'll show you before i save.", Look.soft).apply {
+            addView(c.text(Look.Type.BODY, "say “every day at 7, order milk” or “whenever Mom messages, read it to me”. " +
+                if (Prefs.askFirst(c)) "i'll show you before i save." else "you can undo it right after i save.", Look.soft).apply {
                 gravity = Gravity.CENTER
                 maxWidth = c.dp(272f)
             }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(8f); bottomMargin = c.dp(24f) })
@@ -185,7 +187,7 @@ class RoutinesScreen(app: MittenActivity) : PageScreen(
             addView(c.text(Look.Type.CAPTION, Routines.match(r), Look.soft, 600).apply { maxLines = 1; ellipsize = END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(10f) })
         }
         val line = c.text(Look.Type.CAPTION, "", Look.soft)
-        fun paint(paused: Boolean) { line.text = if (paused) "paused" else "asks before it starts" }
+        fun paint(paused: Boolean) { line.text = if (paused) "paused" else if (Prefs.askFirst(c)) "asks before it starts" else "starts by itself" }
         paint(r.paused)
         val status = c.row { addView(line) }
         lateinit var card: LinearLayout
@@ -212,7 +214,7 @@ class RoutineScreen(app: MittenActivity, private val ref: RoutineRef) : PageScre
 
     private fun timedKey(s: Schedules.Schedule) = listOf(s, Agent.running, java.time.LocalDate.now(), recent(s).map { listOf(it.id, it.outcome, it.end) }).toString()
 
-    private fun ruleKey(r: Triggers.Rule) = listOf(r, Agent.running).toString()
+    private fun ruleKey(r: Triggers.Rule) = listOf(r, Agent.running, Triggers.skippedAt(r)).toString()
 
     override fun refresh() {
         when (ref) {
@@ -328,7 +330,10 @@ class RoutineScreen(app: MittenActivity, private val ref: RoutineRef) : PageScre
             "last time" to value(last),
             "turned on" to switch(!s.paused, s.task) { Schedules.setPaused(c, s.id, !it) },
         ))
-        bottom("orders, messages and payments wait for your ok. if your phone is locked, i'll ask you to unlock first.")
+        bottom(
+            (if (Prefs.askFirst(c)) "orders, messages and payments wait for your ok." else "it can order cash on delivery; card, upi and wallet payments wait for you.") +
+                " if your phone is locked, i'll ask you to unlock first.",
+        )
         val log = recent(s)
         if (log.isNotEmpty()) {
             body.addView(c.section("last few times"))
@@ -353,11 +358,15 @@ class RoutineScreen(app: MittenActivity, private val ref: RoutineRef) : PageScre
 
     private fun rule(r: Triggers.Rule) {
         top(c.tag(Routines.spoken(r), R.drawable.ic_bell), r.task, r.paused)
-        facts(listOf(
+        facts(listOfNotNull(
             "next" to value("whenever it happens"),
+            Triggers.skippedAt(r)?.let { "skipped" to value("${Routines.at(c, it)}, too soon") },
             "turned on" to switch(!r.paused, r.task) { Triggers.setPaused(c, r, !it) },
         ))
-        bottom("i'll ask before i start, every time.")
+        bottom(
+            if (Prefs.askFirst(c)) "i'll ask before i start, every time."
+            else "i start on my own. if your phone is locked, i'll ask you to unlock first. if it starts 6 times in an hour, i pause it.",
+        )
         end(r.task) { Triggers.remove(c, r) }
     }
 

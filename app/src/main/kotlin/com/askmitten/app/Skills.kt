@@ -8,9 +8,10 @@ object Skills {
     const val BASICS = "android-basics"
     const val NOT_ADDED = "no such skill is added; the user can add skills in Mitten > skills"
 
-    // AGENTS.md and android-basics (~12.5k) are never dropped, so this leaves room for one task-matched card and a few index lines.
+    // AGENTS.md, the engine note and android-basics (~14.8k) are never dropped. The rest must hold one task-matched card (up to 2k) and
+    // an index line for every other card in the catalogue (~0.8k for 7), or added skills silently fall out of the index (SkillsTest).
     // Memories sit outside it with their own fixed budget, so the whole brief stays under CAP + Memory.BUDGET.
-    const val CAP = 16_000
+    const val CAP = 18_000
     const val CARD_MAX = 2_000
 
     private const val PREFS = "skills"
@@ -162,9 +163,18 @@ object Skills {
             val label = label(ctx, pkg)
             Entry(s, label, pkg, score(task, s, label))
         }
-        val rules = read(ctx, "agent/AGENTS.md").trim() + "\n\n" + read(ctx, if (inApp) "agent/app.md" else "agent/termux.md").trim()
+        val askFirst = Prefs.askFirst(ctx)
+        // Swapped rather than appended: a model given both sets of rules follows the first.
+        val agents = ACT.replace(read(ctx, "agent/AGENTS.md")) {
+            if (!askFirst) it.groupValues[1] else it.groups[2]?.value ?: (read(ctx, "agent/ask-first.md").trim() + "\n")
+        }
+        val rules = agents.trim() + "\n\n" + read(ctx, if (inApp) "agent/app.md" else "agent/termux.md").trim()
         return compose(rules, basics(ctx), entries, Memory.load(ctx))
     }
+
+    // AGENTS.md's wording for acting without asking, `<!-- act -->A<!-- ask -->B<!-- /act -->`. With "ask before acting" on, B is
+    // used, or agent/ask-first.md for a block with no B. scripts/check-prompt.js applies the same swap.
+    private val ACT = Regex("<!-- act -->\n?(.*?)(?:<!-- ask -->\n?(.*?))?<!-- /act -->\n?", RegexOption.DOT_MATCHES_ALL)
 
     // Labels that name the device rather than an app ("Phone") never count as a match.
     private val GENERIC_LABELS = setOf("phone", "mobile", "device")

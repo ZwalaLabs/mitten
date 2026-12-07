@@ -35,11 +35,19 @@ class NotifReader : NotificationListenerService() {
         fun line(time: String, app: String, title: String, text: String, placeholder: String?): String =
             if (redacted(title, text, app, placeholder)) "$time $app | $HIDDEN" else "$time $app | $title | ${text.take(300)}"
 
-        fun list(limit: Int): String = synchronized(recent) {
+        // A routine's run reads notifications nobody is watching it read, so anything that looks like a secret is left out of it.
+        fun list(limit: Int, mask: Boolean = false): String = synchronized(recent) {
             if (!connected) return "error: notification access is off for Mitten"
             if (recent.isEmpty()) return "(no notifications yet)"
-            recent.values.reversed().take(limit).joinToString("\n") { it.line }
+            recent.values.reversed().take(limit).joinToString("\n") {
+                // Android's own hint sends the reader to the shade, which a routine must not open for a code.
+                if (!mask) it.line
+                else if (it.line.endsWith(HIDDEN) || Memory.leaks(it.line)) it.line.substringBefore(" | ") + " | $MASKED"
+                else Memory.hideLinks(it.line)
+            }
         }
+
+        private const val MASKED = "(hidden from routines: it looks like a password, code or card number)"
     }
 
     override fun onListenerConnected() {

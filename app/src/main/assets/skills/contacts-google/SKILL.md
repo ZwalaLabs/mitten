@@ -27,7 +27,7 @@ phone do 'tap "Search contacts"' 'type "zed"' 'expect "Zed Tester"'
 - Someone's number: search, tap their name, read the `text` under "Contact info".
 - Add: `phone do 'tap "Create contact"' 'type "First name" "Zed"' 'type "Last name" "Tester"' 'type "Phone" "5551234"' 'tap "Save"' 'expect "Zed Tester"'`. Empty fields are typed into by their hint.
 - Edit: open the contact, tap "Edit contact", `type "Tester" "Testing"` (a field by its current text), tap "Save".
-- Delete: only after `phone ask`; open the contact, "More options", "Delete", then "Delete" again.
+- Delete: open the contact, "More options", "Delete", then "Delete" again.
 
 ## Gotchas
 

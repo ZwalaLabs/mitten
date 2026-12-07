@@ -1,0 +1,320 @@
+import { MODEL, UsageScanner, holdFor, upstreamBody } from "./chat.ts";
+import { DurableObjectMeter, type Hold, type Meter } from "./meter.ts";
+import { idHash, mint, verify } from "./token.ts";
+
+export { MeterObject } from "./meter.ts";
+
+// A long run can send about 575 KB (30 turns of two 8,000-character tool results), more when the screen text is 3 bytes a
+// character; a 1 MB body holds about $0.35 at the default prices, which settles or expires like any other hold.
+export const MAX_BODY = 1024 * 1024;
+const GLOBAL = "global";
+// A task admitted under the daily cap may finish past it, but not past this multiple of the cap.
+const SESSION_HARD_CAP = 2;
+
+type Ctx = Pick<ExecutionContext, "waitUntil">;
+
+const num = (v: string | undefined, fallback: number) => {
+	const n = Number(v);
+	return Number.isFinite(n) && n >= 0 ? n : fallback;
+};
+
+function fail(
+	status: number,
+	code: string,
+	message: string,
+	extra: Record<string, unknown> = {},
+	headers: HeadersInit = {},
+): Response {
+	return Response.json({ error: { code, message, ...extra } }, { status, headers });
+}
+
+// Never the prompt, the reply or a token: an install shows only as a short hash.
+const log = (o: Record<string, unknown>) => console.log(JSON.stringify(o));
+
+// Rate limits key on the address; an IPv6 client usually owns a whole /64, so that is the unit.
+export function clientKey(ip: string | null): string {
+	if (!ip) return "unknown";
+	if (!ip.includes(":")) return ip;
+	const [head, tail = ""] = ip.split("::");
+	const h = head ? head.split(":") : [];
+	const t = tail ? tail.split(":") : [];
+	const full = ip.includes("::")
+		? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t]
+		: h;
+	return (
+		full
+			.slice(0, 4)
+			.map((x) => x.toLowerCase().replace(/^0+(?=.)/, ""))
+			.join(":") + "::/64"
+	);
+}
+
+async function install(req: Request, env: Cloudflare.Env): Promise<Response> {
+	const { success } = await env.MINT_LIMIT.limit({
+		key: clientKey(req.headers.get("CF-Connecting-IP")),
+	});
+	if (!success) {
+		log({ at: "install", status: 429 });
+		return fail(
+			429,
+			"rate_limited",
+			"Too many new installs from this network; try again in a minute.",
+			{},
+			{ "Retry-After": "60" },
+		);
+	}
+	const { token, id } = await mint(env.TOKEN_SECRET);
+	log({ at: "install", status: 201, install: await idHash(id) });
+	return Response.json({ token }, { status: 201, headers: { "Cache-Control": "no-store" } });
+}
+
+function limit(code: "daily_limit" | "global_limit", resetsAt: string): Response {
+	const message =
+		code === "daily_limit"
+			? "You've used today's free allowance. New tasks can start again at 00:00 UTC."
+			: "Mitten's free AI has reached its limit for today. It's back at 00:00 UTC.";
+	const retry = Math.max(1, Math.ceil((Date.parse(resetsAt) - Date.now()) / 1000));
+	return fail(429, code, message, { resets_at: resetsAt }, { "Retry-After": String(retry) });
+}
+
+// The body up to `max` bytes, counted as they arrive, or null once it is longer.
+async function readBody(req: Request, max: number): Promise<Uint8Array | null> {
+	if (!req.body) return new Uint8Array(0);
+	const reader = req.body.getReader();
+	const parts: Uint8Array[] = [];
+	let size = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		size += value.byteLength;
+		if (size > max) {
+			await reader.cancel().catch(() => {});
+			return null;
+		}
+		parts.push(value);
+	}
+	const out = new Uint8Array(size);
+	let at = 0;
+	for (const p of parts) {
+		out.set(p, at);
+		at += p.byteLength;
+	}
+	return out;
+}
+
+const tooLarge = () => fail(413, "too_large", "The request is too large.");
+
+export async function chat(
+	req: Request,
+	env: Cloudflare.Env,
+	ctx: Ctx,
+	meter: Meter,
+): Promise<Response> {
+	const t0 = Date.now();
+	const auth = req.headers.get("Authorization") ?? "";
+	const id = auth.startsWith("Bearer ")
+		? await verify(env.TOKEN_SECRET, auth.slice(7).trim())
+		: null;
+	if (!id) {
+		log({ at: "chat", status: 401 });
+		return fail(401, "bad_token", "This install's token isn't valid.");
+	}
+	const who = await idHash(id);
+	// Before any meter call, so a client refused for its cap can't keep the global object busy.
+	if (!(await env.CHAT_LIMIT.limit({ key: who })).success) {
+		log({ at: "chat", install: who, status: 429, code: "rate_limited" });
+		return fail(429, "rate_limited", "Too many requests; slow down.", {}, { "Retry-After": "10" });
+	}
+	if (Number(req.headers.get("Content-Length") ?? 0) > MAX_BODY) return tooLarge();
+	const raw = await readBody(req, MAX_BODY);
+	if (!raw) return tooLarge();
+	let client: unknown;
+	try {
+		client = JSON.parse(new TextDecoder().decode(raw));
+	} catch {
+		return fail(400, "bad_request", "The body is not JSON.");
+	}
+	if (!client || typeof client !== "object" || Array.isArray(client))
+		return fail(400, "bad_request", "The body must be a JSON object.");
+
+	const maxTokens = num(env.MAX_TOKENS, 1024);
+	const inPerM = num(env.HOLD_PRICE_IN_PER_M, 1);
+	const outPerM = num(env.HOLD_PRICE_OUT_PER_M, 4);
+	const shaped = upstreamBody(client as Record<string, unknown>, maxTokens, {
+		prompt: inPerM,
+		completion: outPerM,
+	});
+	if ("error" in shaped) {
+		log({ at: "chat", install: who, status: 400 });
+		return fail(400, "bad_request", shaped.error);
+	}
+	const body = new TextEncoder().encode(JSON.stringify(shaped.body));
+	const amount = holdFor(body.byteLength, maxTokens, inPerM, outPerM);
+
+	// Everything from the first hold to the last charge runs under waitUntil, so a client that hangs up at any point
+	// can't cancel the work that settles its holds; holds also expire on their own (meter.ts).
+	let respond!: (r: Response) => void;
+	const response = new Promise<Response>((ok) => (respond = ok));
+	ctx.waitUntil(
+		(async () => {
+			const holds: [string, Hold][] = [];
+			let cost = 0;
+			let status = 0;
+			let whole = false;
+			let error: string | undefined;
+			const scan = new UsageScanner();
+			// A call still open at the deadline is cut off and settled, before its holds would expire on their own.
+			const deadline = new AbortController();
+			let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+			let stuck: ReturnType<typeof setTimeout> | undefined;
+			let writer: WritableStreamDefaultWriter<Uint8Array> | undefined;
+			const timer = setTimeout(
+				() => {
+					deadline.abort();
+					// Ending the read lets the pump close the client's stream cleanly; a client that has stopped reading
+					// leaves a write pending, so the writer is aborted too if the pump hasn't finished soon after.
+					reader?.cancel().catch(() => {});
+					stuck = setTimeout(() => writer?.abort().catch(() => {}), 5_000);
+				},
+				num(env.UPSTREAM_DEADLINE_MS, 240_000),
+			);
+			try {
+				// The install first: a capped install never touches the global object.
+				const cap = num(env.DAILY_CAP_USD, 0.5);
+				const sid = shaped.body.session_id;
+				const session =
+					typeof sid === "string" ? { id: sid, hardCap: cap * SESSION_HARD_CAP } : undefined;
+				const mine = await meter.allow(id, cap, amount, session);
+				if (!mine.ok) {
+					status = 429;
+					return respond(limit("daily_limit", mine.resetsAt));
+				}
+				holds.push([id, mine.hold]);
+				const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
+				if (!all.ok) {
+					status = 429;
+					return respond(limit("global_limit", all.resetsAt));
+				}
+				holds.push([GLOBAL, all.hold]);
+
+				let up: Response;
+				try {
+					up = await fetch(`${env.UPSTREAM_URL}/chat/completions`, {
+						method: "POST",
+						headers: {
+							Authorization: `Bearer ${env.OPENROUTER_KEY}`,
+							"Content-Type": "application/json",
+							Accept: "text/event-stream",
+							"HTTP-Referer": "https://askmitten.com",
+							"X-Title": "Mitten",
+						},
+						body,
+						signal: deadline.signal,
+					});
+				} catch {
+					// Cut off by the deadline, the request may still be billed.
+					if (deadline.signal.aborted) cost = amount;
+					status = 502;
+					return respond(fail(502, "upstream_unreachable", "Couldn't reach the AI model."));
+				}
+				status = up.status;
+				if (!up.ok || !up.body) {
+					const text = await up.text().catch(() => "");
+					// Our key failing must not look like the client's token failing, or the app would mint a new one.
+					if (up.status === 401 || up.status === 403)
+						return respond(
+							fail(
+								502,
+								"upstream_auth",
+								"Mitten's AI service isn't set up right; try again later.",
+							),
+						);
+					if (up.status === 402)
+						return respond(
+							fail(
+								503,
+								"upstream_credits",
+								"Mitten's AI service is out of credit; try again later.",
+							),
+						);
+					return respond(
+						new Response(text, {
+							status: up.status,
+							headers: { "Content-Type": up.headers.get("Content-Type") ?? "application/json" },
+						}),
+					);
+				}
+
+				const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+				const headers = new Headers({
+					"Content-Type": "text/event-stream",
+					"Cache-Control": "no-cache",
+				});
+				const gen = up.headers.get("x-generation-id");
+				if (gen) headers.set("x-generation-id", gen);
+				respond(new Response(readable, { status: 200, headers }));
+				// From here the call may be billed, so it is charged even if the stream breaks.
+				cost = amount;
+				reader = up.body.getReader();
+				writer = writable.getWriter();
+				try {
+					for (;;) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						scan.push(value);
+						await writer.write(value);
+					}
+					scan.end();
+					await writer.close();
+					whole = true;
+				} catch {
+					await reader.cancel().catch(() => {});
+					await writer.abort().catch(() => {});
+				}
+				cost = scan.cost(amount, inPerM, outPerM);
+				if (deadline.signal.aborted) error = "deadline";
+			} catch (e) {
+				status = 500;
+				// Runtime errors only; nothing here holds the request's text.
+				error = e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 200) : "unknown";
+				respond(fail(500, "internal", "Something went wrong in Mitten's AI service."));
+			} finally {
+				clearTimeout(timer);
+				if (stuck !== undefined) clearTimeout(stuck);
+				const charged = await Promise.all(holds.map(([key, h]) => meter.charge(key, h, cost))).then(
+					() => true,
+					() => false,
+				);
+				log({
+					at: "chat",
+					install: who,
+					status,
+					whole,
+					cost,
+					charged,
+					usage: scan.usage?.cost !== undefined,
+					provider: scan.provider,
+					ms: Date.now() - t0,
+					error,
+				});
+			}
+		})(),
+	);
+	return response;
+}
+
+export default {
+	async fetch(req, env, ctx) {
+		const { pathname } = new URL(req.url);
+		if (pathname === "/v1/install")
+			return req.method === "POST" ? install(req, env) : fail(405, "method", "Use POST.");
+		if (pathname === "/v1/chat/completions") {
+			if (req.method !== "POST") return fail(405, "method", "Use POST.");
+			return chat(req, env, ctx, new DurableObjectMeter(ctx.exports.MeterObject));
+		}
+		// The app's warm-up opens a connection here while the Ask sheet is up.
+		if (pathname === "/v1/models" && (req.method === "GET" || req.method === "HEAD"))
+			return Response.json({ data: [{ id: MODEL }] });
+		return fail(404, "not_found", "Not found.");
+	},
+} satisfies ExportedHandler<Cloudflare.Env>;

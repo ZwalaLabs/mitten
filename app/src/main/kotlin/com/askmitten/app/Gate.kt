@@ -83,6 +83,36 @@ object Gate {
         return key to value
     }
 
+    const val SET_ALARM = "android.intent.action.SET_ALARM"
+    const val SET_TIMER = "android.intent.action.SET_TIMER"
+    private const val SKIP_UI = "android.intent.extra.alarm.SKIP_UI"
+    private const val DAYS = "android.intent.extra.alarm.DAYS"
+    private val TIME_EXTRAS = mapOf(
+        "android.intent.extra.alarm.HOUR" to 0..23,
+        "android.intent.extra.alarm.MINUTES" to 0..59,
+        "android.intent.extra.alarm.LENGTH" to 1..Int.MAX_VALUE,
+    )
+
+    // With SKIP_UI nobody sees Clock, and Clock silently drops a time sent as text or out of range, so catch that here.
+    fun skipUi(action: String, extras: List<Pair<String, Any>>): String? {
+        if (extras.none { it.first == SKIP_UI && it.second == true }) return null
+        val needed = when (action) {
+            SET_ALARM -> "android.intent.extra.alarm.HOUR"
+            SET_TIMER -> "android.intent.extra.alarm.LENGTH"
+            else -> null
+        }
+        if (needed != null && extras.none { it.first == needed }) return "error: $action with SKIP_UI needs $needed:int"
+        for ((k, v) in extras) {
+            // Clock reads DAYS only as a list of ints; as text it quietly sets a one-off alarm instead of a repeating one.
+            if (k == DAYS && (v !is List<*> || v.isEmpty() || v.any { it !is Int || it !in 1..7 }))
+                return "error: with SKIP_UI, $DAYS must be days 1 to 7 (1 is Sunday): write $DAYS:ints=2,3,4,5,6"
+            val range = TIME_EXTRAS[k] ?: continue
+            if (v !is Int) return "error: with SKIP_UI, $k must be a number: write $k:int=…"
+            if (v !in range) return "error: with SKIP_UI, $k must be ${range.first}" + if (range.last == Int.MAX_VALUE) " or more" else " to ${range.last}"
+        }
+        return null
+    }
+
     fun scheme(data: String?): String? =
         data?.let { Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(it.trim())?.groupValues?.get(1)?.lowercase() }
 
@@ -108,7 +138,8 @@ object Gate {
         s != null && Regex("(?<![\\w.])" + Regex.escape(pkg) + "(?![\\w])", RegexOption.IGNORE_CASE).containsMatchIn(fully(s))
 
     // handler is the package that will open it (null when Android will show a chooser); browser is the one that opens https://example.com.
-    fun decide(action: String, a: Args, handler: String?, browser: String?): Decision {
+    // askFirst is the user's "ask before acting"; off, a compose or share screen opens at once, since nothing goes out until the agent taps send.
+    fun decide(action: String, a: Args, handler: String?, browser: String?, askFirst: Boolean = true): Decision {
         val settings = action.startsWith(SETTINGS)
         val target = a.data?.takeIf { scheme(it) == "package" }?.let { fully(it.substringAfter(':')).trim() }
         listOfNotNull(handler, a.pkg?.let { fully(it).trim() }, target).firstNotNullOfOrNull { offLimits(it) }?.let { return Decision(Verdict.REFUSE, it) }
@@ -123,6 +154,8 @@ object Gate {
             action == VIEW && s == "geo" -> true
             action == VIEW && (s == "http" || s == "https") -> handler != null && handler == browser
             action == INSERT -> a.data?.startsWith("content://com.android.calendar/") == true || a.type in CALENDAR_TYPES
+            !askFirst && action == SEND -> true
+            !askFirst && (action == SENDTO || action == VIEW) -> s in COMPOSE
             else -> false
         }
         return Decision(if (run) Verdict.RUN else Verdict.ASK)

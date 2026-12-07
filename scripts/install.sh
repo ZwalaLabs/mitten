@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds and installs Mitten, pairs it with Termux through a fresh token, and installs the phone command.
+# Builds and installs Mitten (debug). If Termux is on the device, also pairs it through a fresh token and installs the
+# phone command there, for the "Termux" engine; the built-in engine needs neither.
 set -euo pipefail
 : "${ANDROID_SERIAL:?set ANDROID_SERIAL to the target device (see adb devices)}"
 cd "$(dirname "$0")/.."
@@ -23,6 +24,8 @@ if adb -s "$ANDROID_SERIAL" shell pm path $OLD >/dev/null 2>&1; then
   done
   adb -s "$ANDROID_SERIAL" uninstall $OLD >/dev/null && echo "removed the old $OLD app; turn Mitten on again in Accessibility settings and pick it as the Assist app"
 fi
+# Termux is only for the debug "Termux" engine; without it, skip the pairing.
+if adb -s "$ANDROID_SERIAL" shell pm path com.termux >/dev/null 2>&1; then
 TOKEN=$(openssl rand -hex 16)
 adb -s "$ANDROID_SERIAL" shell "run-as com.askmitten.app sh -c 'umask 077; mkdir -p files && echo $TOKEN > files/token && chmod 600 files/token'"
 {
@@ -55,6 +58,9 @@ fi
 KEY_EOF
 } | scripts/tmx.sh
 adb -s "$ANDROID_SERIAL" shell pm grant com.askmitten.app com.termux.permission.RUN_COMMAND || echo "grant the Termux permission from the Ask screen instead"
+else
+  echo "Termux isn't installed: skipped pairing (only the Termux engine on debug builds needs it)"
+fi
 adb -s "$ANDROID_SERIAL" shell pm grant com.askmitten.app android.permission.RECORD_AUDIO 2>/dev/null || echo "allow the microphone from the Ask screen instead"
 adb -s "$ANDROID_SERIAL" shell cmd notification allow_listener com.askmitten.app/com.askmitten.app.NotifReader || echo "turn on notification access for Mitten in Settings"
 # Some Android versions drop an updated app from the accessibility list; put Mitten back only if it was on before.
@@ -69,4 +75,4 @@ case ":$a11y_before:" in *":$SVC:"*)
     fi ;;
   esac ;;
 esac
-echo "installed. On a first install also: turn on Mitten in Accessibility settings, pick it under Settings > Default apps > Assist app, and check Termux has node, pi and ~/.mitten/key."
+echo "installed. On a first install, open Mitten: its setup turns on screen access and, if you like, the power button, microphone, notification reading and background running. For the built-in engine, add a model key with scripts/dev-key.sh. Termux, node and pi are only for the Termux engine (settings > my engine, debug builds)."

@@ -10,3 +10,6 @@ local.properties
 
 # Demo videos and other media; large, kept out of git
 content/
+
+# Release APKs from scripts/release.sh
+dist/

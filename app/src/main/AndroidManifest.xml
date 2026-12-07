@@ -133,6 +133,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".Triggers$RuleReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".Engine$Result"
             android:exported="false" />
 
