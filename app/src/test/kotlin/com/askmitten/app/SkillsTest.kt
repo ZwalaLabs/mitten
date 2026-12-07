@@ -107,6 +107,30 @@ class SkillsTest {
         }
     }
 
+    // Cards serve both engines, and the in-app one runs nothing but phone commands.
+    @Test
+    fun everyFastPathIsAPhoneCommandForBothEngines() {
+        val cards = File(assets, "skills").listFiles().orEmpty().filter { it.isDirectory }
+        var lines = 0
+        for (d in cards) {
+            val body = File(d, "SKILL.md").readText()
+            for (block in Regex("```[A-Za-z]*\\n(.*?)```", RegexOption.DOT_MATCHES_ALL).findAll(body)) {
+                for (l in block.groupValues[1].lines().filter { it.isNotBlank() }) {
+                    assertTrue("${d.name}: $l", l.startsWith("phone "))
+                    assertTrue("${d.name}: $l", PhoneCommand.parse(l) is PhoneCommand.Call.Route)
+                    // pi's bash would expand these, and the in-app loop passes them on as text: $ outside single quotes, globs and ~ outside any.
+                    val unsingle = l.replace(Regex("'[^']*'"), "")
+                    assertFalse("${d.name}: $l", unsingle.contains('$') || unsingle.contains('`'))
+                    val bare = unsingle.replace(Regex("\"(\\\\.|[^\"\\\\])*\""), "")
+                    assertFalse("${d.name}: $l", Regex("[*?\\[~]").containsMatchIn(bare))
+                    lines++
+                }
+            }
+            assertFalse(d.name, Regex("\\$\\(|\\${"$"}HOME|~/|\\bcurl\\b|\\bgetprop\\b|\\bam start\\b").containsMatchIn(body))
+        }
+        assertTrue(lines > 10)
+    }
+
     @Test
     fun addedCardsGoInOnceAfterTheBasics() {
         val agents = File(assets, "agent/AGENTS.md").readText()

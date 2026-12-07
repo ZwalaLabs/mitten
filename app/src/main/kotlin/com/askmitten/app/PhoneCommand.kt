@@ -1,0 +1,176 @@
+package com.askmitten.app
+
+// The in-app `phone` tool's grammar: a POSIX-style tokenizer with no expansion, then the argument mapping of phone/phone,
+// so a command means the same here as it does through bash and curl on the Termux path.
+object PhoneCommand {
+    class Rejected(message: String) : Exception(message)
+
+    sealed class Call {
+        data class Route(val path: String, val pairs: List<Pair<String, String>>) : Call()
+        data class Done(val text: String) : Call()
+        data class Wait(val seconds: Double) : Call()
+        object Help : Call()
+    }
+
+    const val ONE = "one `phone` command per call; issue several tool calls or use `phone do`"
+    const val NO_SHELL = "there is no shell here: `\$(…)` and backticks are not run; write the value itself"
+    const val MAX_WAIT_S = 60
+
+    private val VERBS = setOf(
+        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "type", "swipe", "back", "home", "recents",
+        "notifications", "key", "open", "do", "intent", "link", "notifs", "ask", "when", "rules", "remember", "forget",
+        "every", "schedules", "unschedule", "done", "wait", "help",
+    )
+
+    fun parse(command: String): Call {
+        val words = tokenize(command.trim())
+        val args = if (words.firstOrNull() == "phone") words.drop(1) else words
+        if (words.isEmpty()) throw Rejected("empty command; write a `phone` command such as `phone screen`")
+        val verb = args.firstOrNull() ?: return Call.Help
+        if (words[0] != "phone" && verb !in VERBS) {
+            throw Rejected("only `phone` commands run here; there is no shell or other program" + if (verb == "sleep") ". To wait, use `phone wait N`" else "")
+        }
+        return map(args)
+    }
+
+    fun tokenize(s: String): List<String> {
+        val out = ArrayList<String>()
+        val w = StringBuilder()
+        var word = false
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            when {
+                c == '\'' -> {
+                    val end = s.indexOf('\'', i + 1)
+                    if (end < 0) throw Rejected("unclosed ' quote")
+                    w.append(s, i + 1, end)
+                    word = true
+                    i = end + 1
+                }
+                c == '"' -> {
+                    word = true
+                    i++
+                    while (true) {
+                        if (i >= s.length) throw Rejected("unclosed \" quote")
+                        val d = s[i]
+                        if (d == '"') break
+                        if (d == '\\' && i + 1 < s.length && s[i + 1] in "\"\\\$`") {
+                            w.append(s[i + 1])
+                            i += 2
+                        } else {
+                            w.append(d)
+                            i++
+                        }
+                    }
+                    i++
+                }
+                c == '\\' -> {
+                    if (i + 1 < s.length) {
+                        if (s[i + 1] != '\n') {
+                            w.append(s[i + 1])
+                            word = true
+                        }
+                        i += 2
+                    } else {
+                        w.append(c)
+                        word = true
+                        i++
+                    }
+                }
+                c == ' ' || c == '\t' -> {
+                    if (word) out.add(w.toString())
+                    w.setLength(0)
+                    word = false
+                    i++
+                }
+                c == '\n' || c == '\r' || c in ";&|<>" -> throw Rejected(ONE)
+                c == '`' || (c == '$' && s.getOrNull(i + 1) == '(') -> throw Rejected(NO_SHELL)
+                else -> {
+                    w.append(c)
+                    word = true
+                    i++
+                }
+            }
+        }
+        if (word) out.add(w.toString())
+        return out
+    }
+
+    // args[0] is the verb, as bash's $1 is in phone/phone; arg(k) is $k, rest(k) is "${*:k}" and from(k) is "${@:k}".
+    private fun map(args: List<String>): Call {
+        fun arg(k: Int) = args.getOrNull(k - 1).orEmpty()
+        fun rest(k: Int) = args.drop(k - 1).joinToString(" ")
+        fun from(k: Int) = args.drop(k - 1)
+        fun route(path: String, vararg pairs: Pair<String, String>) = Call.Route(path, pairs.toList())
+        val n = args.size
+        return when (val verb = args[0]) {
+            "screen", "apps", "brief", "ping", "rules", "schedules" -> route("/$verb")
+            "skill" -> route("/skill", "name" to arg(2))
+            "tap" -> route("/tap", "sel" to arg(2))
+            "tapxy" -> route("/tapxy", "x" to arg(2), "y" to arg(3))
+            "longpress" -> if (n >= 3) route("/longpress", "x" to arg(2), "y" to arg(3)) else route("/longpress", "sel" to arg(2))
+            "type" -> if (n >= 3) route("/type", "sel" to arg(2), "text" to rest(3)) else route("/type", "text" to arg(2))
+            "swipe" -> route("/swipe", "dir" to arg(2))
+            "back", "home", "recents", "notifications" -> route("/key", "k" to verb)
+            "key" -> route("/key", "k" to arg(2))
+            "open" -> route("/open", "app" to rest(2))
+            "do" -> Call.Route("/do", from(2).map { "s" to it })
+            "intent" -> Call.Route("/intent", listOf("action" to arg(2)) + from(3).map { "a" to it })
+            "link" -> route("/link", "url" to arg(2))
+            "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
+            "ask" -> route("/ask", "q" to rest(2))
+            "when" -> route("/when", "app" to arg(2), "match" to arg(3), "task" to rest(4))
+            "remember" -> route("/remember", "text" to rest(2))
+            "forget" -> route("/forget", "n" to arg(2))
+            "every" -> route("/every", "when" to arg(2), "task" to rest(3))
+            "unschedule" -> route("/unschedule", "id" to arg(2))
+            "done" -> Call.Done(rest(2))
+            "wait" -> {
+                val s = arg(2).toDoubleOrNull()?.takeIf { n == 2 && it > 0 && it <= MAX_WAIT_S }
+                    ?: throw Rejected("wait needs a number of seconds up to $MAX_WAIT_S, such as `phone wait 5`")
+                Call.Wait(s)
+            }
+            else -> Call.Help
+        }
+    }
+
+    const val HELP = """phone screen            list what is on screen, one numbered element per line
+phone tap T             tap a target: element number N, exact "label" or #viewId
+phone longpress T       long-press a target (or: phone longpress X Y)
+phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
+phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
+                        tap T, longpress T, type [T] "text", swipe DIR, back, home,
+                        recents, notifications, key enter|search|send|done|tab,
+                        open NAME, wait SECONDS, expect "text"
+                        each step waits up to 3 s for an exact label; stops at the first miss
+                        or after 25 s; a number T works only in the first step
+phone swipe up|down|left|right
+phone back | home | recents | notifications
+phone key enter|search|send|done   press the focused field's keyboard action (submit a search, send, finish);
+                        says when it can't tell whether the app acted: check the screen then
+phone key tab           move to the next text field on the screen
+phone open NAME         open an app by name or package
+phone apps              list installed apps
+phone skill NAME        read an added skill card by name or app package
+phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
+                        start an Android intent; extras are k=text, k:int=6, k:long=, k:bool=true, k:ints=2,3
+phone link URL          open a web or app link
+                        alarms, timers, dialling, maps, search and settings panels open at once;
+                        anything that sends, shares, pays or opens an app link asks the user first (waits up to 3 minutes)
+phone tapxy X Y         tap a screen coordinate (last resort)
+phone notifs [N]        the N most recent notifications, newest first (default 15)
+phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
+phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
+phone rules             list saved rules
+phone remember "fact"   offer to remember a fact the user asked you to keep; returns at once, the user decides
+phone forget N          delete rule N (asks the user; waits up to 3 minutes)
+phone every "WHEN" "task"   save a schedule that runs the task by itself at that time; WHEN is one of:
+                        daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM,
+                        every Nd HH:MM, once HH:MM, once YYYY-MM-DD HH:MM (24-hour, local time)
+phone schedules         list schedules with their ids, next run and last result
+phone unschedule ID     delete schedule ID
+phone wait N            wait N seconds (up to 60), then print the screen
+Every action prints the new screen. Element numbers change after each action.
+A label matches exactly (any case); a part of a label matches only if one element has it."""
+}

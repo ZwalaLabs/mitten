@@ -11,15 +11,34 @@ import java.util.Locale
 class NotifReader : NotificationListenerService() {
     companion object {
         private const val KEEP = 50
-        private val recent = LinkedHashMap<String, String>()
+        private class Seen(val line: String, val sig: String)
+        private val recent = LinkedHashMap<String, Seen>()
 
         @Volatile
         var connected = false
 
+        const val HIDDEN = "(Android hides this text from apps like Mitten because it looks like a one-time code or other sensitive content; " +
+            "the notification shade shows it: phone notifications, then phone screen)"
+        const val HIDDEN_FOR_RULES = "(hidden by Android)"
+        private const val REDACTED_EN = "Sensitive notification content hidden"
+
+        private fun flat(s: String) = s.replace(Regex("\\s+"), " ").trim()
+
+        // Android 15 hands listeners without a system role this placeholder for notifications it judges sensitive, with the app's name as the title.
+        fun redacted(title: String, text: String, app: String, placeholder: String?): Boolean =
+            (flat(text) == REDACTED_EN || (placeholder != null && flat(text) == flat(placeholder))) && (title.isEmpty() || title == app)
+
+        // A hidden notification's text is the same placeholder every time, so a new code posted under the same key is told apart by its time.
+        fun signature(app: String, title: String, text: String, hidden: Boolean, `when`: Long): String =
+            if (hidden) "$app|hidden|$`when`" else "$app|$title|${text.take(300)}"
+
+        fun line(time: String, app: String, title: String, text: String, placeholder: String?): String =
+            if (redacted(title, text, app, placeholder)) "$time $app | $HIDDEN" else "$time $app | $title | ${text.take(300)}"
+
         fun list(limit: Int): String = synchronized(recent) {
             if (!connected) return "error: notification access is off for Mitten"
             if (recent.isEmpty()) return "(no notifications yet)"
-            recent.values.reversed().take(limit).joinToString("\n")
+            recent.values.reversed().take(limit).joinToString("\n") { it.line }
         }
     }
 
@@ -49,14 +68,23 @@ class NotifReader : NotificationListenerService() {
         if (title.isEmpty() && text.isEmpty()) return
         val time = SimpleDateFormat("HH:mm", Locale.US).format(Date(sbn.postTime))
         val app = appLabel(sbn.packageName)
-        val line = "$time $app | $title | ${text.take(300)}"
+        val placeholder = placeholder()
+        val hidden = redacted(title, text, app, placeholder)
+        val line = line(time, app, title, text, placeholder)
+        val sig = signature(app, title, text, hidden, n.`when`.takeIf { it > 0 } ?: sbn.postTime)
         val changed = synchronized(recent) {
             val old = recent.remove(sbn.key)
-            recent[sbn.key] = line
+            recent[sbn.key] = Seen(line, sig)
             while (recent.size > KEEP) recent.remove(recent.keys.first())
-            old?.substringAfter(' ') != line.substringAfter(' ')
+            old?.sig != sig
         }
-        if (fire && changed) Triggers.check(this, sbn.packageName, app, title, text)
+        if (fire && changed) Triggers.check(this, sbn.packageName, app, title, if (hidden) HIDDEN_FOR_RULES else text)
+    }
+
+    // Read on every notification, so a language change is picked up.
+    private fun placeholder(): String? {
+        val r = android.content.res.Resources.getSystem()
+        return r.getIdentifier("redacted_notification_message", "string", "android").takeIf { it != 0 }?.let { runCatching { r.getString(it) }.getOrNull() }
     }
 
     private fun appLabel(pkg: String): String = try {

@@ -1,10 +1,12 @@
 package com.askmitten.app
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.Gravity
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 
@@ -14,14 +16,25 @@ class Steps(ctx: Context) : LinearLayout(ctx) {
 
     init {
         orientation = VERTICAL
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         background = ctx.box(Look.card, 22f)
         setPadding(ctx.dp(13f), ctx.dp(16f), ctx.dp(16f), ctx.dp(16f))
+    }
+
+    fun reset() {
+        shown = emptyList()
+        removeAllViews()
     }
 
     fun show(steps: List<String>) {
         val list = steps.takeLast(3).ifEmpty { listOf("getting started") }
         if (list == shown) return
+        val before = shown
         shown = list
+        val moving = ValueAnimator.areAnimatorsEnabled() && isLaidOut && before.size == childCount
+        val gone = shift(before, list)
+        val tops = if (moving) (gone until before.size).associate { it - gone to getChildAt(it).top } else emptyMap()
+        val leaving = if (moving) (0 until gone).map { getChildAt(it) } else emptyList()
         removeAllViews()
         list.forEachIndexed { i, s ->
             val now = i == list.lastIndex
@@ -34,7 +47,35 @@ class Steps(ctx: Context) : LinearLayout(ctx) {
                 )
                 maxLinesOf(this, now)
                 if (list.size == 3 && i == 0) alpha = 0.55f
+                // The live region reads only the newest step; the older ones were read as they arrived.
+                if (!now) importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             })
+        }
+        if (moving) viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                viewTreeObserver.removeOnPreDrawListener(this)
+                slide(tops, leaving)
+                return true
+            }
+        })
+    }
+
+    // A new step rises 16 dp into the bottom row, the others glide up, and the ones pushed out fade where they were.
+    private fun slide(tops: Map<Int, Int>, leaving: List<View>) {
+        for (i in 0 until childCount) {
+            val row = getChildAt(i)
+            val was = tops[i]
+            val target = row.alpha
+            if (was != null) row.translationY = (was - row.top).toFloat()
+            else {
+                row.translationY = context.dp(16f).toFloat()
+                row.alpha = 0f
+            }
+            row.animate().translationY(0f).alpha(target).setDuration(Look.MOVE).setInterpolator(Look.move())
+        }
+        leaving.forEach { old ->
+            overlay.add(old)
+            old.animate().alpha(0f).setDuration(Look.EXIT).setInterpolator(Look.exit()).withEndAction { overlay.remove(old) }
         }
     }
 
@@ -47,6 +88,28 @@ class Steps(ctx: Context) : LinearLayout(ctx) {
 
     private class Dot(ctx: Context, val now: Boolean, val above: Boolean, val below: Boolean) : View(ctx) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var halo = 56
+        private var breath: ValueAnimator? = null
+
+        // The current dot's halo breathes between 22% and 8% every 1.2 s; with animations off it holds at 22%.
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (!now || !ValueAnimator.areAnimatorsEnabled()) return
+            breath = ValueAnimator.ofInt(56, 20).apply {
+                duration = 600
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+                addUpdateListener { halo = it.animatedValue as Int; invalidate() }
+                start()
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            breath?.cancel()
+            breath = null
+            super.onDetachedFromWindow()
+        }
 
         override fun onDraw(c: Canvas) {
             val d = resources.displayMetrics.density
@@ -58,11 +121,18 @@ class Steps(ctx: Context) : LinearLayout(ctx) {
             if (below) c.drawLine(x, y, x, height.toFloat(), paint)
             if (now) {
                 paint.color = Look.accent
-                paint.alpha = 56
+                paint.alpha = halo
                 c.drawCircle(x, y, 9.5f * d, paint)
                 paint.alpha = 255
             }
             c.drawCircle(x, y, 4.5f * d, paint)
         }
+    }
+
+    companion object {
+        // How many rows the list moved up (0 when it only grew). Rows are matched by place, not by their words, since a
+        // step can repeat.
+        fun shift(before: List<String>, after: List<String>): Int =
+            (0..before.size).first { k -> after.take(before.size - k) == before.drop(k) }
     }
 }

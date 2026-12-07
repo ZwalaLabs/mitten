@@ -173,6 +173,11 @@ class MittenActivity : Activity() {
     }
 
     var overlay: Dismissable? = null
+
+    // While the confirm sheet is up, TalkBack sees only the sheet, as a sighted user sees only it above the scrim.
+    fun shade(on: Boolean) {
+        host.importantForAccessibility = if (on) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    }
     var greeted = false
     val confirm by lazy { Confirm(this).also { root.addView(it.view) } }
 
@@ -205,6 +210,8 @@ class MittenActivity : Activity() {
         next.inset(barTop, below(next))
         host.addView(next.view)
         next.refresh()
+        // TalkBack must not wander into the page that is leaving while it fades.
+        old?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         if (old == null || direction == 0 || !animate()) {
             old?.let(host::removeView)
             return

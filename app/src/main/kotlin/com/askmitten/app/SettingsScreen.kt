@@ -188,11 +188,26 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
         Engine.refresh(c)
         val k = Checks.required(c).first { it.id == Checks.Id.ENGINE }
         val r = Engine.last
-        val key = "${k.state}|${k.line}|${r?.at}|${Engine.checking}"
+        val key = "${k.state}|${k.line}|${r?.at}|${Engine.checking}|${Prefs.engine(c)}"
         if (key == drawn) return
         drawn = key
         body.removeAllViews()
         title("my engine", k.line)
+        if (c.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) body.addView(chooser(), lp { topMargin = c.dp(18f) })
+        if (Prefs.inApp(c)) {
+            val ep = Endpoint.load(c)
+            body.addView(c.facts(listOf(
+                "runs in" to "this app",
+                "model at" to (ep?.base?.let { android.net.Uri.parse(it).authority } ?: "—"),
+                "AI key" to when {
+                    ep == null -> "not set"
+                    ep.base != Endpoint.BASE -> "not sent to this host"
+                    else -> "set"
+                },
+            )), lp { topMargin = c.dp(18f) })
+            if (ep == null) body.addView(c.note("for now the key is added from a computer: run scripts/dev-key.sh."))
+            return
+        }
         val state = when {
             !Engine.installed(c) -> Engine.State.NOT_INSTALLED
             !Engine.granted(c) -> Engine.State.NOT_GRANTED
@@ -225,6 +240,29 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
             body.addView(c.button(button, Btn.PRIMARY) { fix(app) }, lp { topMargin = c.dp(18f) })
         }
         body.addView(c.button("check again", Btn.LINE) { Engine.probe(c) }, lp { topMargin = c.dp(14f) })
+    }
+
+    // Debug builds only: which loop runs tasks, to compare the two on one phone.
+    private fun chooser(): View = c.row {
+        background = c.box(Look.well, 24f)
+        setPadding(c.dp(4f), c.dp(4f), c.dp(4f), c.dp(4f))
+        val now = Prefs.engine(c)
+        listOf(Prefs.AUTO to "auto", Prefs.APP to "built in", Prefs.TERMUX to "Termux").forEach { (e, label) ->
+            val on = e == now
+            addView(c.text(Look.Type.SMALL, label, if (on) Look.ink else Look.soft, if (on) 700 else 500).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                minHeight = c.dp(40f)
+                if (on) background = c.box(Look.card, 20f)
+                isSelected = on
+                contentDescription = "engine: $label" + if (on) ", selected" else ""
+                setOnClickListener {
+                    Prefs.setEngine(c, e)
+                    refresh()
+                }
+                pressable()
+            }, lp(0, c.dp(40f), 1f))
+        }
     }
 
     private fun step(line: String, code: String?) {

@@ -19,7 +19,18 @@ class PebbleView(ctx: Context) : View(ctx) {
     var orbit: Int? = null
 
     var mood = Mood.IDLE
-        set(v) { field = v; invalidate() }
+        set(v) {
+            if (field != v && entrances) arrive(v)
+            field = v
+            invalidate()
+        }
+
+    // The slide's thumb changes mood under the finger, where a squash or hop would fight the drag.
+    var entrances = true
+
+    // How far the current mood's entrance has run, 0 to 1; it stays at 1 once landed.
+    private var entered = 1f
+    private var entrance: ValueAnimator? = null
 
     private var level = 0f
     private var shown = 0f
@@ -40,6 +51,44 @@ class PebbleView(ctx: Context) : View(ctx) {
         cubicTo(30f, 106f, 14f, 92f, 14f, 62f)
         cubicTo(14f, 32f, 28f, 14f, 60f, 14f)
         close()
+    }
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun arrive(next: Mood) {
+        entrance?.cancel()
+        entrance = null
+        if (!ValueAnimator.areAnimatorsEnabled() || !isAttachedToWindow) {
+            entered = 1f
+            return
+        }
+        entered = 0f
+        entrance = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = if (next == Mood.ASKING) SHAKE_MS else Look.POP
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { entered = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        entrance?.cancel()
+        entrance = null
+        entered = 1f
+        super.onDetachedFromWindow()
+    }
+
+    // Each mood lands once: idle and working squash, listening swells and stays big, asking shakes, happy hops.
+    private fun entering(c: Canvas) {
+        val p = POP.getInterpolation(entered)
+        when (mood) {
+            Mood.IDLE, Mood.WORKING -> c.scale(1f, 0.92f + 0.08f * p, 60f, 106f)
+            Mood.LISTENING -> c.scale(1f + 0.08f * p, 1f + 0.08f * p, 60f, 60f)
+            Mood.ASKING -> if (entered < 1f) c.rotate(6f * sin(entered * 2f * Math.PI.toFloat()), 60f, 106f)
+            Mood.HAPPY -> c.translate(0f, -8f * resources.displayMetrics.density / (min(width, height) / 120f) * sin(entered * Math.PI.toFloat()))
+        }
     }
 
     fun hear(rmsDb: Float) {
@@ -72,6 +121,7 @@ class PebbleView(ctx: Context) : View(ctx) {
             else -> {}
         }
 
+        entering(c)
         val bob = if (mood == Mood.IDLE || mood == Mood.HAPPY) 2.5f * sin(t * 2.4f) else 0f
         c.translate(0f, bob)
         if (mood == Mood.ASKING) {
@@ -187,6 +237,8 @@ class PebbleView(ctx: Context) : View(ctx) {
 
     private companion object {
         const val SLOW_MS = 40L
+        const val SHAKE_MS = 300L
+        val POP = Look.pop()
         val EYES = floatArrayOf(46f, 74f)
         val OUTLINE_W = floatArrayOf(7f, 3.8f)
         val OUTLINE_COLOR = intArrayOf(Look.white, Look.face)

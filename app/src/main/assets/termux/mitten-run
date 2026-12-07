@@ -34,12 +34,17 @@ fifo="runs/$2.fifo"
 rm -f "$fifo" && mkfifo "$fifo" || exit 1
 node "$PREFIX/bin/mitten-stats" "$base" < "$fifo" >> "$log" &
 stats=$!
+# The same date line as the in-app loop's task message, so cards can rely on it with either engine.
+now=$(date '+%A %-d %B %Y, %H:%M')
+tz=$(getprop persist.sys.timezone 2>/dev/null)
 # pi's "#!/usr/bin/env node" line fails outside a Termux terminal session, so call node directly.
 # phone sends RUN_KEY with each command that asks the user, so an agent outliving its run cannot ask inside the next one.
 RUN_KEY="$3" OPENROUTER_API_KEY="$key" timeout -k 10 900 node "$PREFIX/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js" \
   --agent-dir "$agent" --provider openrouter --model "$model" --no-session --mode json \
   --no-context-files --no-skills --no-extensions --no-prompt-templates --no-approve \
-  --append-system-prompt "$brief" -p "Task: $1" < /dev/null > "$fifo" 2>> "$log" &
+  --append-system-prompt "$brief" -p "Task: $1
+
+On the phone it is now $now${tz:+ ($tz)}." < /dev/null > "$fifo" 2>> "$log" &
 echo $! > "runs/$2.pid"
 # A stop that landed before the pid file existed leaves a marker instead.
 [ -e "runs/$2.stop" ] && kill $!

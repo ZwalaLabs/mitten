@@ -1,6 +1,8 @@
 #!/bin/bash
 # Points Mitten's runs at a local fake OpenRouter in Termux that records each request, so the system prompt and runner can be checked without a model key.
-# The redirect is a models.json in Mitten's own files (adb run-as, debuggable builds only), which the runner copies into pi's fresh config folder.
+# The redirect is a models.json in Mitten's own files (adb run-as, debuggable builds only), which the runner copies into pi's fresh config folder,
+# and a model-base-url file next to it, which the in-app loop reads instead of OpenRouter's address (also debuggable builds only).
+# While the base URL is there, the engine's "auto" setting picks the in-app loop; choose Termux on the engine page to test pi.
 # Usage: scripts/fake-provider.sh start|stop|plan JSON|clear|requests|check [ABSENT_TEXT ...]
 set -euo pipefail
 : "${ANDROID_SERIAL:?set ANDROID_SERIAL to the target device (see adb devices)}"
@@ -18,9 +20,10 @@ case "${1:-}" in
       echo "sleep 1; curl -s -o /dev/null -w 'fake provider: http %{http_code}\n' http://127.0.0.1:8799/v1/models"
     } | scripts/tmx.sh
     echo '{"providers":{"openrouter":{"baseUrl":"http://127.0.0.1:8799/v1"}}}' | adb -s "$ANDROID_SERIAL" shell "run-as com.askmitten.app sh -c 'cat > files/test-models.json'"
+    echo 'http://127.0.0.1:8799/v1' | adb -s "$ANDROID_SERIAL" shell "run-as com.askmitten.app sh -c 'cat > files/model-base-url'"
     echo "Mitten's runs now go to the fake provider" ;;
   stop)
-    adb -s "$ANDROID_SERIAL" shell "run-as com.askmitten.app rm -f files/test-models.json"
+    adb -s "$ANDROID_SERIAL" shell "run-as com.askmitten.app rm -f files/test-models.json files/model-base-url"
     scripts/tmx.sh <<EOF
 [ -f $F/pid ] && kill \$(cat $F/pid) 2>/dev/null
 # A real key saved while the fake ran replaced the placeholder; keep it.
@@ -32,6 +35,6 @@ EOF
   plan) printf "cat > $F/plan.json <<'PLAN_EOF'\n%s\nPLAN_EOF\n" "${2:?give the plan as a JSON list of turns}" | scripts/tmx.sh ;;
   clear) echo ": > $F/requests.jsonl" | scripts/tmx.sh ;;
   requests) echo "cat $F/requests.jsonl" | scripts/tmx.sh ;;
-  check) echo "tail -n 1 $F/requests.jsonl" | scripts/tmx.sh | node scripts/check-prompt.js app/src/main/assets "${@:2}" ;;
+  check) echo "grep '\"body\"' $F/requests.jsonl | tail -n 1" | scripts/tmx.sh | node scripts/check-prompt.js app/src/main/assets "${@:2}" ;;
   *) echo "usage: scripts/fake-provider.sh start|stop|plan JSON|clear|requests|check [ABSENT_TEXT ...]" >&2; exit 1 ;;
 esac

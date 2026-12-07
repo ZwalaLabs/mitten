@@ -2,6 +2,7 @@ package com.askmitten.app
 
 import android.content.Context
 import android.graphics.Rect
+import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -40,7 +41,12 @@ abstract class PageScreen(app: MittenActivity, action: View? = null) : Screen(ap
     }
 
     fun title(name: String, line: String? = null) {
-        body.addView(c.text(Look.Type.PAGE, name).apply { setPadding(c.dp(4f), c.dp(8f), c.dp(4f), 0) })
+        body.addView(c.text(Look.Type.PAGE, name).apply {
+            setPadding(c.dp(4f), c.dp(8f), c.dp(4f), 0)
+            heading()
+        })
+        // TalkBack reads a page's name as it arrives.
+        if (Build.VERSION.SDK_INT >= 28) view.accessibilityPaneTitle = name
         line?.let { body.addView(c.text(Look.Type.BODY, it, Look.soft).apply { setPadding(c.dp(4f), c.dp(6f), c.dp(4f), 0) }) }
     }
 

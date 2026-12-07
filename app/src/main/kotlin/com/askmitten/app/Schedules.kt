@@ -205,6 +205,7 @@ object Schedules {
             if (list.none { it.id == id }) return "error: no schedule $id"
             save(ctx, list.filter { it.id != id })
         }
+        Prefs.markDeleted(ctx, "schedule:$id")
         Scheduler.plan(ctx)
         return "removed\n" + list(ctx)
     }

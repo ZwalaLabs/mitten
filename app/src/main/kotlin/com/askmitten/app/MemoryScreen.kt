@@ -98,7 +98,7 @@ class MemoryScreen(app: MittenActivity) : PageScreen(app) {
         warn()
     }
 
-    private fun note(m: Memory.Item, today: LocalDate) = c.row {
+    private fun note(m: Memory.Item, today: LocalDate): View = c.row {
         val r = c.dp(20f).toFloat()
         val tail = c.dp(6f).toFloat()
         background = GradientDrawable().apply {
@@ -109,12 +109,14 @@ class MemoryScreen(app: MittenActivity) : PageScreen(app) {
         addView(c.column {
             addView(c.text(Look.Type.LABEL, m.text, Look.ink, 500))
             addView(c.text(Look.Type.MICRO, saved(m.at, today), Look.soft), lp { topMargin = c.dp(4f) })
+            together()
         }, lp(0, WRAP_CONTENT, 1f) { marginEnd = c.dp(4f) })
         addView(FrameLayout(c).apply {
             addView(c.glyph(R.drawable.ic_x, Look.soft), FrameLayout.LayoutParams(c.dp(20f), c.dp(20f), Gravity.CENTER))
             contentDescription = "forget “${m.text}”"
             setOnClickListener {
-                app.confirm.show("forget this?", "“${m.text}”", "yes, forget it") { Memory.remove(c, m.id) }
+                val card = this@row
+                app.confirm.show("forget this?", "“${m.text}”", "yes, forget it") { card.collapse { Memory.remove(c, m.id) } }
             }
             pressable()
         }, lp(c.dp(48f), c.dp(48f)))

@@ -55,7 +55,7 @@ object Checks {
     // What stops a task from starting at all, read without waiting on Termux: the sheet's "i need a hand first." names it.
     fun blocking(ctx: Context): String? = when {
         !MittenService.running -> "i can't see your screen yet. it takes a minute to fix."
-        !Engine.installed(ctx) -> "my engine isn't installed yet. it takes a minute to fix."
+        !Prefs.inApp(ctx) && !Engine.installed(ctx) -> "my engine isn't installed yet. it takes a minute to fix."
         else -> null
     }
 
@@ -123,13 +123,17 @@ object Checks {
     }
 
     private fun engine(ctx: Context): Check {
+        val details: (MittenActivity) -> Unit = { it.push(MittenActivity.Page.ENGINE) }
+        if (Prefs.inApp(ctx)) {
+            return if (Endpoint.ready(ctx)) Check(Id.ENGINE, true, State.ON, "my engine", "ready · built in", R.drawable.ic_spark, fix = details)
+            else Check(Id.ENGINE, true, State.OFF, "my engine", "needs an AI key.", R.drawable.ic_spark, "my engine isn't ready.", "show me", details, "engine needs a step")
+        }
         val r = Engine.last
         val state = when {
             !Engine.installed(ctx) -> Engine.State.NOT_INSTALLED
             !Engine.granted(ctx) -> Engine.State.NOT_GRANTED
             else -> r?.state
         }
-        val details: (MittenActivity) -> Unit = { it.push(MittenActivity.Page.ENGINE) }
         fun off(line: String, button: String, fix: (MittenActivity) -> Unit) =
             Check(Id.ENGINE, true, State.OFF, "my engine", line, R.drawable.ic_spark, "my engine isn't ready.", button, fix, "engine needs a step")
         fun unknown(line: String, button: String?) =

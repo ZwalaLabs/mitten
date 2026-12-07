@@ -7,6 +7,8 @@ JAVA_HOME="${MITTEN_JAVA_HOME:-$(/usr/libexec/java_home -v 17)}"
 export JAVA_HOME
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 (cd app && ./gradlew -q assembleDebug)
+SVC=com.askmitten.app/com.askmitten.app.MittenService
+a11y_before=$(adb -s "$ANDROID_SERIAL" shell settings get secure enabled_accessibility_services | tr -d '\r')
 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/mitten-debug.apk
 # The Irona-era package is a different app that would keep port 8765: carry its routines, activity and memory over, then remove it.
 OLD=dev.irona.hands NEW=com.askmitten.app
@@ -55,4 +57,16 @@ KEY_EOF
 adb -s "$ANDROID_SERIAL" shell pm grant com.askmitten.app com.termux.permission.RUN_COMMAND || echo "grant the Termux permission from the Ask screen instead"
 adb -s "$ANDROID_SERIAL" shell pm grant com.askmitten.app android.permission.RECORD_AUDIO 2>/dev/null || echo "allow the microphone from the Ask screen instead"
 adb -s "$ANDROID_SERIAL" shell cmd notification allow_listener com.askmitten.app/com.askmitten.app.NotifReader || echo "turn on notification access for Mitten in Settings"
+# Some Android versions drop an updated app from the accessibility list; put Mitten back only if it was on before.
+a11y_now=$(adb -s "$ANDROID_SERIAL" shell settings get secure enabled_accessibility_services | tr -d '\r')
+case ":$a11y_before:" in *":$SVC:"*)
+  case ":$a11y_now:" in *":$SVC:"*) ;; *)
+    if [ -z "$a11y_now" ] || [ "$a11y_now" = null ]; then want=$SVC; else want="$a11y_now:$SVC"; fi
+    if adb -s "$ANDROID_SERIAL" shell settings put secure enabled_accessibility_services "$want" >/dev/null 2>&1; then
+      echo "turned Mitten back on in Accessibility settings"
+    else
+      echo "the update turned Mitten off in Accessibility settings; this phone blocks turning it back on from a computer, so turn it on there"
+    fi ;;
+  esac ;;
+esac
 echo "installed. On a first install also: turn on Mitten in Accessibility settings, pick it under Settings > Default apps > Assist app, and check Termux has node, pi and ~/.mitten/key."

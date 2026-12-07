@@ -1,15 +1,22 @@
 package com.askmitten.app
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.TimeInterpolator
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.StateListDrawable
+import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.ViewOutlineProvider
@@ -23,6 +30,11 @@ fun Context.dp(v: Float) = Look.dp(this, v)
 fun Context.text(t: Look.Type, s: CharSequence = "", color: Int = Look.ink, weight: Int = t.weight) = TextView(this).apply {
     Look.type(this, t, weight, color)
     text = s
+}
+
+// Live regions speak on every setText, even of the same words; the sheet re-renders on each step of a run.
+fun TextView.say(s: CharSequence) {
+    if (text.toString() != s.toString()) text = s
 }
 
 fun Context.glyph(res: Int, color: Int) = ImageView(this).apply {
@@ -50,17 +62,72 @@ fun Context.column(block: LinearLayout.() -> Unit = {}) = LinearLayout(this).app
 
 fun Context.space() = View(this)
 
-// A press shrinks the control a little and lets it spring back, so a tap feels taken without a ripple.
+// The stock focus highlight is a grey rectangle over our rounded shapes; a keyboard user gets a rounded Tangerine ring instead.
+fun View.ring(radius: Float = 24f): View {
+    defaultFocusHighlightEnabled = false
+    foreground = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_focused), Look.pill(0, context.dp(radius).toFloat(), context.dp(2f), Look.accent))
+    }
+    return this
+}
+
+// A press shrinks the control a little and lets it spring back, so a tap feels taken without a ripple. Buttons and
+// chips also square off from a pill to 16 dp while held.
 @SuppressLint("ClickableViewAccessibility")
-fun View.pressable(): View {
+fun View.pressable(morph: Boolean = false): View {
+    ring()
+    val shape = if (morph) (background as? GradientDrawable ?: (background as? InsetDrawable)?.drawable as? GradientDrawable)?.mutate() as? GradientDrawable else null
+    val round = shape?.cornerRadius ?: 0f
+    var corner: ValueAnimator? = null
+    fun cornerTo(r: Float, ms: Long, how: TimeInterpolator) {
+        shape ?: return
+        corner?.cancel()
+        corner = ValueAnimator.ofFloat(shape.cornerRadius, r).apply {
+            duration = ms
+            interpolator = how
+            addUpdateListener { shape.cornerRadius = it.animatedValue as Float }
+            start()
+        }
+    }
     setOnTouchListener { v, e ->
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(Look.QUICK).setInterpolator(Look.quick())
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f).setDuration(Look.POP).setInterpolator(Look.pop())
+            MotionEvent.ACTION_DOWN -> {
+                v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(Look.QUICK).setInterpolator(Look.quick())
+                cornerTo(context.dp(16f).toFloat(), Look.QUICK, Look.quick())
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                v.animate().scaleX(1f).scaleY(1f).setDuration(Look.POP).setInterpolator(Look.pop())
+                cornerTo(round, Look.POP, Look.pop())
+            }
         }
         false
     }
     return this
+}
+
+// A forgotten card shrinks away once the confirm sheet has gone, and only then is it deleted, so the list rebuilds
+// without it in the same frame.
+fun View.collapse(then: () -> Unit) {
+    if (!ValueAnimator.areAnimatorsEnabled() || !isLaidOut) return then()
+    val params = layoutParams as ViewGroup.MarginLayoutParams
+    val tall = height
+    val gap = params.bottomMargin
+    ValueAnimator.ofFloat(1f, 0f).apply {
+        startDelay = Look.EXIT
+        duration = Look.MOVE
+        interpolator = Look.move()
+        addUpdateListener {
+            val f = it.animatedValue as Float
+            params.height = (tall * f).toInt()
+            params.bottomMargin = (gap * f).toInt()
+            alpha = f
+            requestLayout()
+        }
+        addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) = then()
+        })
+        start()
+    }
 }
 
 enum class Btn { PRIMARY, LINE, QUIET }
@@ -83,7 +150,7 @@ fun Context.button(label: String, kind: Btn, icon: Int? = null, small: Boolean =
     // A hardware Enter that sends a task would otherwise land on a button once focus moves off the text box.
     isFocusable = false
     setOnClickListener { onClick() }
-    pressable()
+    pressable(morph = true)
 }
 
 fun Context.textButton(label: String, icon: Int, onClick: () -> Unit) = row {
@@ -117,7 +184,7 @@ fun Context.chip(label: String, icon: Int? = null, onClick: () -> Unit) = row {
     addView(text(Look.Type.SMALL, label).apply { maxLines = 1 })
     isFocusable = false
     setOnClickListener { onClick() }
-    pressable()
+    pressable(morph = true)
 }
 
 fun Context.tag(label: String, icon: Int? = null, warn: Boolean = false) = row {
@@ -131,6 +198,17 @@ fun Context.tag(label: String, icon: Int? = null, warn: Boolean = false) = row {
 
 fun Context.section(label: String) = text(Look.Type.CAPTION, label, Look.soft, 700).apply {
     setPadding(dp(4f), dp(24f), dp(4f), dp(10f))
+    heading()
+}
+
+// TalkBack reads a title and its line as one item instead of two stops.
+fun View.together() {
+    if (Build.VERSION.SDK_INT >= 28) isScreenReaderFocusable = true
+}
+
+// TalkBack's heading navigation jumps between these; before Android 9 there is no heading flag to set.
+fun View.heading() {
+    if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
 }
 
 fun Context.note(s: String) = text(Look.Type.CAPTION, s, Look.soft).apply { setPadding(dp(4f), dp(14f), dp(4f), 0) }
@@ -198,7 +276,11 @@ fun Context.groupRow(lead: View?, title: String, line: CharSequence, lineColor: 
     minimumHeight = dp(68f)
     setPadding(0, dp(12f), 0, dp(12f))
     lead?.let { addView(it, lp(dp(40f), dp(40f)) { marginEnd = dp(14f) }) }
-    addView(column {
+    // Read as one item; a tappable row already groups its words itself, so then the column steps aside.
+    addView(object : LinearLayout(context) {
+        override fun isScreenReaderFocusable() = !(parent as View).isClickable
+    }.apply {
+        orientation = LinearLayout.VERTICAL
         addView(text(Look.Type.LABEL, title))
         if (line.isNotEmpty()) addView(text(Look.Type.CAPTION, line, lineColor))
     }, lp(0, WRAP_CONTENT, 1f))

@@ -1,0 +1,324 @@
+package com.askmitten.app
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.SystemClock
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.concurrent.thread
+
+// Mitten's own agent loop, the part of pi it used: stream a model reply, run its `phone` calls in order through MittenService's
+// router, append the results, repeat. One plain thread per run inside this process; Stop closes the open request.
+object AgentLoop {
+    const val TAG = "mitten-loop"
+    const val MAX_TURNS = 50
+    private const val MAX_FORMAT = 3
+    private const val MAX_REPEAT = 3
+    private const val MAX_RESULT = 8000
+    private val RETRY_MS = longArrayOf(500, 1000, 2000)
+    private val READS = setOf("/screen", "/apps", "/notifs", "/rules", "/schedules", "/skill", "/brief", "/ping")
+    // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s, a batch 60 s, the rest 30 s.
+    private val SLOW = setOf("/ask", "/when", "/every", "/unschedule", "/forget", "/intent", "/link")
+    private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply; ask again or stop"
+
+    // Set by the sheet when the user submits and cleared once the answer is drawn, so the log shows submit-to-first-byte and submit-to-answer for either engine.
+    @Volatile
+    var submitAt = 0L
+
+    private class Run(val id: Int, val key: String, val task: String) {
+        val session = UUID.randomUUID().toString()
+
+        @Volatile
+        var cancelled = false
+
+        @Volatile
+        var stoppedAt = 0L
+
+        @Volatile
+        var conn: HttpURLConnection? = null
+    }
+
+    // The message can carry the provider's own words, so release logs show only the code.
+    private class Http(val code: Int, message: String) : IOException(message)
+
+    @Volatile
+    private var debug = false
+
+    private fun brief(e: Throwable) = if (debug) e.toString() else if (e is Http) "HTTP ${e.code}" else e.javaClass.simpleName
+
+    private class Cancelled : Exception()
+
+    @Volatile
+    private var current: Run? = null
+
+    fun start(context: Context, task: String, id: Int, key: String) {
+        val ctx = context.applicationContext
+        val r = Run(id, key, task)
+        current = r
+        debug = ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        thread(name = "mitten-loop-$id", isDaemon = true) {
+            // An uncaught throw on this thread would take down the accessibility service's process.
+            try {
+                loop(ctx, r)
+            } catch (e: Cancelled) {
+                Log.i(TAG, "run $id cancelled")
+            } catch (e: ModelFailed) {
+                Log.w(TAG, "run $id: model unreachable: ${brief(e.cause ?: e)}")
+                runCatching { end(ctx, r, "I couldn't get an answer from the AI model, so I stopped. ${e.message}", failed = true) }
+            } catch (e: Throwable) {
+                if (debug) Log.e(TAG, "run $id failed", e) else Log.e(TAG, "run $id failed: ${e.javaClass.name} at ${e.stackTrace.firstOrNull()}")
+                runCatching { end(ctx, r, "Something went wrong inside Mitten, so I stopped: ${e.message ?: e.javaClass.simpleName}", failed = true) }
+            }
+        }
+    }
+
+    // Any thread; returns at once. The request is closed on its own thread, since closing a TLS socket may write to it.
+    fun cancel(id: Int?) {
+        val r = current ?: return
+        if (id != null && r.id != id) return
+        if (r.cancelled) return
+        r.cancelled = true
+        r.stoppedAt = SystemClock.elapsedRealtime()
+        val c = r.conn ?: return
+        thread(name = "mitten-loop-stop", isDaemon = true) { runCatching { c.disconnect() } }
+    }
+
+    private fun loop(ctx: Context, r: Run) {
+        val ep = Endpoint.load(ctx) ?: return end(ctx, r, "I have no model key yet. Run scripts/dev-key.sh from the computer that set up this phone.", failed = true)
+        val t0 = SystemClock.elapsedRealtime()
+        val messages = JSONArray().put(Chat.system(Skills.brief(ctx, inApp = true))).put(Chat.user(opening(r.task)))
+        Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "")
+        var format = 0
+        var lastStep: String? = null
+        var repeats = 0
+        for (turn in 1..MAX_TURNS) {
+            val reply = ask(ctx, ep, r, messages, turn)
+            messages.put(Chat.assistant(reply))
+            if (reply.finish == "length" && reply.calls.isNotEmpty()) {
+                reply.calls.forEach { messages.put(Chat.tool(it.id, "error: your reply was cut off before this call was complete; issue it again with complete arguments")) }
+                if (++format >= MAX_FORMAT) return end(ctx, r, "My replies kept getting cut off, so I stopped.", failed = true)
+                continue
+            }
+            if (reply.calls.isEmpty()) {
+                return end(ctx, r, reply.text.trim().ifEmpty { "The model gave no answer." }, failed = reply.text.isBlank())
+            }
+            var refused = false
+            for (call in reply.calls) {
+                check(r)
+                // A step after a denied or unanswered approval must not run: it may be the very action the user refused.
+                if (refused) {
+                    messages.put(Chat.tool(call.id, NOT_APPROVED))
+                    continue
+                }
+                val parsed = parse(call)
+                if (parsed is String) {
+                    messages.put(Chat.tool(call.id, parsed))
+                    if (++format >= MAX_FORMAT) return end(ctx, r, "I couldn't form a working command three times in a row, so I stopped.", failed = true)
+                    continue
+                }
+                format = 0
+                val c = parsed as PhoneCommand.Call
+                if (c is PhoneCommand.Call.Done) return end(ctx, r, c.text.ifBlank { reply.text.trim() }.ifEmpty { "Done." }, failed = false)
+                val t0 = SystemClock.elapsedRealtime()
+                val out = clip(run(r, c))
+                // Release builds log only the verb: command text can hold what the user typed or read.
+                Log.i(TAG, "tool ${SystemClock.elapsedRealtime() - t0} ms: " + if (debug) command(call).take(120) else verb(c))
+                check(r)
+                messages.put(Chat.tool(call.id, out))
+                if (c is PhoneCommand.Call.Route && (c.path == "/ask" && out.trim() != "approved" || out.startsWith("error: the user did not approve"))) refused = true
+                val step = if (c is PhoneCommand.Call.Route) c.path + "\u0000" + c.pairs + "\u0000" + out else null
+                repeats = if (step != null && step == lastStep) repeats + 1 else 1
+                lastStep = step
+                if (c is PhoneCommand.Call.Route && c.path !in READS && repeats >= MAX_REPEAT) {
+                    return end(ctx, r, "I tried the same step $MAX_REPEAT times and the screen stayed the same, so I stopped.", failed = true)
+                }
+            }
+        }
+        end(ctx, r, "I reached my limit of $MAX_TURNS steps without finishing, so I stopped.", failed = true)
+    }
+
+    private fun check(r: Run) {
+        if (r.cancelled) throw Cancelled()
+    }
+
+    private fun opening(task: String): String {
+        val now = SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH).format(Date())
+        return "Task: $task\n\nOn the phone it is now $now (${TimeZone.getDefault().id})."
+    }
+
+    private fun verb(c: PhoneCommand.Call) = when (c) {
+        is PhoneCommand.Call.Route -> c.path.removePrefix("/")
+        is PhoneCommand.Call.Wait -> "wait"
+        is PhoneCommand.Call.Help -> "help"
+        is PhoneCommand.Call.Done -> "done"
+    }
+
+    private fun command(call: Chat.ToolCall) = runCatching { JSONObject(call.arguments).optString("command") }.getOrDefault(call.arguments)
+
+    // A Call, or the error text that goes back to the model as a format error.
+    private fun parse(call: Chat.ToolCall): Any {
+        if (call.name != "phone") return "error: there is no tool named \"${call.name}\"; the only tool is phone"
+        val args = Chat.args(call.arguments.ifBlank { "{}" })
+            ?: return "error: the arguments were not valid JSON; send {\"command\": \"phone …\"}"
+        val cmd = args.optString("command").takeIf { args.has("command") && !args.isNull("command") }
+            ?: return "error: missing \"command\"; send {\"command\": \"phone …\"}"
+        return try {
+            PhoneCommand.parse(cmd)
+        } catch (e: PhoneCommand.Rejected) {
+            "error: ${e.message}"
+        }
+    }
+
+    private fun run(r: Run, c: PhoneCommand.Call): String = when (c) {
+        is PhoneCommand.Call.Route -> timed(r, c.path, if (c.path in SLOW) 200 else if (c.path == "/do") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
+        is PhoneCommand.Call.Help -> PhoneCommand.HELP
+        is PhoneCommand.Call.Wait -> {
+            Agent.note("waiting")
+            val until = SystemClock.elapsedRealtime() + (c.seconds * 1000).toLong()
+            while (SystemClock.elapsedRealtime() < until && !Agent.halted() && !r.cancelled) Thread.sleep(minOf(250L, until - SystemClock.elapsedRealtime()).coerceAtLeast(1))
+            timed(r, "/screen", 30) { MittenService.call("/screen", emptyList(), r.key) }
+        }
+        is PhoneCommand.Call.Done -> ""
+    }
+
+    // The call runs on its own thread so a stuck one can't hang the run; like a curl timeout, it may still finish later.
+    private fun timed(r: Run, path: String, seconds: Int, block: () -> String): String {
+        val f = FutureTask(block)
+        thread(name = "mitten-loop-call", isDaemon = true) { f.run() }
+        val until = SystemClock.elapsedRealtime() + seconds * 1000L
+        while (true) {
+            check(r)
+            val left = until - SystemClock.elapsedRealtime()
+            if (left <= 0) return "error: phone ${path.removePrefix("/")} gave no answer within $seconds s; it may still finish, so check with phone screen"
+            try {
+                return f.get(minOf(left, 250L), TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+            } catch (e: ExecutionException) {
+                return "error: ${e.cause ?: e}"
+            }
+        }
+    }
+
+    private fun clip(s: String): String {
+        if (s.length <= MAX_RESULT) return s
+        val head = MAX_RESULT * 3 / 4
+        val tail = MAX_RESULT - head
+        return s.take(head) + "\n… (${s.length - MAX_RESULT} characters cut) …\n" + s.takeLast(tail)
+    }
+
+    // One model turn, retried on network errors, 408, 429 and 5xx; the loop has run nothing from a reply until it is whole.
+    private fun ask(ctx: Context, ep: Endpoint.Config, r: Run, messages: JSONArray, turn: Int): Chat.Reply {
+        val body = Chat.body(messages, r.session).toString().toByteArray()
+        var attempt = 0
+        while (true) {
+            check(r)
+            try {
+                return once(ctx, ep, r, body, turn)
+            } catch (e: IOException) {
+                if (r.cancelled) {
+                    Log.i(TAG, "request closed ${SystemClock.elapsedRealtime() - r.stoppedAt} ms after stop")
+                    throw Cancelled()
+                }
+                val retry = e !is Http || e.code == 408 || e.code == 429 || e.code >= 500
+                if (!retry || attempt >= RETRY_MS.size) throw ModelFailed(e.message ?: e.javaClass.simpleName, e)
+                Log.w(TAG, "turn $turn attempt ${attempt + 1} failed, retrying: ${brief(e)}")
+                pause(r, RETRY_MS[attempt++])
+            }
+        }
+    }
+
+    private class ModelFailed(message: String, cause: Throwable) : Exception(message, cause)
+
+    private fun pause(r: Run, ms: Long) {
+        val until = SystemClock.elapsedRealtime() + ms
+        while (SystemClock.elapsedRealtime() < until) {
+            check(r)
+            Thread.sleep(50)
+        }
+    }
+
+    private fun once(ctx: Context, ep: Endpoint.Config, r: Run, body: ByteArray, turn: Int): Chat.Reply {
+        val t0 = SystemClock.elapsedRealtime()
+        val c = URL("${ep.base}/chat/completions").openConnection() as HttpURLConnection
+        // Published before connecting, and checked again after, so a Stop at any point closes this request.
+        r.conn = c
+        try {
+            check(r)
+            c.requestMethod = "POST"
+            c.instanceFollowRedirects = false
+            c.doOutput = true
+            c.connectTimeout = 15_000
+            // A stalled stream fails after this long with no bytes and is retried.
+            c.readTimeout = 60_000
+            c.setFixedLengthStreamingMode(body.size)
+            c.setRequestProperty("Content-Type", "application/json")
+            c.setRequestProperty("Accept", "text/event-stream")
+            // Gzip would hold back small SSE chunks.
+            c.setRequestProperty("Accept-Encoding", "identity")
+            c.setRequestProperty("X-Title", "Mitten")
+            ep.bearer?.let { c.setRequestProperty("Authorization", "Bearer $it") }
+            c.connect()
+            check(r)
+            val sent = SystemClock.elapsedRealtime()
+            c.outputStream.use { it.write(body) }
+            val code = c.responseCode
+            val headers = SystemClock.elapsedRealtime()
+            if (code !in 200..299) {
+                val msg = runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+                val detail = runCatching { JSONObject(msg).optJSONObject("error")?.optString("message") }.getOrNull() ?: msg
+                throw Http(code, "HTTP $code: ${detail.take(300)}")
+            }
+            val s = Chat.Stream()
+            var first = 0L
+            c.inputStream.bufferedReader(Charsets.UTF_8).use { rd ->
+                var open = true
+                while (true) {
+                    val line = rd.readLine() ?: break
+                    if (open) {
+                        open = s.line(line)
+                        if (first == 0L && s.data > 0) first = SystemClock.elapsedRealtime()
+                    }
+                }
+            }
+            // Nothing from a reply has run yet, so a broken stream is retried whole, even when some text or calls came first.
+            s.failure()?.let { throw if (it.code != null) Http(it.code, it.message) else IOException(it.message) }
+            val reply = s.reply()
+            val end = SystemClock.elapsedRealtime()
+            report(ctx, r, turn, t0, sent, headers, first, end, body.size, reply)
+            return reply
+        } finally {
+            r.conn = null
+            if (r.cancelled) runCatching { c.disconnect() }
+        }
+    }
+
+    private fun report(ctx: Context, r: Run, turn: Int, t0: Long, sent: Long, headers: Long, first: Long, end: Long, bytes: Int, reply: Chat.Reply) {
+        val u = reply.usage
+        val since = if (turn == 1 && submitAt > 0) " · submit→first byte ${sent - submitAt} ms, submit→first token ${first - submitAt} ms" else ""
+        val line = "model turn $turn · ${reply.provider ?: "?"} · connect ${sent - t0} ms, first token ${first - sent} ms, all ${end - sent} ms · " +
+            "${bytes / 1024} KB up · ${u?.prompt ?: "?"} in (${u?.cached ?: 0} cached), ${u?.completion ?: "?"} out" +
+            (u?.cost?.let { " · $" + "%.5f".format(Locale.ROOT, it) } ?: "") + " · ${reply.calls.size} calls, finish ${reply.finish}"
+        Log.i(TAG, line + since + " (headers ${headers - sent} ms)")
+        // The activity log is the user's, in Mitten's words; model figures go there only on debug builds.
+        if (ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) Agent.logId?.let { Runs.step(ctx, it, line) }
+    }
+
+    private fun end(ctx: Context, r: Run, text: String, failed: Boolean) {
+        if (r.cancelled) return
+        if (submitAt > 0) Log.i(TAG, "run ${r.id} ends ${SystemClock.elapsedRealtime() - submitAt} ms after submit")
+        Agent.done(ctx, text, r.id, failed = failed)
+    }
+}

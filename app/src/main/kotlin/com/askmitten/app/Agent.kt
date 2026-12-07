@@ -316,11 +316,14 @@ object Agent {
         if (origin != null) queue.removeAll { it.third == origin }
         val id = runId + 1
         val key = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-        val started = try {
-            ctx.startForegroundService(termux("bash", arrayOf("-c", runner(ctx), "mitten-run", prompt, id.toString(), key) + listOfNotNull(testModels(ctx))))
+        val loop = Prefs.inApp(ctx)
+        if (loop && !Endpoint.ready(ctx)) return "no model key in this app"
+        val started = if (loop) "the in-app loop" else try {
+            ctx.startForegroundService(termux("bash", arrayOf("-c", runner(ctx), "mitten-run", prompt, id.toString(), key) + listOfNotNull(testModels(ctx))))?.className
         } catch (e: Exception) {
             return e.message ?: e.toString()
         } ?: return "Termux is not installed"
+        inApp = loop
         runId = id
         runKey = key
         stopped = false
@@ -350,7 +353,9 @@ object Agent {
                 done(ctx, "The agent stopped responding, so I ended the task.", id, failed = true)
             }
         }, WATCHDOG_MS)
-        Log.i("mitten", "run $id started by ${started.className}")
+        Log.i("mitten", "run $id started by $started")
+        // Started last, so its first phone command finds the run, its key and its log entry in place.
+        if (loop) AgentLoop.start(ctx, prompt, id, key)
         return null
     }
 
@@ -365,7 +370,7 @@ object Agent {
         pending?.slot?.offer("the task has ended")
         // A question can outlive its asker (a rebind of the service ends the wait), and must never outlive the run.
         settle(ctx, null)
-        result = text.ifBlank { "(no answer)" }
+        result = RunLog.plain(text).ifBlank { "(no answer)" }
         logId?.let { Runs.close(ctx, it, outcome, result) }
         step = ""
         onChange?.invoke()
@@ -413,7 +418,14 @@ object Agent {
         manager(ctx).cancel(ID_ASK)
     }
 
+    // Whether the current or last run is the in-app loop rather than pi in Termux.
+    @Volatile
+    var inApp = false
+        private set
+
     private fun kill(ctx: Context, id: Int? = null) {
+        AgentLoop.cancel(id)
+        if (id != null && inApp) return
         val args = id?.let { arrayOf(it.toString()) } ?: emptyArray()
         runCatching { ctx.startForegroundService(termux("mitten-stop", args)) }
     }

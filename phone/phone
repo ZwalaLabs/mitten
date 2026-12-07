@@ -11,6 +11,7 @@ case "${1:-}" in
   type) if [ $# -ge 3 ]; then call type --data-urlencode "sel=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
   swipe) call swipe --data-urlencode "dir=${2:-}" ;;
   back|home|recents|notifications) call key --data-urlencode "k=$1" ;;
+  key) call key --data-urlencode "k=${2:-}" ;;
   open) call open --data-urlencode "app=${*:2}" ;;
   do) steps=(); for s in "${@:2}"; do steps+=(--data-urlencode "s=$s"); done; WAIT=60 call do "${steps[@]}" ;;
   intent) args=(); for a in "${@:3}"; do args+=(--data-urlencode "a=$a"); done; WAIT=200 call intent --data-urlencode "action=${2:-}" "${args[@]}" ;;
@@ -29,14 +30,18 @@ case "${1:-}" in
 phone screen            list what is on screen, one numbered element per line
 phone tap T             tap a target: element number N, exact "label" or #viewId
 phone longpress T       long-press a target (or: phone longpress X Y)
-phone type T "text"     put text into input T (omit T to use the focused input)
+phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,
-                        recents, notifications, open NAME, wait SECONDS, expect "text"
+                        recents, notifications, key enter|search|send|done|tab,
+                        open NAME, wait SECONDS, expect "text"
                         each step waits up to 3 s for an exact label; stops at the first miss
                         or after 25 s; a number T works only in the first step
 phone swipe up|down|left|right
 phone back | home | recents | notifications
+phone key enter|search|send|done   press the focused field's keyboard action (submit a search, send, finish);
+                        says when it can't tell whether the app acted: check the screen then
+phone key tab           move to the next text field on the screen
 phone open NAME         open an app by name or package
 phone apps              list installed apps
 phone skill NAME        read an added skill card by name or app package

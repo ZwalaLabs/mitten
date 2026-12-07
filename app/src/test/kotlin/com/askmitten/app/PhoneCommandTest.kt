@@ -1,0 +1,120 @@
+package com.askmitten.app
+
+import com.askmitten.app.PhoneCommand.Call
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+// Commands taken from the recorded pi transcripts (2026-12-05) and from AGENTS.md and the bundled cards.
+class PhoneCommandTest {
+    private fun route(cmd: String) = PhoneCommand.parse(cmd) as Call.Route
+
+    private fun rejected(cmd: String): String = assertThrows(PhoneCommand.Rejected::class.java) { PhoneCommand.parse(cmd) }.message.orEmpty()
+
+    @Test
+    fun singleCommandsFromTranscriptsMapLikePhone() {
+        assertEquals(Call.Route("/tap", listOf("sel" to "3")), route("phone tap 3"))
+        assertEquals(Call.Route("/open", listOf("app" to "Clock")), route("phone open Clock"))
+        assertEquals(Call.Route("/screen", emptyList()), route("phone screen"))
+        assertEquals(Call.Route("/swipe", listOf("dir" to "up")), route("phone swipe up"))
+        assertEquals(Call.Route("/key", listOf("k" to "back")), route("phone back"))
+        assertEquals(Call.Route("/key", listOf("k" to "notifications")), route("phone notifications"))
+        assertEquals(Call.Route("/key", listOf("k" to "enter")), route("phone key enter"))
+        assertEquals(Call.Route("/tapxy", listOf("x" to "360", "y" to "1100")), route("phone tapxy 360 1100"))
+        assertEquals(Call.Route("/type", listOf("sel" to "7", "text" to "5551234")), route("phone type 7 \"5551234\""))
+        assertEquals(Call.Route("/notifs", listOf("n" to "15")), route("phone notifs"))
+    }
+
+    @Test
+    fun shellChainsPipesAndRedirectsAreRefused() {
+        listOf(
+            "phone back; phone back",
+            "phone tap 3; sleep 3; phone screen",
+            "phone tap 20 >/dev/null; sleep 2; phone screen",
+            "phone notifications 2>&1 | tail -25",
+            "phone screen | grep '^\\[18\\]'",
+            "phone tap 3 && phone screen",
+            "phone tap 3 &",
+            "phone tap 3\nphone screen",
+        ).forEach { assertEquals(it, PhoneCommand.ONE, rejected(it)) }
+        assertTrue(rejected("for i in 1 2 3; do phone tapxy 60 600; done").isNotEmpty())
+        assertEquals("/screen", route("  phone screen\n").path)
+    }
+
+    @Test
+    fun otherProgramsAreRefusedWithAHint() {
+        assertTrue(rejected("date").startsWith("only `phone` commands"))
+        assertTrue(rejected("sleep 2").contains("phone wait"))
+        assertEquals(PhoneCommand.NO_SHELL, rejected("phone intent android.intent.action.INSERT type=vnd.android.cursor.dir/event title=Dentist beginTime:long=\$(date -d '2026-12-24 09:00' +%s000)"))
+        assertEquals(PhoneCommand.NO_SHELL, rejected("phone type `whoami`"))
+    }
+
+    @Test
+    fun batchStepsStayOneArgumentEach() {
+        assertEquals(
+            Call.Route("/do", listOf("s" to "open Settings", "s" to "tap \"Wi-Fi\"", "s" to "expect \"Wi-Fi\"")),
+            route("phone do 'open Settings' 'tap \"Wi-Fi\"' 'expect \"Wi-Fi\"'"),
+        )
+        assertEquals(
+            Call.Route("/do", listOf("s" to "tap \"Search\"", "s" to "type \"pad thai\"", "s" to "expect \"pad thai\"")),
+            route("phone do 'tap \"Search\"' 'type \"pad thai\"' 'expect \"pad thai\"'"),
+        )
+    }
+
+    @Test
+    fun aLabelThatIsANumberKeepsItsQuotes() {
+        assertEquals(Call.Route("/tap", listOf("sel" to "\"6\"")), route("phone tap '\"6\"'"))
+        assertEquals(Call.Route("/tap", listOf("sel" to "#no_such_view_id")), route("phone tap \"#no_such_view_id\""))
+    }
+
+    @Test
+    fun intentsFromTheBasicsCard() {
+        assertEquals(
+            Call.Route("/intent", listOf(
+                "action" to "android.intent.action.SET_ALARM",
+                "a" to "android.intent.extra.alarm.HOUR:int=6", "a" to "android.intent.extra.alarm.MINUTES:int=15",
+                "a" to "android.intent.extra.alarm.MESSAGE=Gym", "a" to "android.intent.extra.alarm.SKIP_UI:bool=true",
+            )),
+            route("phone intent android.intent.action.SET_ALARM android.intent.extra.alarm.HOUR:int=6 android.intent.extra.alarm.MINUTES:int=15 'android.intent.extra.alarm.MESSAGE=Gym' android.intent.extra.alarm.SKIP_UI:bool=true"),
+        )
+        assertEquals(listOf("action" to "android.intent.action.VIEW", "a" to "data=geo:0,0?q=coffee+near+me"), route("phone intent android.intent.action.VIEW 'data=geo:0,0?q=coffee+near+me'").pairs)
+        assertEquals("data=mailto:a@example.com?subject=Hi&body=See you", route("phone intent android.intent.action.SENDTO 'data=mailto:a@example.com?subject=Hi&body=See you'").pairs[1].second)
+        assertEquals(Call.Route("/link", listOf("url" to "https://wa.me/?text=hi")), route("phone link 'https://wa.me/?text=hi'"))
+    }
+
+    @Test
+    fun trailingWordsJoinWithSpacesAsBashDoes() {
+        assertEquals(Call.Route("/open", listOf("app" to "Google Maps")), route("phone open Google Maps"))
+        assertEquals(Call.Route("/ask", listOf("q" to "Send the message to Kenji?")), route("phone ask \"Send the message to Kenji?\""))
+        assertEquals(Call.Route("/remember", listOf("text" to "I'm vegetarian")), route("phone remember \"I'm vegetarian\""))
+        assertEquals(Call.Route("/remember", listOf("text" to "I like pineapple")), route("phone remember I like pineapple"))
+        assertEquals(Call.Route("/when", listOf("app" to "any", "match" to "", "task" to "reply to Mei")), route("phone when any \"\" \"reply to Mei\""))
+        assertEquals(Call.Route("/every", listOf("when" to "daily 07:00", "task" to "check the weather in Lagos")), route("phone every \"daily 07:00\" \"check the weather in Lagos\""))
+        assertEquals(Call.Route("/longpress", listOf("sel" to "3")), route("phone longpress 3"))
+        assertEquals(Call.Route("/longpress", listOf("x" to "100", "y" to "200")), route("phone longpress 100 200"))
+    }
+
+    @Test
+    fun quotingFollowsPosixWithNoExpansion() {
+        assertEquals("say \"hi\" to Amara", route("phone type \"say \\\"hi\\\" to Amara\"").pairs[0].second)
+        assertEquals("it's fine", route("phone type it\\'s\\ fine").pairs[0].second)
+        assertEquals("\$HOME", route("phone type \$HOME").pairs[0].second)
+        assertEquals("a && b; c", route("phone type 'a && b; c'").pairs[0].second)
+        assertEquals("costs \\n $5 *", route("phone type \"costs \\n \$5 *\"").pairs[0].second)
+        assertTrue(rejected("phone type \"unclosed").contains("unclosed"))
+        assertTrue(rejected("phone type 'unclosed").contains("unclosed"))
+    }
+
+    @Test
+    fun builtInsAndTheLeadingWord() {
+        assertEquals(Call.Route("/tap", listOf("sel" to "3")), route("tap 3"))
+        assertEquals(Call.Done("Your alarm is set for 6:15."), PhoneCommand.parse("phone done \"Your alarm is set for 6:15.\""))
+        assertEquals(Call.Wait(5.0), PhoneCommand.parse("phone wait 5"))
+        assertTrue(rejected("phone wait 90").contains("up to ${PhoneCommand.MAX_WAIT_S}"))
+        assertEquals(Call.Help, PhoneCommand.parse("phone help"))
+        assertEquals(Call.Help, PhoneCommand.parse("phone"))
+        assertEquals(Call.Help, PhoneCommand.parse("phone frobnicate"))
+        assertTrue(rejected("").startsWith("empty"))
+    }
+}

@@ -21,7 +21,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
     private val stars = Stars(c)
     private val glow = View(c)
     private val brand = c.text(Look.Type.BODY, "mitten", Look.face, 800).apply { letterSpacing = -0.01f }
-    private val greeting = c.text(Look.Type.PAGE, "", Look.face)
+    private val greeting = c.text(Look.Type.PAGE, "", Look.face).apply { heading() }
     private val status = c.text(Look.Type.BODY, "", Look.face, 500).apply {
         alpha = 0.72f
         maxWidth = c.dp(176f)
@@ -281,7 +281,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         val off = Checks.firstOff(c)
         val runs = Runs.list(c)
         val last = runs.filter { it.end != null && it.outcome != RunOutcome.MISSED }.maxByOrNull { it.end ?: 0 }
-        val ended = last?.takeIf { it.result != RunLog.LOST && System.currentTimeMillis() - (it.end ?: 0) < 30 * 60_000L }
+        val ended = last?.takeIf { it.result != RunLog.LOST && System.currentTimeMillis() - (it.end ?: 0) < 30 * 60_000L && !deleted(it) }
         when {
             off != null -> {
                 eye.mood = PebbleView.Mood.ASKING
@@ -337,6 +337,8 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         memoryLine.text = if (n == 0) "i'll ask before i save" else "all approved by you"
         memory.contentDescription = "memory, $n ${memoryUnit.text}, ${memoryLine.text}"
     }
+
+    private fun deleted(e: RunEntry) = RunLog.deleted(e, Prefs.deleted(c), Triggers.load(c).map { it.task })
 
     private fun activityTile(runs: List<RunEntry>, last: RunEntry?, waiting: Boolean) {
         val today = java.time.LocalDate.now()

@@ -39,6 +39,16 @@ class MittenService : AccessibilityService() {
         private var instance: MittenService? = null
 
         // Nobody touches the phone during a scheduled run, so without this the screen would time out and lock mid-task.
+        // The in-app loop's way in: the same run-key gate and router as a localhost request from phone, without the HTTP hop.
+        fun call(path: String, pairs: List<Pair<String, String>>, runKey: String): String {
+            val svc = instance ?: return "error: Mitten is not reachable; is Mitten on in Accessibility settings?"
+            return try {
+                svc.gated(path, pairs.toMap(), pairs, runKey, keyed = true)
+            } catch (e: RuntimeException) {
+                "error: $e"
+            }
+        }
+
         fun keepAwake(on: Boolean) {
             val svc = instance ?: return
             android.os.Handler(android.os.Looper.getMainLooper()).post { svc.awake(on) }
@@ -49,9 +59,12 @@ class MittenService : AccessibilityService() {
         private const val SETTLE_MS = 700L
         private const val MAX_HEADERS = 50
         private const val MAX_LINE = 65536
+        private val KEY_WORDS = listOf("enter", "search", "send", "done", "tab", "back", "home", "recents", "notifications")
         private val ACTIONS = setOf("/tap", "/tapxy", "/longpress", "/type", "/swipe", "/key", "/open", "/do", "/intent", "/link", "/wait")
         private const val MAX_STEPS = 10
         private const val TARGET_WAIT_MS = 3000L
+        private const val IME_EFFECT_MS = 2000L
+        private const val FLATTEN_MAX = 500
         private const val POLL_MS = 250L
         private const val OPEN_WAIT_MS = 6000L
         private const val HIDDEN_SCREEN = "screen unavailable: a protected system screen is showing (such as permissions or default apps), and Android hides it from the agent; ask the user to do this step, or use phone back"
@@ -236,14 +249,7 @@ class MittenService : AccessibilityService() {
             "error: bad or missing token"
         } else {
             try {
-                val run = Agent.live(runKey)
-                when {
-                    path !in RUN_SCOPED || run >= 0 -> route(path, params, pairs, run)
-                    !Agent.running -> NO_RUN
-                    // The phone script always sends this header, "none" outside a run; one that sends nothing predates run keys.
-                    !keyed -> OLD_PHONE
-                    else -> ENDED
-                }
+                gated(path, params, pairs, runKey, keyed)
             } catch (e: RuntimeException) {
                 status = 500
                 "error: $e"
@@ -256,6 +262,17 @@ class MittenService : AccessibilityService() {
             write(head.toByteArray())
             write(bytes)
             flush()
+        }
+    }
+
+    private fun gated(path: String, params: Map<String, String>, pairs: List<Pair<String, String>>, runKey: String, keyed: Boolean): String {
+        val run = Agent.live(runKey)
+        return when {
+            path !in RUN_SCOPED || run >= 0 -> route(path, params, pairs, run)
+            !Agent.running -> NO_RUN
+            // The phone script always sends this header, "none" outside a run; one that sends nothing predates run keys.
+            !keyed -> OLD_PHONE
+            else -> ENDED
         }
     }
 
@@ -300,7 +317,7 @@ class MittenService : AccessibilityService() {
         "/unschedule" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else removeSchedule(p["id"].orEmpty().trim().trimEnd('.'), run)
         "/apps" -> apps()
         "/ping" -> "ok"
-        "/brief" -> runCatching { Skills.brief(this) }.getOrElse { "error: could not build the brief: ${it.message}" }
+        "/brief" -> runCatching { Skills.brief(this, inApp = run >= 0 && Agent.inApp) }.getOrElse { "error: could not build the brief: ${it.message}" }
         "/skill" -> runCatching { Skills.card(this, p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }
         "/intent", "/link" -> launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run)
         else -> synchronized(nodes) { screenRoute(path, p, pairs.filter { it.first == "s" }.map { it.second }) }
@@ -457,7 +474,7 @@ class MittenService : AccessibilityService() {
             "/longpress" -> then(if (p.containsKey("x")) gestureHold(p.int("x"), p.int("y"), "long-pressed") else pick(p) { longPress(it) })
             "/type" -> then(if (p.containsKey("sel") || p.containsKey("id")) pick(p) { type(it, p["text"]) } else type(null, p["text"]))
             "/swipe" -> then(swipe(p["dir"].orEmpty()))
-            "/key" -> then(key(p["k"].orEmpty()))
+            "/key" -> then(key(p["k"].orEmpty().trim().lowercase()))
             "/open" -> then(openApp(p["app"].orEmpty()))
             "/do" -> batch(steps)
             else -> "error: unknown command $path"
@@ -491,7 +508,9 @@ class MittenService : AccessibilityService() {
             "/swipe" -> "scrolling"
             "/key" -> when (val k = p["k"].orEmpty()) {
                 "back", "home" -> "going $k"
-                else -> "opening $k"
+                "recents", "notifications" -> "opening $k"
+                "tab" -> "moving to the next field"
+                else -> "pressing $k"
             }
             "/open" -> "opening ${p["app"].orEmpty()}"
             "/do" -> "working through a few steps"
@@ -724,8 +743,8 @@ class MittenService : AccessibilityService() {
             if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
             nodes[id - 1]
         } else {
-            rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        } ?: return "error: no focused input; give an element number"
+            focusedInput()
+        } ?: return "error: no text field has focus; tap the field first or give its element number"
         blocked(target)?.let { return it }
         if (target.isPassword) return "error: refusing to type into a password field; ask the user to do it"
         if (!target.isEditable) return "error: that element is not a text input"
@@ -741,10 +760,113 @@ class MittenService : AccessibilityService() {
             "home" -> GLOBAL_ACTION_HOME
             "recents" -> GLOBAL_ACTION_RECENTS
             "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
-            else -> return "error: unknown key $k"
+            in Keys.IME -> return imeAction(k)
+            "tab" -> return nextField()
+            else -> return "error: unknown key $k; use ${KEY_WORDS.joinToString(", ")}"
         }
         Agent.injected()
         return if (performGlobalAction(action)) "pressed $k" else "error: $k failed"
+    }
+
+    // The service-wide focus also finds a field in a dialog or popup that is not the active window.
+    private fun focusedInput(): AccessibilityNodeInfo? =
+        findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+
+    // Enter, search, send and done all run the field's own keyboard action, whichever the app gave it.
+    private fun imeAction(k: String): String {
+        val n = focusedInput() ?: return "error: no text field has focus; tap the field or type into it first"
+        blocked(n)?.let { return it }
+        Agent.injected()
+        if (Build.VERSION.SDK_INT < 30) return imeKeyTap()
+        val before = Look(n)
+        if (!n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return "error: the field did not take the $k key; check the screen"
+        // TextView answers true even when the app declined the action, and then only closes the keyboard or moves focus itself,
+        // so only a new window or new text on the page confirms the app acted.
+        val until = System.currentTimeMillis() + IME_EFFECT_MS
+        var after = before
+        while (System.currentTimeMillis() < until) {
+            Thread.sleep(150)
+            after = Look(n)
+            if (after.confirms(before)) return "pressed $k"
+        }
+        return when {
+            after.keyboard != before.keyboard || after.focused != before.focused ->
+                "pressed $k; the keyboard closed or focus moved, but i can't tell if the app acted. check the screen"
+            else -> "pressed $k but saw no change; check the screen before trying again"
+        }
+    }
+
+    // What a keyboard action changes. The field's own text is left out of the page text, since enter in a composer only adds a line.
+    private inner class Look(val field: AccessibilityNodeInfo) {
+        val windowsSeen = windows.filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }.map { it.id }.toSet()
+        val keyboard = windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        val focused = field.refresh() && field.isFocused
+        val fieldText = if (field.isShowingHintText) "" else field.text?.toString().orEmpty()
+        val texts: Set<String> = windowRoot(field)?.let { r ->
+            flatten(r).filter { it != field }.mapNotNull { (it.text ?: it.contentDescription)?.toString()?.trim() }.toSet()
+        }.orEmpty()
+
+        // Two or more new lines with letters in them, so a ticking clock or a counter does not count.
+        fun confirms(before: Look): Boolean =
+            windowsSeen != before.windowsSeen ||
+                (before.fieldText.isNotEmpty() && fieldText.isEmpty()) ||
+                (texts - before.texts).count { t -> t.any { it.isLetter() } } >= 2
+    }
+
+    // Before Android 11 a service cannot send the action key, so it taps the action key on the on-screen keyboard when the keyboard labels it.
+    private fun imeKeyTap(): String {
+        val ime = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.root
+            ?: return "error: the keyboard is not showing, and Android ${Build.VERSION.RELEASE} can't press its action key for Mitten; tap the app's own button"
+        val keys = flatten(ime).filter { it.isVisibleToUser }.map { n ->
+            val r = Rect().also { n.getBoundsInScreen(it) }
+            (n.contentDescription ?: n.text)?.toString().orEmpty() to Keys.Box(r.left, r.top, r.right, r.bottom)
+        }
+        val b = Keys.actionKey(keys)?.let { keys[it].second }
+            ?: return "error: the keyboard doesn't label its action key, and Android ${Build.VERSION.RELEASE} can't press it for Mitten; tap the app's own button"
+        return gestureTap((b.left + b.right) / 2, (b.top + b.bottom) / 2, "tapped the keyboard's action key, but i can't tell if the app acted. check the screen")
+    }
+
+    private var flattenCapped = false
+
+    private fun flatten(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        val queue = ArrayDeque(listOf(root))
+        while (queue.isNotEmpty() && out.size < FLATTEN_MAX) {
+            val n = queue.removeFirst()
+            out += n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.addLast(it) }
+        }
+        flattenCapped = queue.isNotEmpty()
+        return out
+    }
+
+    private fun windowRoot(n: AccessibilityNodeInfo): AccessibilityNodeInfo? =
+        windows.firstOrNull { it.id == n.windowId }?.root ?: n.window?.root
+
+    // focusSearch starts from the host view, so in Compose and web pages it misses fields or lands outside the form.
+    // Its answer is only used when no visible field lies between, which still lets it reach a field scrolled out of view.
+    private fun nextField(): String {
+        val n = focusedInput() ?: return "error: no text field has focus; tap a field first"
+        fun box(x: AccessibilityNodeInfo) = Rect().also { x.getBoundsInScreen(it) }.let { Keys.Box(it.left, it.top, it.right, it.bottom) }
+        val fields = windowRoot(n)?.let { r -> flatten(r).filter { it.isEditable && it.isVisibleToUser && it.isEnabled } }.orEmpty().toMutableList()
+        val capped = if (flattenCapped) " (only the first $FLATTEN_MAX elements on screen were searched)" else ""
+        n.focusSearch(android.view.View.FOCUS_FORWARD)?.takeIf { it.isEditable && it.windowId == n.windowId && it != n && it !in fields }?.let { fields += it }
+        val rowTol = (8 * resources.displayMetrics.density).toInt()
+        val next = Keys.nextInOrder(fields.map(::box), fields.indexOf(n), box(n), rowTol)?.let { fields[it] }
+            ?: return "error: there is no next field on this screen; tap the field you want$capped"
+        blocked(next)?.let { return it }
+        if (next.isPassword) return "error: the next field is a password field; ask the user to fill it"
+        Agent.injected()
+        // Input focus lands a moment after the action, and some fields take it only from a click.
+        for (action in intArrayOf(AccessibilityNodeInfo.ACTION_FOCUS, AccessibilityNodeInfo.ACTION_CLICK)) {
+            if (!next.performAction(action)) continue
+            val until = System.currentTimeMillis() + 1500
+            while (System.currentTimeMillis() < until) {
+                if ((next.refresh() && next.isFocused) || focusedInput() == next) return "moved to the next field" + label(next).takeIf { it.isNotEmpty() }?.let { ": $it" }.orEmpty() + capped
+                Thread.sleep(100)
+            }
+        }
+        return "error: could not move to the next field; tap it instead$capped"
     }
 
     private class Target(val num: Int = -1, val id: String? = null, val text: String = "")
@@ -856,11 +978,13 @@ class MittenService : AccessibilityService() {
             return "use a \"label\" or #viewId after the first step; numbers change"
         }
         return when (verb) {
+            "done" -> "phone done ends the task and is not allowed inside phone do; for the keyboard's Done key write key done"
             in NOT_IN_BATCH -> "phone $verb is not allowed inside phone do; run it on its own"
             "tap", "longpress", "expect" -> if (n == 1) null else "$verb needs one target"
             "type" -> if (n in 1..2) null else "type needs \"text\" or a target and \"text\""
             "swipe" -> if (n == 1) null else "swipe needs up, down, left or right"
             "back", "home", "recents", "notifications" -> if (n == 0) null else "$verb takes no arguments"
+            "key" -> if (n == 1 && t[1].first.lowercase() in KEY_WORDS) null else "key needs one of ${KEY_WORDS.joinToString(", ")}"
             "open" -> if (n >= 1) null else "open needs an app name"
             "wait" -> if (n == 1 && t[1].first.toDoubleOrNull()?.let { it > 0 && it <= MAX_STEP_WAIT_S } == true) null
                 else "wait needs a number of seconds up to $MAX_STEP_WAIT_S"
@@ -881,6 +1005,12 @@ class MittenService : AccessibilityService() {
             "swipe" -> "scrolling"
             "back", "home" -> "going $verb"
             "recents", "notifications" -> "opening $verb"
+            "key" -> when (val k = t[1].first.lowercase()) {
+                "tab" -> "moving to the next field"
+                "back", "home" -> "going $k"
+                "recents", "notifications" -> "opening $k"
+                else -> "pressing $k"
+            }
             "open" -> "opening " + t.drop(1).joinToString(" ") { it.first }
             "wait" -> "waiting"
             "expect" -> "checking the screen"
@@ -897,6 +1027,7 @@ class MittenService : AccessibilityService() {
             "type" -> if (t.size == 3) waitFor(tgt(1)) { type(it, t[2].first) } else typeFocused(t[1].first)
             "swipe" -> swipe(t[1].first)
             "back", "home", "recents", "notifications" -> key(verb)
+            "key" -> key(t[1].first.lowercase())
             "open" -> openApp(t.drop(1).joinToString(" ") { it.first })
             "wait" -> return pause((t[1].first.toDouble() * 1000).toLong()) ?: "ok"
             "expect" -> return expect(t[1].first)
@@ -911,7 +1042,7 @@ class MittenService : AccessibilityService() {
         val until = System.currentTimeMillis() + TARGET_WAIT_MS
         while (true) {
             guard()?.let { return it }
-            val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) != null
+            val focused = focusedInput() != null
             val last = System.currentTimeMillis() >= until
             if (focused || last) {
                 val r = type(null, text)

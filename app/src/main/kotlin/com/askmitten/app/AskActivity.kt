@@ -1,6 +1,7 @@
 package com.askmitten.app
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityOptions
@@ -29,6 +30,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
@@ -68,6 +70,7 @@ class AskActivity : Activity() {
     private var memoShown = 0L
     private var memoRunning = false
     private lateinit var result: TextView
+    private lateinit var resultBox: FrameLayout
     private lateinit var chipRow: LinearLayout
     private lateinit var chips: View
     private lateinit var fix: LinearLayout
@@ -75,6 +78,10 @@ class AskActivity : Activity() {
     private lateinit var action: ImageButton
     private lateinit var inputRow: View
     private lateinit var home: View
+    private lateinit var sheet: LinearLayout
+    private lateinit var pane: FrameLayout
+    private lateinit var block: LinearLayout
+    private var shownState = ""
     private var swipeFrom = -1f
 
     private var recognizer: SpeechRecognizer? = null
@@ -167,6 +174,7 @@ class AskActivity : Activity() {
         resumed = true
         Agent.onChange = { runOnUiThread { render() } }
         Agent.sheet = Agent.Sheet(userOpened = Agent.running, close = closer)
+        if (!Agent.running) Endpoint.warm(this)
         recover()
         // A sheet opened with nothing to do yet still says first what stops any task from starting.
         if (trouble == null && !listening && !showResult && !Agent.running && !Agent.waiting && Agent.proposal() == null && Agent.memory() == null && Checks.blocking(this) != null) setupFailed()
@@ -217,6 +225,7 @@ class AskActivity : Activity() {
             isVerticalFadingEdgeEnabled = true
             setFadingEdgeLength(dp(28f))
             isScrollbarFadingEnabled = false
+            defaultFocusHighlightEnabled = false
             addView(question)
             setOnScrollChangeListener { _, _, _, _, _ -> checkRead() }
         }
@@ -233,6 +242,9 @@ class AskActivity : Activity() {
         askCard = column {
             background = box(Look.peach, 22f)
             setPadding(dp(18f), dp(16f), dp(18f), dp(16f))
+            // A focused scroller would carry its own ring along as it scrolls, so the card wears it.
+            setAddStatesFromChildren(true)
+            ring(22f)
             addView(questionScroll)
             addView(readHint, lp { topMargin = dp(6f) })
             addView(row {
@@ -257,12 +269,22 @@ class AskActivity : Activity() {
 
         result = text(Look.Type.LEAD).apply {
             maxLines = 8
+            // Focusable through its movement method, so keys can scroll a long answer.
             movementMethod = ScrollingMovementMethod()
+            defaultFocusHighlightEnabled = false
+        }
+        // Wears the answer's focus ring, which would scroll with the text, a little clear of it.
+        resultBox = FrameLayout(this).apply {
+            setAddStatesFromChildren(true)
+            setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+            ring(20f)
+            addView(result)
         }
 
         chipRow = LinearLayout(this)
         chips = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            isFocusable = false
             clipToPadding = false
             addView(chipRow)
         }
@@ -274,6 +296,8 @@ class AskActivity : Activity() {
             setTextColor(Look.ink)
             setHintTextColor(Look.soft)
             background = null
+            // The caret already shows focus here.
+            defaultFocusHighlightEnabled = false
             imeOptions = EditorInfo.IME_ACTION_SEND
             inputType = EditorInfo.TYPE_CLASS_TEXT or EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES or EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT
             setPadding(dp(20f), 0, dp(8f), 0)
@@ -288,6 +312,7 @@ class AskActivity : Activity() {
             })
         }
         action = ImageButton(this).apply {
+            defaultFocusHighlightEnabled = false
             scaleType = ImageView.ScaleType.CENTER
             setOnClickListener {
                 val t = field.text.toString()
@@ -303,8 +328,14 @@ class AskActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             background = Look.pill(Look.well, dp(28f).toFloat())
             setPadding(0, dp(6f), dp(6f), dp(6f))
+            clipToPadding = false
             addView(field, LinearLayout.LayoutParams(0, dp(44f), 1f))
-            addView(action, LinearLayout.LayoutParams(dp(44f), dp(44f)))
+            // A Tangerine ring on the Tangerine button would not show, so it circles the button with a gap, in the bar's padding.
+            addView(FrameLayout(this@AskActivity).apply {
+                setAddStatesFromChildren(true)
+                ring(28f)
+                addView(action, FrameLayout.LayoutParams(dp(44f), dp(44f), Gravity.CENTER))
+            }, LinearLayout.LayoutParams(dp(56f), dp(56f)).apply { setMargins(0, -dp(6f), -dp(6f), -dp(6f)) })
         }
 
         val grabber = View(this).apply { background = Look.pill(Look.line, dp(2f).toFloat()) }
@@ -313,16 +344,12 @@ class AskActivity : Activity() {
             setOnTouchListener { _, e -> swipe(e) }
         }
         home = round(R.drawable.ic_home, "open mitten") { openHome() }
-        val sheet = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Look.sheet(this@AskActivity)
-            setPadding(dp(24f), 0, dp(24f), dp(28f))
-            addView(handle, LinearLayout.LayoutParams(MATCH_PARENT, dp(32f)))
-            addView(head.view)
+        // Everything under the Head, so a change of state can move it as one piece while the Head stays put.
+        block = column {
             addView(steps, lp { topMargin = dp(20f) })
             addView(askCard, lp { topMargin = dp(20f) })
             addView(memoCard, lp { topMargin = dp(20f) })
-            addView(result, lp { topMargin = dp(18f) })
+            addView(resultBox, lp { topMargin = dp(10f); bottomMargin = -dp(8f); marginStart = -dp(12f); marginEnd = -dp(12f) })
             addView(chips, lp { topMargin = dp(11f); bottomMargin = -dp(5f) })
             addView(slide, lp { topMargin = dp(14f) })
             addView(deny, lp { topMargin = dp(10f) })
@@ -331,10 +358,28 @@ class AskActivity : Activity() {
             addView(fix, lp { topMargin = dp(20f) })
             addView(input, lp { topMargin = dp(16f) })
         }
-        return FrameLayout(this).apply {
+        sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Look.sheet(this@AskActivity)
+            setPadding(dp(24f), 0, dp(24f), dp(28f))
+            addView(handle, LinearLayout.LayoutParams(MATCH_PARENT, dp(32f)))
+            addView(head.view)
+            addView(block)
+            // The answer's focus ring reaches into this padding.
+            clipChildren = false
+            clipToPadding = false
+        }
+        head.title.id = View.generateViewId()
+        home.accessibilityTraversalAfter = head.title.id
+        head.title.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        head.title.heading()
+        question.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        // The sheet and its home button move as one layer, so a growing sheet never leaves the button behind.
+        pane = FrameLayout(this).apply {
             addView(sheet)
             addView(home, FrameLayout.LayoutParams(dp(48f), dp(48f), Gravity.TOP or Gravity.END).apply { topMargin = dp(8f); rightMargin = dp(10f) })
         }
+        return pane
     }
 
     private fun swipe(e: MotionEvent): Boolean {
@@ -426,19 +471,24 @@ class AskActivity : Activity() {
         var resting = false
         var chipList: List<Chip>? = null
         var slideLabel = ""
+        var state: String
         loudLine(false)
+        // TalkBack reading the title aloud while the mic is open would be heard as the task.
+        head.title.accessibilityLiveRegion = if (listening) View.ACCESSIBILITY_LIVE_REGION_NONE else View.ACCESSIBILITY_LIVE_REGION_POLITE
         when {
             listening -> {
+                state = "listening"
                 head.eye.mood = PebbleView.Mood.LISTENING
-                head.title.text = "listening…"
+                head.title.say("listening…")
                 loudLine(heard.isNotBlank())
                 head.line.text = heard.ifBlank { "go ahead, i'm all ears." }
             }
             Agent.waiting -> {
+                state = "waiting"
                 head.eye.mood = PebbleView.Mood.ASKING
-                head.title.text = "can i go ahead?"
+                head.title.say("can i go ahead?")
                 head.line.text = "i've stopped until you say."
-                question.text = Agent.question
+                question.say(Agent.question)
                 val (icon, from) = origin()
                 sourceIcon.setImageResource(icon)
                 source.text = from
@@ -447,17 +497,19 @@ class AskActivity : Activity() {
                 approveVisible = true
             }
             memo != null && !running -> {
+                state = "memo"
                 head.eye.mood = PebbleView.Mood.ASKING
-                head.title.text = "remember this?"
+                head.title.say("remember this?")
                 head.line.text = "i'll keep it for next time."
                 memoVisible = true
             }
             proposal != null -> {
+                state = "proposal"
                 head.eye.mood = PebbleView.Mood.ASKING
-                head.title.text = "run your routine?"
+                head.title.say("run your routine?")
                 head.line.text = "this just came in."
                 val at = proposal.second.lastIndexOf("\n\n")
-                question.text = if (at < 0) proposal.second else proposal.second.substring(0, at)
+                question.say(if (at < 0) proposal.second else proposal.second.substring(0, at))
                 sourceIcon.setImageResource(R.drawable.ic_bell)
                 source.text = if (at < 0) "" else proposal.second.substring(at + 2)
                 slideLabel = "slide to run it"
@@ -465,9 +517,10 @@ class AskActivity : Activity() {
                 approveVisible = true
             }
             running -> {
+                state = "running"
                 trouble = null
                 head.eye.mood = PebbleView.Mood.WORKING
-                head.title.text = if (Agent.stopped) "stopping…" else "on it."
+                head.title.say(if (Agent.stopped) "stopping…" else "on it.")
                 head.line.text = "“${Agent.task}”"
                 steps.show(Agent.steps)
                 stepsVisible = true
@@ -476,12 +529,13 @@ class AskActivity : Activity() {
                 memoVisible = memo != null
             }
             trouble != null -> {
+                state = "trouble"
                 head.eye.mood = if (trouble == Trouble.SETUP) PebbleView.Mood.ASKING else PebbleView.Mood.IDLE
-                head.title.text = when (trouble) {
+                head.title.say(when (trouble) {
                     Trouble.SETUP -> "i need a hand first."
                     Trouble.START -> "i couldn't start."
                     else -> "i can't hear you."
-                }
+                })
                 head.line.text = troubleLine
                 fix.relabel(when (trouble) {
                     Trouble.SETUP -> "set me up"
@@ -491,13 +545,15 @@ class AskActivity : Activity() {
                 fixVisible = troubleFix != null
             }
             showResult && Agent.result.isNotEmpty() -> {
+                state = "result"
+                answerShown()
                 val stopped = Agent.result.startsWith("Stopped")
                 head.eye.mood = if (Agent.resultOk) PebbleView.Mood.HAPPY else PebbleView.Mood.IDLE
-                head.title.text = when {
+                head.title.say(when {
                     Agent.resultOk -> "done."
                     stopped -> "stopped."
                     else -> "that didn't finish."
-                }
+                })
                 head.line.text = "“${Agent.task}”"
                 result.text = Agent.result
                 resultVisible = true
@@ -514,15 +570,17 @@ class AskActivity : Activity() {
                 resting = true
             }
             oops -> {
+                state = "oops"
                 head.eye.mood = PebbleView.Mood.IDLE
-                head.title.text = "didn't catch that."
+                head.title.say("didn't catch that.")
                 head.line.text = "tap the mic and try again, or type it."
                 chipList = suggestions()
                 resting = true
             }
             else -> {
+                state = "idle"
                 head.eye.mood = PebbleView.Mood.IDLE
-                head.title.text = "what should i do?"
+                head.title.say("what should i do?")
                 head.line.text = "say it or type it. i'll use your apps for you."
                 chipList = suggestions()
                 resting = true
@@ -532,6 +590,8 @@ class AskActivity : Activity() {
         head.title.setPadding(0, 0, if (resting) dp(36f) else 0, 0)
         if (justStarted) stopShown = SystemClock.uptimeMillis()
         steps.visibility = if (stepsVisible) View.VISIBLE else View.GONE
+        // The next run starts from an empty list, not from where the last one left off.
+        if (!stepsVisible) steps.reset()
         steps.alpha = if (Agent.stopped) 0.45f else 1f
         stopBtn.visibility = if (stopVisible) View.VISIBLE else View.GONE
         renderStop()
@@ -566,12 +626,43 @@ class AskActivity : Activity() {
         askCard.visibility = if (approveVisible) View.VISIBLE else View.GONE
         slide.visibility = askCard.visibility
         deny.visibility = askCard.visibility
-        result.visibility = if (resultVisible) View.VISIBLE else View.GONE
+        resultBox.visibility = if (resultVisible) View.VISIBLE else View.GONE
         fix.visibility = if (fixVisible) View.VISIBLE else View.GONE
         // Mid-run or mid-question the only useful controls are stop and yes/no; a new task here would just be refused.
         inputRow.visibility = if ((running || approveVisible || memoVisible) && !listening) View.GONE else View.VISIBLE
         setChips(chipList)
         renderAction()
+        if (state != shownState) {
+            changed(shownState.isNotEmpty())
+            // Out of touch mode the window would hand focus to the first focusable, the answer; it goes where the user acts next.
+            if (!sheet.isInTouchMode) when (state) {
+                "result", "oops", "idle" -> field.requestFocus()
+                "waiting", "proposal" -> slide.requestFocus()
+            }
+        }
+        shownState = state
+    }
+
+    // A new state's block rises 12 dp into place as it fades in, and a sheet that grows rises to its new height.
+    // A sheet that shrinks drops at once: its window is only as tall as what it shows.
+    private fun changed(animate: Boolean) {
+        if (!animate || !ValueAnimator.areAnimatorsEnabled() || !sheet.isLaidOut) return
+        val was = sheet.height
+        block.animate().cancel()
+        block.alpha = 0f
+        block.translationY = dp(12f).toFloat()
+        block.animate().alpha(1f).translationY(0f).setDuration(Look.MOVE).setInterpolator(Look.move())
+        sheet.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                sheet.viewTreeObserver.removeOnPreDrawListener(this)
+                val grew = sheet.height - was
+                if (grew <= 0) return true
+                pane.animate().cancel()
+                pane.translationY = grew.toFloat()
+                pane.animate().translationY(0f).setDuration(Look.MOVE).setInterpolator(Look.move())
+                return true
+            }
+        })
     }
 
     private fun checkRead() {
@@ -783,6 +874,16 @@ class AskActivity : Activity() {
 
     private fun words(b: Bundle?): String? = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
 
+    // Logs submit to answer visible: the frame callback runs as the next frame starts, and the post after it once that frame is drawn.
+    private fun answerShown() {
+        val at = AgentLoop.submitAt
+        if (at == 0L) return
+        AgentLoop.submitAt = 0L
+        android.view.Choreographer.getInstance().postFrameCallback {
+            window.decorView.post { Log.i(AgentLoop.TAG, "answer visible ${SystemClock.elapsedRealtime() - at} ms after submit") }
+        }
+    }
+
     private fun hideKeyboard() {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(field.windowToken, 0)
     }
@@ -790,6 +891,7 @@ class AskActivity : Activity() {
     private fun send(text: String) {
         val prompt = text.trim()
         if (prompt.isEmpty()) return
+        val at = SystemClock.elapsedRealtime()
         if (listening) stopMic()
         if (Checks.blocking(this) != null) {
             hideKeyboard()
@@ -797,7 +899,7 @@ class AskActivity : Activity() {
             render()
             return
         }
-        if (checkSelfPermission(Agent.RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+        if (!Prefs.inApp(this) && checkSelfPermission(Agent.RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
             pendingPrompt = prompt
             requestPermissions(arrayOf(Agent.RUN_PERMISSION), REQ_RUN)
             return
@@ -810,6 +912,7 @@ class AskActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
             return
         }
+        AgentLoop.submitAt = at
         val error = Agent.run(this, prompt, prompt, interactive = true)
         if (error != null) {
             Log.w(TAG, "could not start: $error")

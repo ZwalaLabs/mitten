@@ -1,5 +1,7 @@
 package com.askmitten.app
 
+import android.annotation.SuppressLint
+import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
@@ -9,6 +11,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 
 // The one place anything is deleted: Mitten asks, the delete sits on top and "keep it" sits where a second tap lands.
+@SuppressLint("ClickableViewAccessibility")
 class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
     private val c = app
     private val head = Head(c).apply { eye.mood = PebbleView.Mood.ASKING }
@@ -24,10 +27,13 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
     private val scrim = View(c).apply {
         setBackgroundColor(Look.scrim)
         setOnClickListener { dismiss() }
+        // "keep it" does the same for TalkBack; an unnamed full-screen button would only be in the way.
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private val sheet = c.column {
         background = Look.sheet(c)
-        isClickable = true
+        // Takes the taps that miss a button, so they don't reach the scrim, without becoming a TalkBack stop that swallows the title.
+        setOnTouchListener { _, _ -> true }
         addView(View(c).apply { background = c.box(Look.line, 2f) }, lp(c.dp(36f), c.dp(4f)) {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = c.dp(10f)
@@ -54,6 +60,8 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
         }
         head.title.text = title
         head.line.text = line
+        head.title.heading()
+        if (Build.VERSION.SDK_INT >= 28) sheet.accessibilityPaneTitle = title
         yes.relabel(yesLabel)
         keep.relabel(keepLabel)
         keepQuiet.relabel(keepLabel)
@@ -66,6 +74,7 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
         sheet.setPadding(c.dp(24f), 0, c.dp(24f), c.dp(24f) + app.barBottom)
         view.visibility = View.VISIBLE
         app.overlay = this
+        app.shade(true)
         shownAt = SystemClock.uptimeMillis()
         scrim.alpha = 0f
         scrim.animate().alpha(1f).setDuration(Look.QUICK).setInterpolator(Look.quick())
@@ -84,6 +93,7 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
     override fun dismiss() {
         if (app.overlay === this) app.overlay = null
         action = null
+        app.shade(false)
         scrim.animate().alpha(0f).setDuration(Look.EXIT).setInterpolator(Look.exit())
         sheet.animate().translationY(sheet.height.toFloat()).setDuration(Look.EXIT).setInterpolator(Look.exit())
             .withEndAction { if (app.overlay !== this) view.visibility = View.GONE }

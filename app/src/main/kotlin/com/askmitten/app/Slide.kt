@@ -27,7 +27,7 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
         addView(ctx.glyph(R.drawable.ic_chev, fg).apply { alpha = 0.35f }, lp(ctx.dp(18f), ctx.dp(18f)) { marginStart = ctx.dp(4f) })
         addView(ctx.glyph(R.drawable.ic_chev, fg).apply { alpha = 0.35f }, lp(ctx.dp(18f), ctx.dp(18f)) { marginStart = -ctx.dp(12f) })
     }
-    private val pebble = if (ink) null else PebbleView(ctx)
+    private val pebble = if (ink) null else PebbleView(ctx).apply { entrances = false }
     private val thumb: View = pebble ?: FrameLayout(ctx).apply {
         background = ctx.box(Look.paper, 28f)
         addView(ctx.glyph(icon, Look.ink), LayoutParams(ctx.dp(22f), ctx.dp(22f), Gravity.CENTER))
@@ -40,7 +40,7 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
             field = v
             if (v && dragging) release(false)
             wake()
-            contentDescription = if (v) "$text. scroll to read the whole question first." else text
+            disarm.run()
         }
 
     private var armedAt = 0L
@@ -49,9 +49,17 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
     private var downX = 0f
     private var lastX = 0f
     private var pointer = -1
-    private var askedTwice = 0L
+    // Armed by a first TalkBack yes; what the slide shows and says always matches this.
+    private var asked = false
     private var text = ""
     private val fire = Runnable { if (fired) onYes?.invoke() }
+    private val disarm: Runnable = Runnable {
+        removeCallbacks(disarmLater)
+        asked = false
+        words.text = text
+        contentDescription = if (locked) "$text. scroll to read the whole question first." else text
+    }
+    private val disarmLater: Runnable = Runnable { if (!fired) disarm.run() }
 
     init {
         background = ctx.box(if (ink) Look.ink else Look.well, 32f)
@@ -59,6 +67,7 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
         clipToPadding = false
         filterTouchesWhenObscured = true
         isFocusable = true
+        ring(32f)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         if (!ink) addView(fill, LayoutParams(0, MATCH_PARENT))
         addView(label, LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { leftMargin = ctx.dp(if (ink) 60f else 44f) })
@@ -70,12 +79,10 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
 
     fun arm(label: String) {
         text = label
-        words.text = label
-        contentDescription = if (locked) "$label. scroll to read the whole question first." else label
         removeCallbacks(fire)
+        disarm.run()
         fired = false
         dragging = false
-        askedTwice = 0L
         armedAt = SystemClock.uptimeMillis()
         move(0f)
         thumb.alpha = 0.4f
@@ -159,29 +166,40 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
         }
     }
 
+    // What a double-tap does, read after the label: "slide to forget all 9" becomes "forget all 9".
+    private val yesWord get() = if (ink) text.removePrefix("slide to ") else "say yes"
+
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
-        info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.say_yes, "say yes"))
+        info.isClickable = true
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, yesWord))
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.say_yes, yesWord))
     }
 
-    // TalkBack can't drag, so its "say yes" takes two deliberate steps instead: once to arm, once more within five seconds.
+    // TalkBack can't drag, so its double-tap (or the "say yes" action) takes two deliberate steps instead: once to arm,
+    // once more within five seconds.
     override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
-        if (action != R.id.say_yes) return super.performAccessibilityAction(action, arguments)
+        if (action != R.id.say_yes && action != AccessibilityNodeInfo.ACTION_CLICK) return super.performAccessibilityAction(action, arguments)
         if (locked) announceForAccessibility("scroll to read the whole question first")
         if (!ready()) return false
-        val now = SystemClock.uptimeMillis()
-        if (now - askedTwice > 5000) {
-            askedTwice = now
-            words.text = "say yes again to go ahead"
+        if (!asked) {
+            asked = true
+            words.text = "double-tap again to go ahead"
             contentDescription = words.text
             announceForAccessibility(words.text)
-            postDelayed({ if (!fired) { words.text = text; contentDescription = text } }, 5000)
+            postDelayed(disarmLater, 5000)
             return true
         }
+        removeCallbacks(disarmLater)
         fired = true
         move(span)
         post(fire)
         return true
+    }
+
+    override fun onDetachedFromWindow() {
+        disarm.run()
+        super.onDetachedFromWindow()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =

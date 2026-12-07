@@ -155,13 +155,15 @@ object Skills {
         return added(ctx).firstOrNull { (s, _) -> s.name == k || k in s.packages }?.first?.card() ?: NOT_ADDED
     }
 
-    fun brief(ctx: Context): String {
+    // AGENTS.md holds what is true for both engines; the short note after it says how this one runs commands.
+    fun brief(ctx: Context, inApp: Boolean = false): String {
         val task = Agent.task.lowercase(Locale.ROOT)
         val entries = added(ctx).map { (s, pkg) ->
             val label = label(ctx, pkg)
             Entry(s, label, pkg, score(task, s, label))
         }
-        return compose(read(ctx, "agent/AGENTS.md"), basics(ctx), entries, Memory.load(ctx))
+        val rules = read(ctx, "agent/AGENTS.md").trim() + "\n\n" + read(ctx, if (inApp) "agent/app.md" else "agent/termux.md").trim()
+        return compose(rules, basics(ctx), entries, Memory.load(ctx))
     }
 
     // Labels that name the device rather than an app ("Phone") never count as a match.

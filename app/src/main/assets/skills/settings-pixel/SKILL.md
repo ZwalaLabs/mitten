@@ -13,7 +13,7 @@ metadata:
 ## Fast paths
 
 ```
-getprop ro.build.version.release
+phone intent android.settings.DEVICE_INFO_SETTINGS
 phone intent android.settings.panel.action.WIFI
 phone intent android.settings.DARK_THEME_SETTINGS
 phone intent android.settings.ZEN_MODE_SETTINGS

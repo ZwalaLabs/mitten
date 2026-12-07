@@ -67,6 +67,7 @@ object Triggers {
         val i = indexOf(ctx, r)
         if (i < 0) return "error: that rule is gone already\n" + list(ctx)
         save(ctx, load(ctx).filterIndexed { j, _ -> j != i })
+        Prefs.markDeleted(ctx, "rule:${r.task}")
         return "removed\n" + list(ctx)
     }
 

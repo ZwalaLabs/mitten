@@ -73,6 +73,38 @@ object RunLog {
         } else it
     }
 
+    // Only ** and *: underscores belong to file names, links and handles far more often than to emphasis.
+    private val strong = Regex("""(?<![\w*@])\*\*(?=\S)([^\n]+?)(?<=\S)\*\*(?![\w*])""")
+    private val em = Regex("""(?<![\w*@])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])""")
+    private val kept = Regex("""`([^`\n]+)`|(?:https?://|www\.)[^\s*]+""")
+    private val bullet = Regex("""^([ \t]*)[-*+][ \t]+""", RegexOption.MULTILINE)
+    private val heading = Regex("""^[ \t]*#{1,6}[ \t]+(?=\D)""", RegexOption.MULTILINE)
+
+    // Models answer in Markdown even when asked not to, and every place an answer shows is plain text.
+    fun plain(s: String): String {
+        val text = s.replace(heading, "").replace(bullet, "$1• ")
+        val out = StringBuilder()
+        var at = 0
+        fun loose(end: Int) = out.append(text.substring(at, end).replace(strong, "$1").replace(em, "$1"))
+        for (m in kept.findAll(text)) {
+            loose(m.range.first)
+            out.append(m.groups[1]?.value ?: m.value)
+            at = m.range.last + 1
+        }
+        loose(text.length)
+        return out.toString().trim()
+    }
+
+    // A one-time schedule leaves its list once it has run, so only a routine the user deleted counts as gone.
+    // Rule runs keep no id, so a rule is matched by its task, as the sheet does.
+    fun deleted(e: RunEntry, gone: Collection<String>, rules: Collection<String>) = when (e.source) {
+        RunSource.ROUTINE -> "schedule:${e.routine}" in gone
+        RunSource.RULE -> "rule:${e.task}" in gone && e.task !in rules
+        RunSource.USER -> false
+    }
+
+    fun forget(gone: List<String>, key: String, max: Int = 20) = (gone - key + key).takeLast(max)
+
     fun firstSentence(s: String, max: Int = 80): String {
         val line = s.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
         val end = Regex("[.!?](\\s|$)").find(line)?.range?.first?.plus(1) ?: line.length

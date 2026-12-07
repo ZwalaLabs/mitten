@@ -1,6 +1,7 @@
 package com.askmitten.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -117,5 +118,57 @@ class RunLogTest {
         assertEquals("Ordered 1 L Amul Taaza for ₹64, cash on delivery.", RunLog.firstSentence("Ordered 1 L Amul Taaza for ₹64, cash on delivery. Blinkit says 9 minutes."))
         assertEquals("alarm set for 6.15 am", RunLog.firstSentence("alarm set for 6.15 am"))
         assertTrue(RunLog.firstSentence("x".repeat(200)).length <= 80)
+    }
+
+    @Test
+    fun answersLoseTheirMarkdown() {
+        assertEquals("Settings shows 11 GB used of 16 GB, so about 5 GB free.", RunLog.plain("Settings shows 11 GB used of 16 GB, so about **5 GB free**."))
+        assertEquals("Battery is at 100%.", RunLog.plain("Battery is at **100%**."))
+        assertEquals(
+            "Unread on WhatsApp:\n• Priya: dinner at 8?\n• Kenji: sent the photos\n  • 3 of them",
+            RunLog.plain("## Unread on WhatsApp:\n- Priya: *dinner* at 8?\n* Kenji: sent the `photos`\n  + 3 of them"),
+        )
+        assertEquals("Mapped: https://maps.app/x**y**z, Lagos", RunLog.plain("**Mapped**: https://maps.app/x**y**z, Lagos"))
+    }
+
+    @Test
+    fun plainLeavesWhatOnlyLooksLikeMarkdown() {
+        for (s in listOf(
+            "Open __init__.py",
+            "https://x.com/a__b__c",
+            "https://x.com/a**b**c",
+            "2**10 is 1024",
+            "Follow @__lily__ and @**amara**",
+            "Cusco is at -5°C tonight",
+            "# 1 on the chart",
+            "2 * 3 = 6, saved as notes_2026.txt",
+        )) assertEquals(s, RunLog.plain(s))
+        assertEquals("see __init__.py", RunLog.plain("see `__init__.py`"))
+        assertEquals("bold **inside code** stays", RunLog.plain("bold `**inside code**` stays"))
+    }
+
+    private fun routine(source: RunSource, routine: String?, task: String) =
+        RunEntry("r", task, source, routine, 1, 2, RunOutcome.DONE, "Saved: the alarm for Mei at 6:30.")
+
+    @Test
+    fun onlyRoutinesTheUserDeletedAreGone() {
+        val gone = listOf("schedule:a1b2c3", "rule:when Ravi messages on WhatsApp, reply that I'm driving")
+        // A one-time schedule leaves its list when it runs; not being listed is not being deleted.
+        assertFalse(RunLog.deleted(routine(RunSource.ROUTINE, "f00d42", "order 1 kg rice on Swiggy Instamart"), gone, emptyList()))
+        assertTrue(RunLog.deleted(routine(RunSource.ROUTINE, "a1b2c3", "set an alarm for Mei"), gone, emptyList()))
+        val rule = routine(RunSource.RULE, null, "when Ravi messages on WhatsApp, reply that I'm driving")
+        assertTrue(RunLog.deleted(rule, gone, emptyList()))
+        assertFalse("set up again since", RunLog.deleted(rule, gone, listOf(rule.task)))
+        assertFalse(RunLog.deleted(routine(RunSource.USER, null, "set an alarm for Mei"), gone, emptyList()))
+    }
+
+    @Test
+    fun deletedRoutinesAreCapped() {
+        var l = emptyList<String>()
+        for (i in 1..30) l = RunLog.forget(l, "schedule:$i")
+        l = RunLog.forget(l, "schedule:15")
+        assertEquals(20, l.size)
+        assertEquals("schedule:15", l.last())
+        assertEquals("schedule:11", l.first())
     }
 }

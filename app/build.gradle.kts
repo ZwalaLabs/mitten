@@ -25,6 +25,8 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    // Android's org.json is a stub in local unit tests; the app itself uses the platform's copy.
+    testImplementation("org.json:json:20240303")
 }
 
 // SkillsTest reads the bundled cards and AGENTS.md from src/main/assets, so an edited card must rerun the tests.
