@@ -17,9 +17,9 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
-sealed class RoutineRef {
-    data class Timed(val id: String) : RoutineRef()
-    data class Rule(val rule: Triggers.Rule) : RoutineRef()
+sealed class SavedTaskRef {
+    data class Schedule(val id: String) : SavedTaskRef()
+    data class Rule(val rule: Rules.Rule) : SavedTaskRef()
 }
 
 private fun Context.time(text: String, half: String) = row {
@@ -57,21 +57,21 @@ fun Context.readsNotifications(): Boolean =
     if (Build.VERSION.SDK_INT >= 27) getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(ComponentName(this, NotifReader::class.java))
     else NotifReader.connected
 
-class RoutinesScreen(app: MittenActivity) : PageScreen(
+class SavedTasksScreen(app: MittenActivity) : PageScreen(
     app,
-    app.round(R.drawable.ic_plus, "add a routine") { app.startActivity(AskActivity.open(app, AskActivity.OPEN_FILL, "every day at 7, ")) },
+    app.round(R.drawable.ic_plus, "add something for me to do") { app.startActivity(AskActivity.open(app, AskActivity.OPEN_FILL, "every day at 7, ")) },
 ) {
     private val list = c.column()
     private var drawn = ""
     private var shownSchedules = emptyList<Schedules.Schedule>()
-    private var shownRules = emptyList<Triggers.Rule>()
+    private var shownRules = emptyList<Rules.Rule>()
 
     init {
-        title("routines", "things i do on my own.")
+        title("on my own", "things i'll do without you asking.")
         body.addView(list)
     }
 
-    private fun key(schedules: List<Schedules.Schedule>, rules: List<Triggers.Rule>) =
+    private fun key(schedules: List<Schedules.Schedule>, rules: List<Rules.Rule>) =
         listOf(schedules.sortedBy { it.id }, rules, Agent.origin, Agent.running, MittenService.running, c.readsNotifications(), java.time.LocalDate.now()).toString()
 
     // A flipped switch changes only its own card, so the list stays put and the switch keeps focus.
@@ -83,7 +83,7 @@ class RoutinesScreen(app: MittenActivity) : PageScreen(
         refresh()
     }
 
-    private fun flipped(r: Triggers.Rule, paused: Boolean) {
+    private fun flipped(r: Rules.Rule, paused: Boolean) {
         shownRules = shownRules.map { if (it.pkg == r.pkg && it.match == r.match && it.task == r.task) it.copy(paused = paused) else it }
         drawn = key(shownSchedules, shownRules)
         refresh()
@@ -91,7 +91,7 @@ class RoutinesScreen(app: MittenActivity) : PageScreen(
 
     override fun refresh() {
         val schedules = Schedules.load(c).sortedWith(compareBy<Schedules.Schedule> { it.paused }.thenBy { Schedules.nextOf(it) ?: java.time.LocalDateTime.MAX })
-        val rules = Triggers.load(c)
+        val rules = Rules.load(c)
         val key = key(schedules, rules)
         if (key == drawn) return
         drawn = key
@@ -102,12 +102,17 @@ class RoutinesScreen(app: MittenActivity) : PageScreen(
         if (!MittenService.running) {
             list.addView(c.banner("i can't run anything until setup is fixed.", c.button("open settings", Btn.PRIMARY, small = true) { app.push(MittenActivity.Page.SETTINGS) }), lp { topMargin = c.dp(24f) })
         }
-        if (schedules.isNotEmpty()) {
-            list.addView(c.section("at a time"))
-            schedules.forEach { list.addView(timed(it), lp { bottomMargin = c.dp(10f) }) }
+        val (once, routines) = schedules.partition { it.once }
+        if (once.isNotEmpty()) {
+            list.addView(c.section("once"))
+            once.forEach { list.addView(schedule(it), lp { bottomMargin = c.dp(10f) }) }
+        }
+        if (routines.isNotEmpty()) {
+            list.addView(c.section("routines"))
+            routines.forEach { list.addView(schedule(it), lp { bottomMargin = c.dp(10f) }) }
         }
         if (rules.isNotEmpty()) {
-            list.addView(c.section("when something happens"))
+            list.addView(c.section("rules"))
             if (!c.readsNotifications()) {
                 list.addView(c.banner("i can't read notifications, so these are asleep.", c.button("turn on", Btn.PRIMARY, small = true) {
                     c.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -116,7 +121,7 @@ class RoutinesScreen(app: MittenActivity) : PageScreen(
             rules.forEach { list.addView(rule(it), lp { bottomMargin = c.dp(10f) }) }
         }
         list.addView(c.note(if (Prefs.askFirst(c)) "orders, messages and payments still wait for your ok, every time."
-        else "routines act on their own. card, upi and wallet payments always wait for you."))
+        else "these act on their own. card, upi and wallet payments always wait for you."))
     }
 
     private fun empty() {
@@ -124,8 +129,8 @@ class RoutinesScreen(app: MittenActivity) : PageScreen(
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(c.dp(20f), c.dp(72f), c.dp(20f), 0)
             addView(PebbleView(c), lp(c.dp(112f), c.dp(112f)) { bottomMargin = c.dp(20f) })
-            addView(c.text(Look.Type.VOICE, "nothing on repeat yet.").apply { gravity = Gravity.CENTER })
-            addView(c.text(Look.Type.BODY, "say “every day at 7, order milk” or “whenever Mom messages, read it to me”. " +
+            addView(c.text(Look.Type.VOICE, "nothing to do on my own yet.").apply { gravity = Gravity.CENTER })
+            addView(c.text(Look.Type.BODY, "say “at 6, order dinner”, “every day at 7, order milk” or “whenever Mei messages, read it to me”. " +
                 if (Prefs.askFirst(c)) "i'll show you before i save." else "you can undo it right after i save.", Look.soft).apply {
                 gravity = Gravity.CENTER
                 maxWidth = c.dp(272f)
@@ -153,19 +158,19 @@ class RoutinesScreen(app: MittenActivity) : PageScreen(
         for (i in 1 until card.childCount) card.getChildAt(i).alpha = a
     }
 
-    private fun timed(s: Schedules.Schedule): View {
+    private fun schedule(s: Schedules.Schedule): View {
         val w = Schedules.parse(s.spec)
-        val (time, half) = w?.let { Routines.clock(c, it.time) } ?: (s.spec to "")
+        val (time, half) = w?.let { Wording.clock(c, it.time) } ?: (s.spec to "")
         val lead = c.row {
             addView(c.time(time, half).apply { (getChildAt(0) as TextView).apply { maxLines = 1; ellipsize = END } })
-            addView(c.text(Look.Type.CAPTION, w?.let(Routines::repeat).orEmpty(), Look.soft, 600).apply { maxLines = 1; ellipsize = END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(10f) })
+            addView(c.text(Look.Type.CAPTION, w?.let(Wording::repeat).orEmpty(), Look.soft, 600).apply { maxLines = 1; ellipsize = END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(10f) })
         }
         val status = c.row()
         fun paint(s: Schedules.Schedule) {
             status.removeAllViews()
-            val (line, tone) = Routines.status(s)
-            if (tone == Routines.Tone.GOOD) status.addView(c.glyph(R.drawable.ic_check, Look.good), lp(c.dp(16f), c.dp(16f)) { marginEnd = c.dp(5f) })
-            status.addView(c.text(Look.Type.CAPTION, line, if (tone == Routines.Tone.EMBER) Look.ember else Look.soft))
+            val (line, tone) = Wording.status(s)
+            if (tone == Wording.Tone.GOOD) status.addView(c.glyph(R.drawable.ic_check, Look.good), lp(c.dp(16f), c.dp(16f)) { marginEnd = c.dp(5f) })
+            status.addView(c.text(Look.Type.CAPTION, line, if (tone == Wording.Tone.EMBER) Look.ember else Look.soft))
         }
         paint(s)
         lateinit var card: LinearLayout
@@ -175,16 +180,16 @@ class RoutinesScreen(app: MittenActivity) : PageScreen(
             fade(card, lead, !on)
             flipped(s.id)
         }
-        card = shell(lead, status, s.task, toggle) { app.push(MittenActivity.Page.ROUTINE, RoutineRef.Timed(s.id)) }
+        card = shell(lead, status, s.task, toggle) { app.push(MittenActivity.Page.SAVED_TASK, SavedTaskRef.Schedule(s.id)) }
         fade(card, lead, s.paused)
         return card
     }
 
-    private fun rule(r: Triggers.Rule): View {
+    private fun rule(r: Rules.Rule): View {
         val lead = c.row {
             addView(c.appIcon(r.pkg, 28f, 9f), lp(c.dp(28f), c.dp(28f)) { marginEnd = c.dp(10f) })
-            addView(c.text(Look.Type.HEAD, Routines.appName(r)).apply { maxLines = 1; ellipsize = END; maxWidth = c.dp(150f) })
-            addView(c.text(Look.Type.CAPTION, Routines.match(r), Look.soft, 600).apply { maxLines = 1; ellipsize = END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(10f) })
+            addView(c.text(Look.Type.HEAD, Wording.appName(r)).apply { maxLines = 1; ellipsize = END; maxWidth = c.dp(150f) })
+            addView(c.text(Look.Type.CAPTION, Wording.match(r), Look.soft, 600).apply { maxLines = 1; ellipsize = END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(10f) })
         }
         val line = c.text(Look.Type.CAPTION, "", Look.soft)
         fun paint(paused: Boolean) { line.text = if (paused) "paused" else if (Prefs.askFirst(c)) "asks before it starts" else "starts by itself" }
@@ -192,45 +197,45 @@ class RoutinesScreen(app: MittenActivity) : PageScreen(
         val status = c.row { addView(line) }
         lateinit var card: LinearLayout
         val toggle = c.toggle(!r.paused, r.task) { on ->
-            Triggers.setPaused(c, r, !on)
+            Rules.setPaused(c, r, !on)
             paint(!on)
             fade(card, lead, !on)
             flipped(r, !on)
         }
-        card = shell(lead, status, r.task, toggle) { app.push(MittenActivity.Page.ROUTINE, RoutineRef.Rule(r)) }
+        card = shell(lead, status, r.task, toggle) { app.push(MittenActivity.Page.SAVED_TASK, SavedTaskRef.Rule(r)) }
         fade(card, lead, r.paused)
         return card
     }
 }
 
-class RoutineScreen(app: MittenActivity, private val ref: RoutineRef) : PageScreen(app) {
+class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : PageScreen(app) {
     private var drawn = ""
     private var shownSchedule: Schedules.Schedule? = null
-    private var shownRule: Triggers.Rule? = null
+    private var shownRule: Rules.Rule? = null
     private var pausedBanner: View? = null
     private var next: TextView? = null
 
-    private fun recent(s: Schedules.Schedule) = Runs.list(c).filter { it.routine == s.id && it.end != null }.take(3)
+    private fun recent(s: Schedules.Schedule) = Runs.list(c).filter { it.schedule == s.id && it.end != null }.take(3)
 
-    private fun timedKey(s: Schedules.Schedule) = listOf(s, Agent.running, java.time.LocalDate.now(), recent(s).map { listOf(it.id, it.outcome, it.end) }).toString()
+    private fun scheduleKey(s: Schedules.Schedule) = listOf(s, Agent.running, java.time.LocalDate.now(), recent(s).map { listOf(it.id, it.outcome, it.end) }).toString()
 
-    private fun ruleKey(r: Triggers.Rule) = listOf(r, Agent.running, Triggers.skippedAt(r)).toString()
+    private fun ruleKey(r: Rules.Rule) = listOf(r, Agent.running, Rules.skippedAt(r)).toString()
 
     override fun refresh() {
         when (ref) {
-            is RoutineRef.Timed -> {
+            is SavedTaskRef.Schedule -> {
                 val s = Schedules.load(c).firstOrNull { it.id == ref.id } ?: return gone()
-                val key = timedKey(s)
+                val key = scheduleKey(s)
                 if (key == drawn) return
                 drawn = key
                 shownSchedule = s
                 body.removeAllViews()
-                timed(s)
+                schedule(s)
             }
-            is RoutineRef.Rule -> {
-                val i = Triggers.indexOf(c, ref.rule)
+            is SavedTaskRef.Rule -> {
+                val i = Rules.indexOf(c, ref.rule)
                 if (i < 0) return gone()
-                val r = Triggers.load(c)[i]
+                val r = Rules.load(c)[i]
                 val key = ruleKey(r)
                 if (key == drawn) return
                 drawn = key
@@ -246,17 +251,17 @@ class RoutineScreen(app: MittenActivity, private val ref: RoutineRef) : PageScre
     private fun flipped(paused: Boolean) {
         pausedBanner?.visibility = if (paused) View.VISIBLE else View.GONE
         when (ref) {
-            is RoutineRef.Timed -> {
+            is SavedTaskRef.Schedule -> {
                 val now = Schedules.load(c).firstOrNull { it.id == ref.id } ?: return refresh()
                 next?.text = nextText(now)
-                shownSchedule = shownSchedule?.copy(paused = now.paused, handled = now.handled)?.also { drawn = timedKey(it) }
+                shownSchedule = shownSchedule?.copy(paused = now.paused, handled = now.handled)?.also { drawn = scheduleKey(it) }
             }
-            is RoutineRef.Rule -> shownRule = shownRule?.copy(paused = paused)?.also { drawn = ruleKey(it) }
+            is SavedTaskRef.Rule -> shownRule = shownRule?.copy(paused = paused)?.also { drawn = ruleKey(it) }
         }
         refresh()
     }
 
-    private fun nextText(s: Schedules.Schedule) = Schedules.nextOf(s)?.let { Routines.at(c, it) } ?: if (s.paused) "paused" else "not planned"
+    private fun nextText(s: Schedules.Schedule) = Schedules.nextOf(s)?.let { Wording.at(c, it) } ?: if (s.paused) "paused" else "not planned"
 
     private fun gone() {
         body.removeAllViews()
@@ -301,43 +306,44 @@ class RoutineScreen(app: MittenActivity, private val ref: RoutineRef) : PageScre
         body.addView(c.note(note))
     }
 
-    private fun end(task: String, delete: () -> Unit) {
-        body.addView(c.note("to change it, tell me. for example “move my milk order to 8”."))
-        body.addView(c.textButton("delete routine", R.drawable.ic_trash) {
-            app.confirm.show("delete this routine?", "“$task” won't run again. you can ask me to set it up again any time.", "yes, delete it") {
+    // kind is "task" for a one-time task, "routine" or "rule".
+    private fun end(task: String, kind: String, delete: () -> Unit) {
+        body.addView(c.note(if (kind == "task") "to change it, tell me. for example “make it 7 instead”." else "to change it, tell me. for example “move my milk order to 8”."))
+        val gone = if (kind == "task") "“$task” won't happen. you can ask me again any time." else "“$task” won't run again. you can ask me to set it up again any time."
+        body.addView(c.textButton("delete $kind", R.drawable.ic_trash) {
+            app.confirm.show("delete this $kind?", gone, "yes, delete it") {
                 delete()
                 app.back()
             }
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(12f) })
     }
 
-    private fun timed(s: Schedules.Schedule) {
-        top(c.tag(Routines.spoken(c, s), R.drawable.ic_clock), s.task, s.paused)
+    private fun schedule(s: Schedules.Schedule) {
+        top(c.tag((if (s.once) "once, " else "") + Wording.spoken(c, s), R.drawable.ic_clock), s.task, s.paused)
         val last: CharSequence = s.last?.let { l ->
-            val word = Routines.outcome(l.title)
-            val color = when (Routines.tone(l.title)) {
-                Routines.Tone.GOOD -> Look.good
-                Routines.Tone.EMBER -> Look.ember
-                Routines.Tone.PLAIN -> Look.soft
+            val word = Wording.outcome(l.title)
+            val color = when (Wording.tone(l.title)) {
+                Wording.Tone.GOOD -> Look.good
+                Wording.Tone.EMBER -> Look.ember
+                Wording.Tone.PLAIN -> Look.soft
             }
             SpannableStringBuilder(word).apply {
                 setSpan(ForegroundColorSpan(color), 0, word.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                append(" · ").append(Routines.at(c, l.at))
+                append(" · ").append(Wording.at(c, l.at))
             }
         } ?: "not yet"
-        facts(listOf(
-            "next" to value(nextText(s)).also { next = it },
-            "last time" to value(last),
-            "turned on" to switch(!s.paused, s.task) { Schedules.setPaused(c, s.id, !it) },
-        ))
+        val on = "turned on" to switch(!s.paused, s.task) { Schedules.setPaused(c, s.id, !it) }
+        facts(if (s.once) listOf("when" to value(nextText(s)).also { next = it }, on)
+        else listOf("next" to value(nextText(s)).also { next = it }, "last time" to value(last), on))
         bottom(
-            (if (Prefs.askFirst(c)) "orders, messages and payments wait for your ok." else "it can order cash on delivery; card, upi and wallet payments wait for you.") +
+            (if (s.once) "i'll do this once, then take it off the list. " else "") +
+                (if (Prefs.askFirst(c)) "orders, messages and payments wait for your ok." else "it can order cash on delivery; card, upi and wallet payments wait for you.") +
                 " if your phone is locked, i'll ask you to unlock first.",
         )
         val log = recent(s)
         if (log.isNotEmpty()) {
             body.addView(c.section("last few times"))
-            body.addView(c.group(log.map { RunRows.row(app, it, Routines.day(RunRows.date(it.start))) }))
+            body.addView(c.group(log.map { RunRows.row(app, it, Wording.day(RunRows.date(it.start))) }))
         } else s.last?.let { l ->
             body.addView(c.section("last few times"))
             val mark = when (l.title) {
@@ -347,27 +353,27 @@ class RoutineScreen(app: MittenActivity, private val ref: RoutineRef) : PageScre
                 else -> Mark.QUIET
             }
             val line = l.text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()
-            val day = c.text(Look.Type.CAPTION, Routines.day(java.time.Instant.ofEpochMilli(l.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()), Look.soft)
-            val r = c.groupRow(c.mark(mark), Routines.outcome(l.title), line, if (mark == Mark.WARN) Look.ember else Look.soft, day)
+            val day = c.text(Look.Type.CAPTION, Wording.day(java.time.Instant.ofEpochMilli(l.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()), Look.soft)
+            val r = c.groupRow(c.mark(mark), Wording.outcome(l.title), line, if (mark == Mark.WARN) Look.ember else Look.soft, day)
             (r.getChildAt(1) as? LinearLayout)?.getChildAt(1)?.let { (it as TextView).maxLines = 2; it.ellipsize = android.text.TextUtils.TruncateAt.END }
             day.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.TOP; marginStart = c.dp(12f) }
             body.addView(c.group(listOf(r)))
         }
-        end(s.task) { Schedules.remove(c, s.id) }
+        end(s.task, if (s.once) "task" else "routine") { Schedules.remove(c, s.id) }
     }
 
-    private fun rule(r: Triggers.Rule) {
-        top(c.tag(Routines.spoken(r), R.drawable.ic_bell), r.task, r.paused)
+    private fun rule(r: Rules.Rule) {
+        top(c.tag(Wording.spoken(r), R.drawable.ic_bell), r.task, r.paused)
         facts(listOfNotNull(
             "next" to value("whenever it happens"),
-            Triggers.skippedAt(r)?.let { "skipped" to value("${Routines.at(c, it)}, too soon") },
-            "turned on" to switch(!r.paused, r.task) { Triggers.setPaused(c, r, !it) },
+            Rules.skippedAt(r)?.let { "skipped" to value("${Wording.at(c, it)}, too soon") },
+            "turned on" to switch(!r.paused, r.task) { Rules.setPaused(c, r, !it) },
         ))
         bottom(
             if (Prefs.askFirst(c)) "i'll ask before i start, every time."
             else "i start on my own. if your phone is locked, i'll ask you to unlock first. if it starts 6 times in an hour, i pause it.",
         )
-        end(r.task) { Triggers.remove(c, r) }
+        end(r.task, "rule") { Rules.remove(c, r) }
     }
 
     private fun runNow() {
@@ -375,12 +381,12 @@ class RoutineScreen(app: MittenActivity, private val ref: RoutineRef) : PageScre
         // Starting a run clears the stop latch, so a run just stopped gets the same grace the scheduler gives it.
         if (Agent.halted()) return c.startActivity(AskActivity.open(c, AskActivity.OPEN_FAILED, "i'm still stopping the last task. try again in a minute."))
         when (ref) {
-            is RoutineRef.Timed -> {
+            is SavedTaskRef.Schedule -> {
                 // A countdown or unlock wait for this schedule ends here, or it would start a second run once this one is done.
                 Scheduler.cancelPending(c, ref.id)
                 Scheduler.start(c, ref.id, confirmed = true)
             }
-            is RoutineRef.Rule -> Agent.runOrQueue(c, ref.rule.task, ref.rule.task)
+            is SavedTaskRef.Rule -> Agent.runOrQueue(c, ref.rule.task, ref.rule.task)
         }
         c.startActivity(if (Agent.running) AskActivity.look(c) else AskActivity.open(c, AskActivity.OPEN_FAILED))
     }

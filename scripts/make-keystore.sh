@@ -88,6 +88,7 @@ cat <<EOF
 
 BACK IT UP NOW. Copy $STORE and its password to two places that aren't this laptop
 (for example an encrypted USB stick and your password manager). If this key is lost, no phone can update Mitten
-in place again: everyone would have to uninstall, losing their routines and memory, and install a new app.
+in place again: everyone would have to uninstall, losing their one-time tasks, routines, rules and memory,
+and install a new app.
 Never commit it, upload it to GitHub, or send it to anyone.
 EOF

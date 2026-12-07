@@ -2,6 +2,8 @@
 
 Repo-wide rules for agents. docs/design/app.md holds the design and copy rules; app/src/main/assets/agent/AGENTS.md is the brief the phone agent gets.
 
+Names for the things Mitten does on its own (one-time task, routine and rule to the user; schedule, rule and saved task in code) follow the glossary under Names in docs/design/app.md.
+
 ## Tests
 
 Mitten changes too fast to maintain a large unit suite, and most of it (what the agent does, how screens look) is fuzzy.

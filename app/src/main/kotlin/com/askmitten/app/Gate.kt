@@ -113,6 +113,48 @@ object Gate {
         return null
     }
 
+    // Labels and view ids of buttons that start or answer a call: "Call", "Voice call", "Call Kenji", "Signal voice call", "Answer",
+    // WhatsApp's voice_call, the dialler's FAB. "Call log", "Call history" and the like only open lists.
+    private const val NOT_A_CALL = "(?!\\s+(?:log|history|settings|recordings?|blocking|forwarding|details|screen|of)(?!\\p{L}))"
+    private val CALL_LABEL = Regex(
+        "^(?:start |place |make (?:a )?)?(?:voice |video |audio |phone |free )?call$NOT_A_CALL(?!\\p{L})" +
+            "|(?<!\\p{L})(?:voice|video|audio|free) call$NOT_A_CALL(?!\\p{L})|(?<!\\p{L})join (?:the )?(?:voice |video )?call(?!\\p{L})" +
+            "|^(?:whatsapp|signal|telegram|messenger|skype|meet|duo|viber|line|zoom|teams) call$" +
+            "|^(?:dial|redial|answer(?: call)?|accept call|appeler|appel(?: vocal| vidéo)?|anrufen|videoanruf|llamar|llamada|videollamada|chiama|videochiamata|ligar|sprachanruf|llamada de voz|chiamata vocale|कॉल|कॉल करें|वीडियो कॉल|वॉइस कॉल)$",
+        RegexOption.IGNORE_CASE,
+    )
+    // Too common elsewhere ("Accept" cookies, a camera's "Video" mode), so these count only in phone, chat and meeting apps.
+    private val CHAT_CALL_LABEL = Regex("^(?:audio|video|voice|accept|join(?: now| meeting)?|ask to join)$", RegexOption.IGNORE_CASE)
+    // Answer in other languages, which also means "reply" in a chat, so only on the phone's own call screens.
+    private val PHONE_CALL_LABEL = Regex("^(?:rappeler|répondre|annehmen|contestar|rispondi|atender|उत्तर दें)$", RegexOption.IGNORE_CASE)
+    private val CALL_ID = Regex(
+        "voice_?call|video_?call|audio_?call|call_?button|call_?action|call_?icon|start_?call|place_?call|action_call|menu_call|menu_video|menu_voice|" +
+            "dial_?button|dialpad_floating_action_button|answer_?(?:call|button)",
+        RegexOption.IGNORE_CASE,
+    )
+    // Controls of a call already going on, whose ids can still say "call".
+    private val IN_CALL_ID = Regex("mute|hold|speaker|merge|swap|record|audio_?route|bluetooth", RegexOption.IGNORE_CASE)
+    private val END_LABEL = Regex(
+        "^(?:end|hang ?up|decline|reject|leave|disconnect)(?: (?:the )?(?:voice |video |audio )?call(?: .*)?)?$" +
+            "|^(?:auflegen|ablehnen|anruf beenden|raccrocher|refuser|colgar|rechazar|riattacca|riaggancia|rifiuta|desligar|recusar|terminar llamada|कॉल समाप्त करें|अस्वीकार करें)$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val END_ID = Regex("end_?call|call_?end|end_?video|hang_?up|decline|reject|disconnect|leave_?call", RegexOption.IGNORE_CASE)
+
+    private fun viewName(id: String?) = id?.substringAfter(":id/")
+
+    // chat: the element is in a phone, contacts, chat or meeting app, where a bare "Video" or "Accept" button means a call;
+    // phone: it is on the phone's own call screens or the shade.
+    fun startsCall(text: String?, desc: String?, id: String?, chat: Boolean = false, phone: Boolean = false): Boolean {
+        val labels = listOfNotNull(text, desc).map { it.trim().replace(Regex("\\s+"), " ") }
+        if (labels.any { CALL_LABEL.containsMatchIn(it) || (chat && CHAT_CALL_LABEL.matches(it)) || (phone && PHONE_CALL_LABEL.matches(it)) }) return true
+        val v = viewName(id) ?: return false
+        return CALL_ID.containsMatchIn(v) && !IN_CALL_ID.containsMatchIn(v)
+    }
+
+    fun endsCall(text: String?, desc: String?, id: String? = null): Boolean =
+        listOfNotNull(text, desc).any { END_LABEL.matches(it.trim().replace(Regex("\\s+"), " ")) } || viewName(id)?.let { END_ID.containsMatchIn(it) } == true
+
     fun scheme(data: String?): String? =
         data?.let { Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(it.trim())?.groupValues?.get(1)?.lowercase() }
 
@@ -189,10 +231,29 @@ object Gate {
 
     private fun quoted(s: String, max: Int = MAX_BODY) = "\u201c${clip(s, max)}\u201d"
 
-    private fun plain(action: String) = when (action) {
-        SEND -> "share"
-        INSERT -> "add a new entry"
-        else -> action.substringAfterLast('.').lowercase().replace('_', ' ')
+    private val NAMES = mapOf(
+        "android.intent.action.POWER_USAGE_SUMMARY" to "open battery usage",
+        "android.intent.action.MANAGE_NETWORK_USAGE" to "open data usage",
+        "android.intent.action.VIEW_DOWNLOADS" to "open your downloads",
+        "android.intent.action.SET_WALLPAPER" to "choose a wallpaper",
+        "android.intent.action.MUSIC_PLAYER" to "open the music player",
+        "android.intent.action.MAIN" to "open the app",
+        "android.media.action.IMAGE_CAPTURE" to "take a photo",
+        "android.media.action.STILL_IMAGE_CAMERA" to "open the camera",
+        "android.media.action.VIDEO_CAPTURE" to "record a video",
+        "android.media.action.VIDEO_CAMERA" to "open the video camera",
+    )
+
+    private fun words(action: String) = action.substringAfterLast('.').lowercase().replace('_', ' ')
+
+    // Only Android defines android.* actions, so their words are enough; another app's action keeps its full name, since its words could pass for Android's.
+    private fun plain(action: String) = when {
+        action == SEND -> "share"
+        action == INSERT -> "add a new entry"
+        action in NAMES -> NAMES.getValue(action)
+        action.startsWith(SETTINGS) -> "open " + words(action).let { if (it.endsWith("settings")) it else "$it settings" }
+        action.startsWith("android.") -> words(action)
+        else -> "${words(action)} ($action)"
     }
 
     // Built from the intent as it will fire: its action, data, type and every extra, recipients and text first, padding last.
@@ -216,7 +277,7 @@ object Gate {
             l != null && action == SENDTO -> "send to ${clip(l.address, MAX_URL)}"
             else -> {
                 l?.let { first.add("data: ${clip(it.address, MAX_URL)}") }
-                "${plain(action)} ($action)"
+                plain(action)
             }
         }
         val padding = ArrayList<String>()

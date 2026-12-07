@@ -60,7 +60,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         setPadding(c.dp(16f), c.dp(16f), c.dp(16f), c.dp(16f))
         minimumHeight = c.dp(128f)
         addView(c.column {
-            addView(label(R.drawable.ic_repeat, "routines", Look.soft))
+            addView(label(R.drawable.ic_repeat, "on my own", Look.soft))
             addView(c.space(), lp(MATCH_PARENT, 0, 1f))
             addView(wideTask, lp { topMargin = c.dp(8f) })
             addView(wideLine)
@@ -71,7 +71,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
             addView(wideTime, lp(WRAP_CONTENT, WRAP_CONTENT))
             addView(wideHalf, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(2f) })
         }, lp(WRAP_CONTENT, MATCH_PARENT))
-        setOnClickListener { app.push(MittenActivity.Page.ROUTINES) }
+        setOnClickListener { app.push(MittenActivity.Page.SAVED_TASKS) }
         pressable()
     }
 
@@ -323,7 +323,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
                 need.visibility = View.GONE
             }
         }
-        routinesTile()
+        savedTasksTile()
         skillsTile()
         settingsTile()
         activityTile(runs, last, question || proposal != null)
@@ -338,7 +338,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         memory.contentDescription = "memory, $n ${memoryUnit.text}, ${memoryLine.text}"
     }
 
-    private fun deleted(e: RunEntry) = RunLog.deleted(e, Prefs.deleted(c), Triggers.load(c).map { it.task })
+    private fun deleted(e: RunEntry) = RunLog.deleted(e, Prefs.deleted(c), Rules.load(c).map { it.task })
 
     private fun activityTile(runs: List<RunEntry>, last: RunEntry?, waiting: Boolean) {
         val today = java.time.LocalDate.now()
@@ -372,46 +372,45 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
     }
 
     private fun quiet(): String {
-        val total = Schedules.load(c).size + Triggers.load(c).size
-        val on = Routines.on(c)
+        val total = Schedules.load(c).size + Rules.load(c).size
+        val on = SavedTasks.on(c)
         return when {
             total == 0 -> "all quiet. hold the power button and ask."
-            on == 0 -> "all quiet. your routines are paused."
-            on == 1 -> "all quiet. 1 routine is on."
-            else -> "all quiet. $on routines are on."
+            on == 0 -> "all quiet. everything i do on my own is paused."
+            on == 1 -> "all quiet. 1 thing to do on my own."
+            else -> "all quiet. $on things to do on my own."
         }
     }
 
-    private fun routinesTile() {
-        val on = Routines.on(c)
-        val next = Routines.soonest(c)
-        val rule = Triggers.load(c).firstOrNull { !it.paused }
+    private fun savedTasksTile() {
+        val next = Schedules.soonest(c)
+        val rule = Rules.load(c).firstOrNull { !it.paused }
         wideApp.visibility = View.GONE
         wideTime.visibility = View.GONE
         wideHalf.visibility = View.GONE
         when {
             next != null -> {
                 val (s, at) = next
-                val (time, half) = Routines.clock(c, at.toLocalTime())
+                val (time, half) = Wording.clock(c, at.toLocalTime())
                 wideTask.text = s.task
                 wideTime.text = time
                 wideHalf.text = half
                 wideTime.visibility = View.VISIBLE
                 wideHalf.visibility = if (half.isEmpty()) View.GONE else View.VISIBLE
-                val lead = if (Agent.scheduled()) "running now" else "next, " + Routines.day(at.toLocalDate())
-                wideLine.text = "$lead · $on on repeat"
+                val lead = if (Agent.scheduled()) "running now" else "next, " + Wording.day(at.toLocalDate())
+                wideLine.text = "$lead · ${Wording.label(s)}"
             }
             rule != null -> {
                 wideTask.text = rule.task
-                wideLine.text = "runs when it hears from ${Routines.appName(rule)}"
+                wideLine.text = "runs when it hears from ${Wording.appName(rule)}"
                 runCatching { c.packageManager.getApplicationIcon(rule.pkg) }.getOrNull()?.let {
                     wideApp.setImageDrawable(it)
                     wideApp.visibility = View.VISIBLE
                 }
             }
             else -> {
-                wideTask.text = "nothing on repeat yet"
-                wideLine.text = "tell me one and i'll remember it"
+                wideTask.text = "nothing to do on my own yet"
+                wideLine.text = "tell me what, and when."
             }
         }
     }

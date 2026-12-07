@@ -191,7 +191,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             contentDescription = "ask before acting"
             onChange = { Prefs.setAskFirst(c, it) }
         }
-        return c.groupRow(null, "ask before acting", "i check with you before i send, delete, order or run a routine", Look.soft, toggle)
+        return c.groupRow(null, "ask before acting", "i check with you before i send, delete, order or start a rule", Look.soft, toggle)
     }
 
     private fun listenRow(): View {
@@ -245,7 +245,7 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
             "pi" to (r?.pi?.ifEmpty { "missing" }?.takeIf { ran } ?: "—"),
             "AI key" to yes(r?.key, "set", "not set"),
             "paired" to yes(r?.paired, "yes", "no"),
-            "checked" to (if (Engine.checking) "checking…" else r?.let { Routines.at(c, it.at) } ?: "not yet"),
+            "checked" to (if (Engine.checking) "checking…" else r?.let { Wording.at(c, it.at) } ?: "not yet"),
         )), lp { topMargin = c.dp(18f) })
         when (state) {
             Engine.State.EXTERNAL_OFF -> step("open Termux, paste this line and press enter. it lets me start tasks there.", Engine.ALLOW_LINE)
@@ -313,12 +313,25 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
 class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
     init {
         title("what leaves your phone")
+        val inApp = Prefs.inApp(c)
+        val ep = Endpoint.load(c)
+        val host = android.net.Uri.parse(ep.base).authority ?: ep.base
+        val route = when {
+            !inApp || !ep.proxy && ep.base == Endpoint.OPENROUTER -> "your words go to the AI model through OpenRouter, with your own key."
+            ep.proxy && ep.base == Endpoint.PROXY -> "your words go to Mitten's server, which passes them to the AI model's provider and doesn't keep them."
+            ep.proxy -> "your words go to the Mitten server at $host, which passes them to the AI model's provider."
+            else -> "your words go to the AI model at $host."
+        }
+        val whenever = if (Prefs.askFirst(c)) "a matching one is sent to the model only after you say yes."
+        else "a matching one is sent to the model right away, and i act on it without asking. turn on “ask before acting” to check each one first."
         listOf(
-            "when you ask" to "your words go to the AI model, through OpenRouter, with your own key. while i work i read the screens of the apps i open for you and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
+            "when you ask" to "$route while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
             "when you talk" to "your phone's voice typing turns your voice into words. on most phones that is Google's.",
-            "“whenever…” routines" to "i read notifications from the app you chose. a matching one is sent to the model only after you say yes.",
-            "what stays here" to "your routines, your settings and the pairing with my engine stay on this phone. so do the things you asked me to remember, and activity: what you asked, what i did and how it ended, for your last 50 tasks. clear it from the activity page. my engine keeps short notes of the same tasks. none of it is backed up or copied to a new phone.",
-            "turning it off" to "turn off “see and tap the screen” and i can't read or touch anything. stop any task with stop. delete a routine from its page.",
+            "“whenever…” rules" to "i read notifications from the app you chose, or from every app if you said any app. $whenever",
+            "what stays here" to (if (inApp) "your one-time tasks, routines and rules, and your settings stay on this phone." else "your one-time tasks, routines and rules, your settings and the pairing with my engine stay on this phone.") +
+                " so do the things you asked me to remember, and activity: what you asked, what i did and how it ended, for your last ${RunLog.MAX} tasks. clear it from the activity page." +
+                (if (inApp) "" else " my engine keeps short notes of the same tasks.") + " none of it is backed up or copied to a new phone.",
+            "turning it off" to "turn off “see and tap the screen” and i can't read or touch anything. stop any task with stop. delete a one-time task, routine or rule from its page.",
         ).forEach { (head, text) ->
             body.addView(c.section(head))
             body.addView(c.text(Look.Type.BODY, text).apply { setPadding(c.dp(4f), 0, c.dp(4f), 0) })

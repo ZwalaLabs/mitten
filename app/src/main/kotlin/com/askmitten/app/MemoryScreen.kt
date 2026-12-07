@@ -64,7 +64,7 @@ class MemoryScreen(app: MittenActivity) : PageScreen(app) {
     private val forgetAll = c.textButton("forget everything", R.drawable.ic_trash) {
         val n = Memory.load(c).size
         app.confirm.show(
-            "forget everything?", if (n == 1) "the one thing i remember will be gone for good. your routines and skills stay." else "all $n things i remember will be gone for good. your routines and skills stay.",
+            "forget everything?", if (n == 1) "the one thing i remember will be gone for good. your skills and everything i do on my own stay." else "all $n things i remember will be gone for good. your skills and everything i do on my own stay.",
             if (n == 1) "slide to forget it" else "slide to forget all $n", if (n == 1) "keep it" else "keep them", slideToConfirm = true,
         ) { Memory.clear(c) }
     }

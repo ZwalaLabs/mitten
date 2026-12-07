@@ -111,6 +111,7 @@ class AskActivity : Activity() {
     private var chipsFor = ""
     private var loud = false
     private var armed = ""
+    private var roseAt = 0L
 
     private val closer = {
         runOnUiThread { finish() }
@@ -136,6 +137,7 @@ class AskActivity : Activity() {
         assisted = fromAssistant(intent)
         if (savedInstanceState == null && assisted && !Agent.running && fresh(intent) && Prefs.listenOnOpen(this)) autoListen()
         if (savedInstanceState == null) fromApp(intent)
+        if (savedInstanceState == null) rose(intent)
         if (savedInstanceState?.getBoolean(STATE_REPLAY) == true) handle(intent, draw = false)
     }
 
@@ -161,6 +163,9 @@ class AskActivity : Activity() {
     private fun handle(intent: Intent?, draw: Boolean) {
         recover()
         if (intent?.hasExtra(EXTRA_RESULT) == true) showResult = intent.getBooleanExtra(EXTRA_RESULT, false)
+        // A sheet reused for an answer must not stay on an old "i couldn't start." that outranks it.
+        if (intent?.getBooleanExtra(EXTRA_RESULT, false) == true) trouble = null
+        rose(intent)
         assisted = fromAssistant(intent)
         if (assisted && !Agent.running && fresh(intent) && Prefs.listenOnOpen(this)) autoListen()
         fromApp(intent)
@@ -172,6 +177,8 @@ class AskActivity : Activity() {
         // Agent holds the question, the proposal and the steps, so a rebuilt sheet shows them again with the slide freshly armed.
         if (Look.stale(this)) return recreate()
         resumed = true
+        showing = true
+        resumedAt = SystemClock.elapsedRealtime()
         Agent.onChange = { runOnUiThread { render() } }
         Agent.sheet = Agent.Sheet(userOpened = Agent.running, close = closer)
         if (!Agent.running) Endpoint.warm(this)
@@ -180,6 +187,16 @@ class AskActivity : Activity() {
         if (trouble == null && !listening && !showResult && !Agent.running && !Agent.waiting && Agent.proposal() == null && Agent.memory() == null && Checks.blocking(this) != null) setupFailed()
         render()
     }
+
+    // A sheet that rose by itself can land under a finger already on its way to something else, so for a moment
+    // it ignores taps outside it, on the mic, the chips and home.
+    private fun rose(i: Intent?) {
+        if (i?.getBooleanExtra(EXTRA_ROSE, false) == true) roseAt = SystemClock.uptimeMillis()
+    }
+
+    private fun settling() = SystemClock.uptimeMillis() - roseAt < ROSE_GUARD_MS
+
+    override fun onTouchEvent(event: MotionEvent): Boolean = settling() || super.onTouchEvent(event)
 
     // Back from Settings with the problem fixed, the sheet should not keep saying it is broken.
     private fun recover() {
@@ -191,6 +208,7 @@ class AskActivity : Activity() {
         Agent.onChange = null
         Agent.sheet = null
         resumed = false
+        showing = false
         rendered = false
         stopMic()
     }
@@ -315,6 +333,7 @@ class AskActivity : Activity() {
             defaultFocusHighlightEnabled = false
             scaleType = ImageView.ScaleType.CENTER
             setOnClickListener {
+                if (settling()) return@setOnClickListener
                 val t = field.text.toString()
                 when {
                     t.isNotBlank() -> send(t)
@@ -343,7 +362,7 @@ class AskActivity : Activity() {
             addView(grabber, FrameLayout.LayoutParams(dp(36f), dp(4f), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = dp(10f) })
             setOnTouchListener { _, e -> swipe(e) }
         }
-        home = round(R.drawable.ic_home, "open mitten") { openHome() }
+        home = round(R.drawable.ic_home, "open mitten") { if (!settling()) openHome() }
         // Everything under the Head, so a change of state can move it as one piece while the Head stays put.
         block = column {
             addView(steps, lp { topMargin = dp(20f) })
@@ -384,6 +403,7 @@ class AskActivity : Activity() {
 
     private fun swipe(e: MotionEvent): Boolean {
         if (home.visibility != View.VISIBLE) return false
+        if (settling()) return true
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> swipeFrom = e.rawY
             MotionEvent.ACTION_MOVE -> if (swipeFrom >= 0 && swipeFrom - e.rawY >= dp(48f)) {
@@ -510,7 +530,7 @@ class AskActivity : Activity() {
             proposal != null -> {
                 state = "proposal"
                 head.eye.mood = PebbleView.Mood.ASKING
-                head.title.say("run your routine?")
+                head.title.say("run your rule?")
                 head.line.text = "this just came in."
                 val at = proposal.second.lastIndexOf("\n\n")
                 question.say(if (at < 0) proposal.second else proposal.second.substring(0, at))
@@ -551,6 +571,7 @@ class AskActivity : Activity() {
             showResult && Agent.result.isNotEmpty() -> {
                 state = "result"
                 answerShown()
+                Agent.answerSeen(this)
                 val stopped = Agent.result.startsWith("Stopped")
                 head.eye.mood = if (Agent.resultOk) PebbleView.Mood.HAPPY else PebbleView.Mood.IDLE
                 head.title.say(when {
@@ -561,7 +582,7 @@ class AskActivity : Activity() {
                 head.line.text = "“${Agent.task}”"
                 result.text = Agent.result
                 resultVisible = true
-                // Only a task the user started here gets a retry; a routine's run is the routine's to repeat.
+                // Only a task the user started here gets a retry; a one-time task, routine or rule decides its own runs.
                 val mine = Agent.task == asked
                 val run = Agent.logId
                 val what = run?.let { id -> listOf(Chip("what did you do?", R.drawable.ic_list) { openHome(MittenActivity.Page.RUN, id) }) }.orEmpty()
@@ -699,17 +720,17 @@ class AskActivity : Activity() {
     private fun origin(): Pair<Int, String> = when {
         Agent.scheduled() -> R.drawable.ic_clock to (
             Agent.origin?.removePrefix(Scheduler.ORIGIN)?.let { id -> Schedules.load(this).firstOrNull { it.id == id } }
-                ?.let { "from your routine: " + Routines.spoken(this, it) } ?: "from your routine"
+                ?.let { "from your ${Wording.noun(it)}: " + Wording.spoken(this, it) } ?: "from your one-time task or routine"
             )
         Agent.interactive -> R.drawable.ic_mic to "you asked: “${Agent.task}”"
         else -> R.drawable.ic_bell to (
-            Triggers.load(this).firstOrNull { it.task == Agent.task }?.let { "from your routine: " + Routines.spoken(it) }
-                ?: "from your routine: “${Agent.task}”"
+            Rules.load(this).firstOrNull { it.task == Agent.task }?.let { "from your rule: " + Wording.spoken(it) }
+                ?: "from your rule: “${Agent.task}”"
             )
     }
 
     private fun suggestions(): List<Chip> {
-        val none = Schedules.load(this).isEmpty() && Triggers.load(this).isEmpty()
+        val none = Schedules.load(this).isEmpty() && Rules.load(this).isEmpty()
         return listOf("turn on wi-fi", "read my notifications", "set an alarm for 7 am").map { s -> Chip(s) { send(s) } } +
             if (none) Chip("every day at 7, …") { fill("every day at 7, ") } else Chip("what's my battery at?") { send("what's my battery at?") }
     }
@@ -717,7 +738,7 @@ class AskActivity : Activity() {
     private fun everyDay(task: String): String {
         val now = LocalTime.now().withSecond(0).withNano(0)
         val t = now.withMinute(0).plusMinutes(((now.minute + 2) / 5 * 5).toLong())
-        return "every day at ${Routines.clockText(this, t)}, $task"
+        return "every day at ${Wording.clockText(this, t)}, $task"
     }
 
     private fun fill(s: String) {
@@ -734,7 +755,7 @@ class AskActivity : Activity() {
             chipsFor = key
             chipRow.removeAllViews()
             list.orEmpty().forEach { c ->
-                chipRow.addView(chip(c.label, c.icon) { c.go() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48f)).apply { marginEnd = dp(8f) })
+                chipRow.addView(chip(c.label, c.icon) { if (!settling()) c.go() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48f)).apply { marginEnd = dp(8f) })
             }
         }
     }
@@ -974,6 +995,8 @@ class AskActivity : Activity() {
         const val EXTRA_RESULT = "result"
         const val EXTRA_KEY = "key"
         const val EXTRA_AT = "at"
+        const val EXTRA_ROSE = "rose"
+        private const val ROSE_GUARD_MS = 700L
         private const val EXTRA_APP = "app"
         private const val EXTRA_OPEN = "open"
         private const val EXTRA_TEXT = "text"
@@ -991,6 +1014,15 @@ class AskActivity : Activity() {
         // The last task typed or said here, so "do this every day" is offered only for a run the user started.
         @Volatile
         private var asked: String? = null
+
+        // Whether the sheet is on screen, which Agent.sheet can't tell: Mitten's own pages set that too.
+        @Volatile
+        var showing = false
+            private set
+
+        @Volatile
+        var resumedAt = 0L
+            private set
         private const val STATE_RESULT = "result"
         private const val STATE_RUNNING = "running"
         private const val STATE_REPLAY = "replay"

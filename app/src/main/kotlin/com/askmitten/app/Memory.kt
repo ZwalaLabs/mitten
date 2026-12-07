@@ -74,9 +74,59 @@ object Memory {
             t.any { !it.isLetterOrDigit() && it != '\'' && it != '’' } || (t.length >= 4 && t.all { it.isUpperCase() })
     }
 
+    private val phoneNumber = Regex("^\\+?[\\d\\s()-]+$")
+
+    // An SMS from an unsaved number has that number as its title; it names the sender and is no secret.
+    // Codes run up to 8 digits, so a title needs 7 or more, and a bare 7 or 8 needs a +, space, dash or bracket too.
+    fun phoneShaped(title: String): Boolean {
+        val t = title.trim()
+        val digits = t.count { it.isDigit() }
+        return phoneNumber.matches(t) && digits >= 7 && (digits > 8 || t.any { !it.isDigit() })
+    }
+
+    // A notification's title and text, with a phone-number title left out of the check.
+    fun leaks(title: String, text: String): Boolean = leaks(if (phoneShaped(title)) text else "$title $text")
+
     fun leaks(text: String): Boolean =
         card.containsMatchIn(text) || number.containsMatchIn(text) ||
             given.findAll(text).any { codeLike(it.groups[1]?.value ?: it.groups[2]?.value ?: "") }
+
+    private val keyWord = Regex(
+        "(?<!\\p{L})(?:codes?|otps?|pins?|passwords?|passcodes?|pwd|cvvs?|verification|verify|passwort|mot de passe|contraseña|senha|" +
+            "código|codice|kod|clave|tan|पासवर्ड|ओटीपी|कोड)(?!\\p{L})",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // Whether a text names a code or password anywhere, whatever is next to the word.
+    fun keyword(text: String): Boolean = keyWord.containsMatchIn(text)
+
+    const val CODE_HIDDEN = "(code hidden: the user didn't ask for it)"
+
+    // Code-shaped values out, the rest kept: card numbers, 4 to 8 digit groups, and code-like words after "code:" or "password is".
+    fun maskCodes(text: String): String {
+        val s = given.replace(text) { m ->
+            val g = m.groups[1] ?: m.groups[2]
+            if (g == null || !codeLike(g.value)) m.value
+            else {
+                val tail = g.value.length - g.value.trimEnd('.', ',', '!', '?', ';', ':', ')', '"', '\'').length
+                m.value.substring(0, g.range.first - m.range.first) + CODE_HIDDEN + m.value.substring(g.range.last + 1 - tail - m.range.first)
+            }
+        }
+        val t = card.replace(s, CODE_HIDDEN)
+        val dates = date.findAll(t).map { it.range }.toList()
+        return number.replace(t) { m ->
+            val r = m.range
+            if (dates.any { r.first >= it.first && r.last <= it.last } || amount(t, r)) m.value else CODE_HIDDEN
+        }
+    }
+
+    private val date = Regex("(?<!\\d)\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{2,4}(?!\\d)|(?<!\\d)\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}(?!\\d)")
+    private val currency = Regex("(?:rs\\.?|inr|usd|eur|gbp|aed|sgd|[₹$€£¥])\\s*$", RegexOption.IGNORE_CASE)
+
+    // "Rs 1500.00 debited" is an amount the user may ask about, not a code.
+    private fun amount(t: String, r: IntRange): Boolean =
+        currency.containsMatchIn(t.substring(maxOf(0, r.first - 5), r.first)) ||
+            (r.last + 2 < t.length && t[r.last + 1] in ".," && t[r.last + 2].isDigit())
 
     private val link = Regex("(?<![\\w@.])(?:[a-z][a-z0-9+.-]*://\\S+|www\\.\\S+|[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.[a-z]{2,}[/?]\\S*)", RegexOption.IGNORE_CASE)
     private val scheme = Regex("^([a-z][a-z0-9+.-]*)://", RegexOption.IGNORE_CASE)

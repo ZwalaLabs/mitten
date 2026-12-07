@@ -14,7 +14,8 @@ import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 object Schedules {
-    const val GRAMMAR = "use one of: daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM, every Nd HH:MM [from YYYY-MM-DD], once HH:MM, once YYYY-MM-DD HH:MM (24-hour, phone's local time)"
+    const val GRAMMAR_EVERY = "use one of: daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM, every Nd HH:MM [from YYYY-MM-DD] (24-hour, phone's local time); for a single time use phone once \"HH:MM\" \"task\""
+    const val GRAMMAR_ONCE = "use HH:MM for the next time it comes round, or YYYY-MM-DD HH:MM (24-hour, phone's local time)"
     private const val MAX_SCHEDULES = 20
 
     class Last(val at: Long, val title: String, val text: String)
@@ -29,7 +30,10 @@ object Schedules {
         val last: Last? = null,
         // The latest due time already started, missed or skipped, so a later check never repeats it.
         val handled: String? = null,
-    )
+    ) {
+        // A one-time task, which the user sees apart from a routine; the spec is the only place that says which.
+        val once get() = parse(spec) is When.Once
+    }
 
     sealed class When(val time: LocalTime) {
         class Days(val days: Set<DayOfWeek>, time: LocalTime) : When(time)
@@ -76,7 +80,7 @@ object Schedules {
             else -> "Every " + w.days.sorted().joinToString(", ") { it.name.lowercase().replaceFirstChar(Char::uppercase) } + " at ${clock(w.time)}"
         }
         is When.Every -> if (w.n == 1) "Every day at ${clock(w.time)}" else "Every ${w.n} days at ${clock(w.time)}"
-        is When.Once -> "Once, " + (w.date?.let { it.format(DateTimeFormatter.ofPattern("EEE d MMM")) + " at " } ?: "at ") + clock(w.time)
+        is When.Once -> (w.date?.let { it.format(DateTimeFormatter.ofPattern("EEE d MMM")) + " at " } ?: "At ") + clock(w.time)
     }
 
     // The first due moment strictly after `after`; null once a one-time schedule has passed.
@@ -97,14 +101,16 @@ object Schedules {
             .takeIf { it.isAfter(after) }
     }
 
+    // phone every still takes "once …" from prompts written before phone once existed; it saves a one-time task.
     // What the user approves: the spec pinned to dates, so what runs is exactly what was shown.
     class Plan(val spec: String, val anchor: LocalDate?, val first: LocalDateTime, val text: String)
 
     private val DAY = DateTimeFormatter.ofPattern("EEE d MMM")
 
-    fun resolve(ctx: Context, spec: String, now: LocalDateTime = now()): Any {
-        val w = parse(spec) ?: return "error: can't read \"$spec\"; $GRAMMAR"
-        if (load(ctx).size >= MAX_SCHEDULES) return "error: there are already $MAX_SCHEDULES schedules; remove one first"
+    fun resolve(ctx: Context, spec: String, once: Boolean = false, now: LocalDateTime = now()): Any {
+        val w = parse(spec)?.takeIf { !once || it is When.Once }
+            ?: return if (once) "error: can't read \"${spec.removePrefix("once ")}\"; $GRAMMAR_ONCE" else "error: can't read \"$spec\"; $GRAMMAR_EVERY"
+        if (load(ctx).size >= MAX_SCHEDULES) return "error: $MAX_SCHEDULES one-time tasks and routines are saved already; cancel one first"
         return when (w) {
             is When.Every -> {
                 val anchor = w.from ?: next(When.Every(1, w.time), null, now)!!.toLocalDate()
@@ -166,6 +172,9 @@ object Schedules {
 
     fun now(): LocalDateTime = LocalDateTime.now(ZoneId.systemDefault())
 
+    fun soonest(ctx: Context): Pair<Schedule, LocalDateTime>? =
+        load(ctx).mapNotNull { s -> nextOf(s)?.let { s to it } }.minByOrNull { it.second }
+
     fun nextOf(s: Schedule, after: LocalDateTime = now()): LocalDateTime? =
         if (s.paused) null else parse(s.spec)?.let { next(it, s.anchor?.let(LocalDate::parse), after) }
 
@@ -196,18 +205,18 @@ object Schedules {
                 .also { save(ctx, load(ctx) + it) }
         }
         Scheduler.plan(ctx)
-        return "saved schedule ${s.id}: ${describe(s)}: ${s.task}\n" + list(ctx)
+        return "saved ${Wording.noun(s)} ${s.id}: ${describe(s)}: ${s.task}\n" + SavedTasks.list(ctx)
     }
 
     fun remove(ctx: Context, id: String): String {
         synchronized(this) {
             val list = load(ctx)
-            if (list.none { it.id == id }) return "error: no schedule $id"
+            if (list.none { it.id == id }) return "error: nothing saved has id $id; run `phone saved`"
             save(ctx, list.filter { it.id != id })
         }
         Prefs.markDeleted(ctx, "schedule:$id")
         Scheduler.plan(ctx)
-        return "removed\n" + list(ctx)
+        return "cancelled\n" + SavedTasks.list(ctx)
     }
 
     fun setPaused(ctx: Context, id: String, paused: Boolean) {
@@ -223,27 +232,37 @@ object Schedules {
             val s = list.firstOrNull { it.id == id } ?: return
             val last = Last(System.currentTimeMillis(), title, text.take(500))
             // A one-time schedule is done once it has run or been missed.
-            save(ctx, if (parse(s.spec) is When.Once) list.filter { it.id != id } else list.map { if (it.id == id) it.copy(last = last) else it })
+            save(ctx, if (s.once) list.filter { it.id != id } else list.map { if (it.id == id) it.copy(last = last) else it })
             s
         }
         // A run reports itself; a schedule that never ran would otherwise vanish without a word.
         if (title == "Missed" || title == "Skipped") {
             Agent.notifyUser(ctx, Agent.ID_MISSED + (s.id.hashCode() and 0xfff), "$title: ${s.task}", text, emptyList())
-            Runs.missed(ctx, s.id, s.task, text)
+            Runs.missed(ctx, if (s.once) RunSource.ONCE else RunSource.ROUTINE, s.id, s.task, text)
         }
         Scheduler.plan(ctx)
-        // The outcome lands after the run's own change notice, so an open routines page would otherwise keep the old one.
+        // The outcome lands after the run's own change notice, so an open on-my-own page would otherwise keep the old one.
         Agent.onChange?.invoke()
     }
 
-    fun list(ctx: Context): String {
-        val list = load(ctx)
-        if (list.isEmpty()) return "(no schedules)"
+    fun lines(ctx: Context, once: Boolean): List<String> {
         val f = DateTimeFormatter.ofPattern("EEE d MMM H:mm")
-        return list.joinToString("\n") { s ->
+        return load(ctx).filter { it.once == once }.map { s ->
             val next = nextOf(s)?.format(f) ?: "never"
             "${s.id}. ${describe(s)}: ${s.task}" + (if (s.paused) " (paused)" else " · next $next") +
                 (s.last?.let { " · last: ${it.title}" } ?: "")
         }
     }
+}
+
+// One-time tasks, routines and rules together: what phone saved lists and the on-my-own page shows.
+object SavedTasks {
+    fun list(ctx: Context): String {
+        val parts = listOf("once" to Schedules.lines(ctx, true), "routines" to Schedules.lines(ctx, false), "rules" to Rules.lines(ctx))
+            .filter { it.second.isNotEmpty() }
+        if (parts.isEmpty()) return "(nothing saved)"
+        return parts.joinToString("\n") { (head, lines) -> "$head:\n" + lines.joinToString("\n") }
+    }
+
+    fun on(ctx: Context) = Schedules.load(ctx).count { !it.paused } + Rules.load(ctx).count { !it.paused }
 }

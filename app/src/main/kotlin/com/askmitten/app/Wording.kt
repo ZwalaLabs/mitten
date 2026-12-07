@@ -13,8 +13,8 @@ import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 
-// Words for schedules and rules, which the user sees as one thing: a routine.
-object Routines {
+// Words for one-time tasks, routines and rules, and the clock and day words the screens share.
+object Wording {
     enum class Tone { PLAIN, GOOD, EMBER }
 
     private val WEEKDAYS = setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY)
@@ -48,11 +48,17 @@ object Routines {
             else -> w.days.sorted().joinToString(", ") { short(it) }
         }
         is Schedules.When.Every -> if (w.n == 1) "every day" else "every ${w.n} days"
-        is Schedules.When.Once -> "once" + (w.date?.let { ", " + it.format(DateTimeFormatter.ofPattern("d MMM")).lowercase() } ?: "")
+        is Schedules.When.Once -> w.date?.let { day(it) } ?: "once"
     }
 
+    // "today at 6:00 pm" for a one-time task, "every day at 7:00 am" for a routine.
     fun spoken(ctx: Context, s: Schedules.Schedule): String =
         Schedules.parse(s.spec)?.let { repeat(it) + " at " + clockText(ctx, it.time) } ?: s.spec
+
+    fun noun(s: Schedules.Schedule) = if (s.once) "one-time task" else "routine"
+
+    // What a schedule's kind looks like in a caption: "once", or how often a routine repeats.
+    fun label(s: Schedules.Schedule) = if (s.once) "once" else Schedules.parse(s.spec)?.let(::repeat) ?: s.spec
 
     fun running(s: Schedules.Schedule) = Agent.running && Agent.origin == Scheduler.ORIGIN + s.id
 
@@ -76,6 +82,7 @@ object Routines {
     fun status(s: Schedules.Schedule): Pair<String, Tone> {
         if (s.paused) return "paused" to Tone.PLAIN
         if (running(s)) return "running now" to Tone.PLAIN
+        if (s.once) return "just this once" to Tone.PLAIN
         val next = Schedules.nextOf(s)?.let { "next " + day(it.toLocalDate()) }
         val last = s.last?.takeIf { today(it.at) } ?: return (next ?: "") to Tone.PLAIN
         return when (last.title) {
@@ -87,14 +94,9 @@ object Routines {
         }
     }
 
-    fun appName(r: Triggers.Rule) = if (r.pkg == "*") "any app" else r.app
+    fun appName(r: Rules.Rule) = if (r.pkg == "*") "any app" else r.app
 
-    fun match(r: Triggers.Rule) = if (r.match.isNotEmpty()) "says “${r.match}”" else "any message"
+    fun match(r: Rules.Rule) = if (r.match.isNotEmpty()) "says “${r.match}”" else "any message"
 
-    fun spoken(r: Triggers.Rule) = "when ${appName(r)} " + if (r.match.isNotEmpty()) "says “${r.match}”" else "sends anything"
-
-    fun soonest(ctx: Context): Pair<Schedules.Schedule, LocalDateTime>? =
-        Schedules.load(ctx).mapNotNull { s -> Schedules.nextOf(s)?.let { s to it } }.minByOrNull { it.second }
-
-    fun on(ctx: Context) = Schedules.load(ctx).count { !it.paused } + Triggers.load(ctx).count { !it.paused }
+    fun spoken(r: Rules.Rule) = "when ${appName(r)} " + if (r.match.isNotEmpty()) "says “${r.match}”" else "sends anything"
 }

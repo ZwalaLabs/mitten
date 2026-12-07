@@ -18,7 +18,7 @@ object Prefs {
 
     private const val ASK_FIRST = "ask_first"
 
-    // Off by default: Mitten sends, deletes, changes and runs routines without asking. On, it asks first as it used to.
+    // Off by default: Mitten sends, deletes, changes and runs rules without asking. On, it asks first as it used to.
     fun askFirst(ctx: Context) = prefs(ctx).getBoolean(ASK_FIRST, false)
 
     fun setAskFirst(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(ASK_FIRST, on).apply()
@@ -39,12 +39,12 @@ object Prefs {
 
     fun inApp(ctx: Context) = engine(ctx) != TERMUX
 
-    // The last few routines the user deleted, as "schedule:ID" or "rule:TASK", so Home stops quoting their runs.
+    // The last few one-time tasks, routines and rules the user deleted, as "schedule:ID" or "rule:TASK", so Home stops quoting their runs.
     fun deleted(ctx: Context): List<String> = runCatching {
         JSONArray(prefs(ctx).getString(DELETED, "[]")).let { a -> (0 until a.length()).map { a.getString(it) } }
     }.getOrElse { emptyList() }
 
     @Synchronized
     fun markDeleted(ctx: Context, key: String) =
-        prefs(ctx).edit().putString(DELETED, JSONArray(RunLog.forget(deleted(ctx), key)).toString()).apply()
+        prefs(ctx).edit().putString(DELETED, JSONArray(RunLog.addGone(deleted(ctx), key)).toString()).apply()
 }

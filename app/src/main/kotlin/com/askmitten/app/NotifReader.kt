@@ -2,6 +2,11 @@ package com.askmitten.app
 
 import android.app.Notification
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import java.text.SimpleDateFormat
@@ -11,15 +16,51 @@ import java.util.Locale
 class NotifReader : NotificationListenerService() {
     companion object {
         private const val KEEP = 50
-        private class Seen(val line: String, val sig: String)
+        // Android flagged it sensitive and Mitten read its words from the accessibility event: keyed when it names a code or
+        // password anywhere, plain is the line with code-shaped values hidden.
+        private class Seen(val line: String, val sig: String, val leaks: Boolean, val keyed: Boolean = false, val plain: String? = null)
         private val recent = LinkedHashMap<String, Seen>()
 
         @Volatile
         var connected = false
 
+        // Calls ringing or going on, any app's, so the answer of a task nobody watched never covers one; this sees silent and internet calls too.
+        private val calls = HashMap<String, StatusBarNotification>()
+
+        fun inCall() = synchronized(calls) { calls.isNotEmpty() }
+
+        // A call someone is on, as opposed to one still ringing.
+        fun talking() = synchronized(calls) { calls.values.any { live(it.notification) } }
+
+        // A ringing call's notification opens full screen; an answered one doesn't.
+        private fun live(n: Notification): Boolean {
+            if (Build.VERSION.SDK_INT >= 34) {
+                val type = n.extras.getInt(Notification.EXTRA_CALL_TYPE, 0)
+                if (type != 0) return type == Notification.CallStyle.CALL_TYPE_ONGOING
+            }
+            return n.fullScreenIntent == null
+        }
+
+        // A call's own notification carries a hang-up button that works whatever is on screen.
+        fun hangUp(): Boolean {
+            val live = synchronized(calls) { calls.values.filter { live(it.notification) } }
+            return live.any { sbn ->
+                val a = sbn.notification.actions?.firstOrNull { Gate.endsCall(it.title?.toString(), null) } ?: return@any false
+                runCatching { a.actionIntent.send() }.isSuccess
+            }
+        }
+
+        private fun call(sbn: StatusBarNotification, on: Boolean) = synchronized(calls) {
+            // A missed call keeps the category but is neither ongoing nor full-screen, and must not count as a call.
+            val n = sbn.notification
+            if (on && n.category == Notification.CATEGORY_CALL && (sbn.isOngoing || n.fullScreenIntent != null)) calls[sbn.key] = sbn else calls.remove(sbn.key)
+        }
+
         const val HIDDEN = "(Android hides this text from apps like Mitten because it looks like a one-time code or other sensitive content; " +
             "the notification shade shows it: phone notifications, then phone screen)"
         const val HIDDEN_FOR_RULES = "(hidden by Android)"
+        // A task that didn't ask for a code isn't pointed at the shade to find one.
+        private const val UNASKED = "(Android hides this text because it looks like a one-time code or other sensitive content; the user didn't ask for a code, so leave it hidden)"
         private const val REDACTED_EN = "Sensitive notification content hidden"
 
         private fun flat(s: String) = s.replace(Regex("\\s+"), " ").trim()
@@ -33,60 +74,123 @@ class NotifReader : NotificationListenerService() {
             if (hidden) "$app|hidden|$`when`" else "$app|$title|${text.take(300)}"
 
         fun line(time: String, app: String, title: String, text: String, placeholder: String?): String =
-            if (redacted(title, text, app, placeholder)) "$time $app | $HIDDEN" else "$time $app | $title | ${text.take(300)}"
+            if (redacted(title, text, app, placeholder)) "$time $app | $HIDDEN" else "$time $app | ${title.take(300)} | ${text.take(300)}"
 
-        // A routine's run reads notifications nobody is watching it read, so anything that looks like a secret is left out of it.
-        fun list(limit: Int, mask: Boolean = false): String = synchronized(recent) {
+        // A run nobody started just now reads notifications nobody is watching it read, so anything that looks like a secret is left out of it.
+        // reveal: the user's own task asks for a code, so a line Android hid comes whole.
+        fun list(limit: Int, mask: Boolean = false, reveal: Boolean = false): String = synchronized(recent) {
             if (!connected) return "error: notification access is off for Mitten"
             if (recent.isEmpty()) return "(no notifications yet)"
             recent.values.reversed().take(limit).joinToString("\n") {
-                // Android's own hint sends the reader to the shade, which a routine must not open for a code.
-                if (!mask) it.line
-                else if (it.line.endsWith(HIDDEN) || Memory.leaks(it.line)) it.line.substringBefore(" | ") + " | $MASKED"
+                // Android's own hint sends the reader to the shade, which such a run must not open for a code.
+                if (!mask) (if (reveal) it.line else it.plain ?: if (it.line.endsWith(HIDDEN)) it.line.removeSuffix(HIDDEN) + UNASKED else it.line)
+                else if (it.line.endsWith(HIDDEN) || it.leaks || it.keyed) it.line.substringBefore(" | ") + " | $MASKED"
                 else Memory.hideLinks(it.line)
             }
         }
 
-        private const val MASKED = "(hidden from routines: it looks like a password, code or card number)"
+        private const val MASKED = "(hidden in a task the user isn't watching: it looks like a password, code or card number)"
+
+        // Android 15 can give this listener a placeholder for a notification it judges sensitive (on some phones every SMS),
+        // while the accessibility event for the same notification carries its words; MittenService passes those here.
+        // Both run on the main thread. A placeholder waits this long for its words before it counts as hidden.
+        private const val REVEAL_MS = 1500L
+        // Words are matched by app and post time, so they are used once and soon, never for a later notification.
+        private const val SHOWN_MS = 5000L
+        private class Shown(val title: String, val text: String, val at: Long)
+        private val shown = LinkedHashMap<String, Shown>()
+        // Words recovered for a notification, by its key: a silent re-post of it (same key, same time) sends no event of its own.
+        private val kept = LinkedHashMap<String, Pair<Long, Shown>>()
+        private val waiting = HashMap<String, StatusBarNotification>()
+        private val main = Handler(Looper.getMainLooper())
+        private var reader: NotifReader? = null
+
+        private fun shownKey(pkg: String, n: Notification) = "$pkg|${n.`when`}"
+
+        fun shown(pkg: String, n: Notification) {
+            if (n.`when` <= 0) return
+            val (title, text) = words(n)
+            if (text.isEmpty()) return
+            val k = shownKey(pkg, n)
+            shown[k] = Shown(title, text, SystemClock.elapsedRealtime())
+            while (shown.size > 20) shown.remove(shown.keys.first())
+            waiting.remove(k)?.let { reader?.remember(it, fire = true) }
+        }
+
+        // Title and text, falling back to the conversation title, the newest MessagingStyle message and InboxStyle lines.
+        private fun words(n: Notification): Pair<String, String> {
+            val e = n.extras
+            fun cs(k: String) = e.getCharSequence(k)?.toString()?.let(::flat)?.takeIf { it.isNotEmpty() }
+            val title = cs(Notification.EXTRA_TITLE) ?: cs(Notification.EXTRA_CONVERSATION_TITLE).orEmpty()
+            @Suppress("DEPRECATION")
+            val message = e.getParcelableArray(Notification.EXTRA_MESSAGES)?.lastOrNull()?.let { (it as? Bundle)?.getCharSequence("text") }
+            val lines = e.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString(" · ")
+            val text = cs(Notification.EXTRA_BIG_TEXT) ?: cs(Notification.EXTRA_TEXT) ?: listOfNotNull(message, lines).map { flat(it.toString()) }.firstOrNull { it.isNotEmpty() }
+            return title to text.orEmpty()
+        }
     }
 
     override fun onListenerConnected() {
         connected = true
-        runCatching { activeNotifications }.getOrNull()?.sortedBy { it.postTime }?.forEach { remember(it) }
+        reader = this
+        synchronized(calls) { calls.clear() }
+        runCatching { activeNotifications }.getOrNull()?.sortedBy { it.postTime }?.forEach { call(it, true); remember(it) }
     }
 
     override fun onListenerDisconnected() {
         connected = false
+        reader = null
+        synchronized(calls) { calls.clear() }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        call(sbn, true)
         remember(sbn, fire = true)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        kept.remove(sbn.key)
+        call(sbn, false)
         synchronized(recent) { recent.remove(sbn.key) }
     }
 
-    private fun remember(sbn: StatusBarNotification, fire: Boolean = false) {
+    private fun remember(sbn: StatusBarNotification, fire: Boolean = false, late: Boolean = false) {
         val n = sbn.notification
         if (sbn.packageName == packageName || sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
-        val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = (n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: n.extras.getCharSequence(Notification.EXTRA_TEXT))
-            ?.toString().orEmpty().replace(Regex("\\s+"), " ").trim()
+        var (title, text) = words(n)
         if (title.isEmpty() && text.isEmpty()) return
         val time = SimpleDateFormat("HH:mm", Locale.US).format(Date(sbn.postTime))
         val app = appLabel(sbn.packageName)
         val placeholder = placeholder()
+        val k = shownKey(sbn.packageName, n)
+        var recovered = false
+        if (redacted(title, text, app, placeholder) && n.`when` > 0) {
+            val real = shown.remove(k)?.takeIf { SystemClock.elapsedRealtime() - it.at < SHOWN_MS }
+                ?.also { kept[sbn.key] = n.`when` to it; while (kept.size > KEEP) kept.remove(kept.keys.first()) }
+                ?: kept[sbn.key]?.takeIf { it.first == n.`when` }?.second
+            if (real != null) {
+                title = real.title
+                text = real.text
+                recovered = true
+            } else if (fire && !late) {
+                if (waiting.put(k, sbn) == null) main.postDelayed({ waiting.remove(k)?.let { remember(it, fire = true, late = true) } }, REVEAL_MS)
+                return
+            }
+        }
         val hidden = redacted(title, text, app, placeholder)
+        // A code Android hid stays out of rule runs whenever its words name one, even if it isn't shaped like one.
+        val keyed = recovered && (Memory.keyword(title) || Memory.keyword(text))
         val line = line(time, app, title, text, placeholder)
         val sig = signature(app, title, text, hidden, n.`when`.takeIf { it > 0 } ?: sbn.postTime)
         val changed = synchronized(recent) {
             val old = recent.remove(sbn.key)
-            recent[sbn.key] = Seen(line, sig)
+            val leaks = Memory.leaks(title, text) || Memory.leaks(app)
+            recent[sbn.key] = if (!recovered) Seen(line, sig, leaks)
+            else Seen(line, sig, leaks, keyed, line(time, app, if (Memory.phoneShaped(title)) title else Memory.maskCodes(title), Memory.maskCodes(text), placeholder))
             while (recent.size > KEEP) recent.remove(recent.keys.first())
             old?.sig != sig
         }
-        if (fire && changed) Triggers.check(this, sbn.packageName, app, title, if (hidden) HIDDEN_FOR_RULES else text)
+        if (fire && changed) Rules.check(this, sbn.packageName, app, title, if (hidden || keyed) HIDDEN_FOR_RULES else text)
     }
 
     // Read on every notification, so a language change is picked up.

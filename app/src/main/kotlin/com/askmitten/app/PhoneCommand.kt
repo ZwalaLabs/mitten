@@ -16,10 +16,13 @@ object PhoneCommand {
     const val NO_SHELL = "there is no shell here: `\$(…)` and backticks are not run; write the value itself"
     const val MAX_WAIT_S = 60
 
+    private val CALL_ASKS = setOf("call", "join")
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "type", "swipe", "back", "home", "recents",
-        "notifications", "key", "open", "do", "intent", "link", "notifs", "ask", "when", "rules", "remember", "forget",
-        "every", "schedules", "unschedule", "done", "wait", "help",
+        "notifications", "key", "open", "do", "intent", "link", "notifs", "ask", "when", "once", "every", "saved", "cancel",
+        "remember", "done", "wait", "help",
+        // Old verbs, kept working but no longer taught.
+        "rules", "schedules", "unschedule",
     )
 
     fun parse(command: String): Call {
@@ -105,7 +108,7 @@ object PhoneCommand {
         fun route(path: String, vararg pairs: Pair<String, String>) = Call.Route(path, pairs.toList())
         val n = args.size
         return when (val verb = args[0]) {
-            "screen", "apps", "brief", "ping", "rules", "schedules" -> route("/$verb")
+            "screen", "apps", "brief", "ping", "saved", "rules", "schedules" -> route("/$verb")
             "skill" -> route("/skill", "name" to arg(2))
             "tap" -> route("/tap", "sel" to arg(2))
             "tapxy" -> route("/tapxy", "x" to arg(2), "y" to arg(3))
@@ -119,11 +122,12 @@ object PhoneCommand {
             "intent" -> Call.Route("/intent", listOf("action" to arg(2)) + from(3).map { "a" to it })
             "link" -> route("/link", "url" to arg(2))
             "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
-            "ask" -> route("/ask", "q" to rest(2))
+            "ask" -> if (n >= 3 && arg(2) in CALL_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3)) else route("/ask", "q" to rest(2))
             "when" -> route("/when", "app" to arg(2), "match" to arg(3), "task" to rest(4))
             "remember" -> route("/remember", "text" to rest(2))
-            "forget" -> route("/forget", "n" to arg(2))
+            "once" -> route("/once", "when" to arg(2), "task" to rest(3))
             "every" -> route("/every", "when" to arg(2), "task" to rest(3))
+            "cancel" -> route("/cancel", "id" to arg(2))
             "unschedule" -> route("/unschedule", "id" to arg(2))
             "done" -> Call.Done(rest(2))
             "wait" -> {
@@ -161,15 +165,16 @@ phone link URL          open a web or app link
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, newest first (default 15)
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
-phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
-phone rules             list saved rules
-phone remember "fact"   offer to remember a fact the user asked you to keep; returns at once, the user decides
-phone forget N          delete rule N (asks the user; waits up to 3 minutes)
-phone every "WHEN" "task"   save a schedule that runs the task by itself at that time; WHEN is one of:
+phone ask call "NAME"   ask before a tap that starts a call (phone ask join "MEETING" before joining one); Mitten words it
+phone once "WHEN" "task"    save a one-time task: it runs the task by itself once, then it is gone;
+                        WHEN is HH:MM (the next one) or YYYY-MM-DD HH:MM (24-hour, local time)
+phone every "WHEN" "task"   save a routine: it runs the task by itself each time; WHEN is one of:
                         daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM,
-                        every Nd HH:MM, once HH:MM, once YYYY-MM-DD HH:MM (24-hour, local time)
-phone schedules         list schedules with their ids, next run and last result
-phone unschedule ID     delete schedule ID
+                        every Nd HH:MM [from YYYY-MM-DD] (24-hour, local time)
+phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
+phone saved             list one-time tasks, routines and rules with their ids, next run and last result
+phone cancel ID         delete the one-time task, routine or rule with that id
+phone remember "fact"   offer to remember a fact the user asked you to keep; returns at once, the user decides
 phone wait N            wait N seconds (up to 60), then print the screen
 Every action prints the new screen. Element numbers change after each action.
 A label matches exactly (any case); a part of a label matches only if one element has it."""

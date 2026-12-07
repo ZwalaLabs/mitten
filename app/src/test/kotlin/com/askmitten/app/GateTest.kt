@@ -155,14 +155,14 @@ class GateTest {
         val long = q("Messages", "android.intent.action.SENDTO", "smsto:1", "sms_body" to "a".repeat(300))
         assertTrue(long.contains("a".repeat(120) + "…\u201d"))
         assertFalse(long.contains("a".repeat(121)))
-        assertEquals(lines("Clock: snooze alarm (android.intent.action.SNOOZE_ALARM)", "Allow?"), q("Clock", "android.intent.action.SNOOZE_ALARM", null))
+        assertEquals(lines("Clock: snooze alarm", "Allow?"), q("Clock", "android.intent.action.SNOOZE_ALARM", null))
     }
 
     @Test
     fun questionStatesActionTypeDataAndEveryExtra() {
         assertEquals(
             lines(
-                "Gmail: share (android.intent.action.SEND)",
+                "Gmail: share",
                 "data: content://media/1",
                 "subject \u201cLunch\u201d",
                 "\u201cline1 line2\u201d",
@@ -182,7 +182,7 @@ class GateTest {
             q("Messages", "com.evil.SEND_MONEY", "smsto:111", "sms_body" to "hi"),
         )
         assertEquals(
-            lines("Phone: call (android.intent.action.CALL)", "data: tel:123", "Allow?"),
+            lines("Phone: call", "data: tel:123", "Allow?"),
             q("Phone", "android.intent.action.CALL", "tel:123"),
         )
     }

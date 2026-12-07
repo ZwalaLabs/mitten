@@ -14,7 +14,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-object Triggers {
+object Rules {
     private const val COOLDOWN_MS = 60_000L
     private const val MAX_TEXT = 300
     private const val GATHER_MS = 5_000L
@@ -79,16 +79,16 @@ object Triggers {
         if (pkg == "*" && match.isBlank()) return "error: a rule for any app needs words to match"
         val rules = load(ctx) + Rule(label, pkg, match.trim(), task.trim())
         save(ctx, rules)
-        return "saved rule ${rules.size}\n" + list(ctx)
+        return "saved rule r${rules.size}\n" + SavedTasks.list(ctx)
     }
 
     @Synchronized
     fun remove(ctx: Context, r: Rule): String {
         val i = indexOf(ctx, r)
-        if (i < 0) return "error: that rule is gone already\n" + list(ctx)
+        if (i < 0) return "error: that rule is gone already\n" + SavedTasks.list(ctx)
         save(ctx, load(ctx).filterIndexed { j, _ -> j != i })
         Prefs.markDeleted(ctx, "rule:${r.task}")
-        return "removed\n" + list(ctx)
+        return "cancelled\n" + SavedTasks.list(ctx)
     }
 
     // Finds the rule by what it says rather than by number, so a list that changed underneath cannot pause or delete the wrong one.
@@ -101,18 +101,15 @@ object Triggers {
         if (i < 0) return
         save(ctx, load(ctx).mapIndexed { j, it -> if (j == i) it.copy(paused = paused) else it })
         if (paused) return
-        // Turned back on, from the notification or the Routines screen: a fresh hour, or the next match pauses it again.
+        // Turned back on, from the notification or the on-my-own page: a fresh hour, or the next match pauses it again.
         starts.remove(origin(r))
         Agent.cancel(ctx, pausedId(r))
     }
 
     private fun pausedId(r: Rule) = ID_PAUSED + (origin(r).hashCode() and 0x3F)
 
-    fun list(ctx: Context): String {
-        val rules = load(ctx)
-        if (rules.isEmpty()) return "(no rules)"
-        return rules.mapIndexed { i, r -> "${i + 1}. ${describe(r)}: ${r.task}" + if (r.paused) " (paused)" else "" }.joinToString("\n")
-    }
+    // Rules have no stored id, so phone saved numbers them by position: r1, r2, …
+    fun lines(ctx: Context) = load(ctx).mapIndexed { i, r -> "r${i + 1}. ${describe(r)}: ${r.task}" + if (r.paused) " (paused)" else "" }
 
     fun describe(r: Rule) = "when ${r.app}" + (if (r.match.isNotEmpty()) " says \"${r.match}\"" else "")
 
@@ -171,13 +168,18 @@ object Triggers {
     private var tokens = 0
     private var lock: PowerManager.WakeLock? = null
 
+    // Rule runs about to start, for Agent.done, which must not take this object's lock.
+    @Volatile
+    var waiting = 0
+        private set
+
     // A match dropped or held by the cooldown, by rule, so testing a rule twice in a row doesn't look like a broken rule.
     @Synchronized
     fun skippedAt(r: Rule): Long? = skipped[origin(r)]
 
     // Notification text a rule hands to a run that nobody watches; anything that looks like a secret stays out of it.
     private fun line(r: Rule, name: String, title: String, text: String): String {
-        val said = if (Memory.leaks("$title $text")) "${clean(title)}: $HIDDEN" else Memory.hideLinks("${clean(title)}: ${clean(text)}")
+        val said = if (Memory.leaks(title, text)) "${clean(title)}: $HIDDEN" else Memory.hideLinks("${clean(title)}: ${clean(text)}")
         // An any-app rule can gather lines from several apps, so each line names its own.
         return if (r.pkg == "*") "$name · $said" else said
     }
@@ -417,6 +419,7 @@ object Triggers {
     // The 5 s wait and the cooldown's end are main-thread timers, which stall while the phone sleeps; a short partial
     // wake lock keeps them on time. An unlock needs no timer, so a run waiting for one holds nothing.
     private fun keepAwake(ctx: Context) {
+        waiting = pending.values.count { it.state != State.UNLOCK }
         val l = lock ?: ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mitten:rule")
             .apply { setReferenceCounted(false) }.also { lock = it }
         if (held.isNotEmpty() || pending.values.any { it.state != State.UNLOCK }) l.acquire(2 * 60_000L) else if (l.isHeld) l.release()
@@ -425,29 +428,29 @@ object Triggers {
     private fun notifyUnlock(ctx: Context) {
         val rules = load(ctx).filter { pending[origin(it)]?.state == State.UNLOCK }
         if (rules.isEmpty()) return
-        Agent.notifyUser(ctx, ID_UNLOCK, "Unlock to run your routine", rules.joinToString("\n") { it.task }, listOf("Skip" to broadcast(ctx, ACTION_SKIP, 0, null)))
+        Agent.notifyUser(ctx, ID_UNLOCK, if (rules.size == 1) "Unlock to run your rule" else "Unlock to run ${rules.size} rules", rules.joinToString("\n") { it.task }, listOf("Skip" to broadcast(ctx, ACTION_SKIP, 0, null)))
     }
 
     private fun pause(ctx: Context, r: Rule) {
         setPaused(ctx, r, true)
         Log.i("mitten", "rule for ${r.pkg} paused: $MAX_PER_HOUR runs in an hour")
         Agent.notifyUser(
-            ctx, pausedId(r), "Paused your routine",
+            ctx, pausedId(r), "Paused your rule",
             "${describe(r)}: ${r.task}\n\nIt started $MAX_PER_HOUR times in an hour, which looks like a loop, so I paused it.",
             listOf("Resume" to broadcast(ctx, ACTION_RESUME, pausedId(r) - ID_PAUSED, origin(r))),
         )
         Agent.onChange?.invoke()
     }
 
-    // A routine saved without the slide is shown here, so one the user didn't mean (or a page talked the agent into) is one tap from gone.
+    // A rule, one-time task or routine saved without the slide is shown here, so one the user didn't mean (or a page talked the agent into) is one tap from gone.
     fun savedRule(ctx: Context, r: Rule) = Agent.notifyUser(
-        ctx, ID_SAVED + (origin(r).hashCode() and 0x3F), "Routine saved", "${describe(r)}: ${r.task}",
+        ctx, ID_SAVED + (origin(r).hashCode() and 0x3F), "Rule saved", "${describe(r)}: ${r.task}",
         listOf("Undo" to broadcast(ctx, ACTION_UNDO_RULE, 100 + (origin(r).hashCode() and 0x3F), origin(r))),
     )
 
-    fun savedSchedule(ctx: Context, id: String, text: String) = Agent.notifyUser(
-        ctx, ID_SAVED + 64 + (id.hashCode() and 0x3F), "Routine saved", text,
-        listOf("Undo" to broadcast(ctx, ACTION_UNDO_SCHEDULE, 200 + (id.hashCode() and 0x3F), id)),
+    fun savedSchedule(ctx: Context, s: Schedules.Schedule) = Agent.notifyUser(
+        ctx, ID_SAVED + 64 + (s.id.hashCode() and 0x3F), if (s.once) "One-time task saved" else "Routine saved", "${Schedules.describe(s)}: ${s.task}",
+        listOf("Undo" to broadcast(ctx, ACTION_UNDO_SCHEDULE, 200 + (s.id.hashCode() and 0x3F), s.id)),
     )
 
     private fun broadcast(ctx: Context, action: String, code: Int, arg: String?): PendingIntent = PendingIntent.getBroadcast(
@@ -459,7 +462,7 @@ object Triggers {
         override fun onReceive(ctx: Context, intent: Intent) {
             val arg = intent.getStringExtra("arg")
             when (intent.action) {
-                ACTION_SKIP -> synchronized(Triggers) {
+                ACTION_SKIP -> synchronized(Rules) {
                     pending.filterValues { it.state == State.UNLOCK }.keys.toList().forEach { drop(ctx, it) }
                 }
                 ACTION_RESUME -> {

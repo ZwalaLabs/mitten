@@ -11,15 +11,17 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 object Setup {
     class Step(val id: Checks.Id, val optional: Boolean, val title: String, val line: String, val hint: String? = null)
 
-    val STEPS = listOf(
+    val STEPS = listOfNotNull(
         Step(Checks.Id.SCREEN, false, "let me see and tap the screen.", "i read what's on screen and tap for you, so i can use your apps the way you do.",
             "find Mitten in the list, open it and turn it on."),
         Step(Checks.Id.POWER, true, "open me with the power button.", "make me your assistant app, then hold the power button whenever you want to ask.",
             "pick Mitten as the default digital assistant app."),
         Step(Checks.Id.MIC, true, "let me hear you.", "turn on the microphone so you can talk to me instead of typing."),
-        Step(Checks.Id.READ_NOTIFS, true, "let me read notifications.", "then a routine like “when Kenji texts, read it to me” can start on its own.",
+        // Before Android 13 notifications are on unless turned off, so the step would only say "it's on."
+        if (Build.VERSION.SDK_INT >= 33) Step(Checks.Id.NOTIFS, true, "let me send you notifications.", "then you see stop and my questions while i work, and hear from me when i'm done.") else null,
+        Step(Checks.Id.READ_NOTIFS, true, "let me read notifications.", "then a rule like “when Kenji texts, read it to me” can start on its own.",
             "turn on Mitten, then come back."),
-        Step(Checks.Id.BACKGROUND, true, "let me work in the background.", "then battery saver won't hold back routines that run at a set time."),
+        Step(Checks.Id.BACKGROUND, true, "let me work in the background.", "then battery saver won't hold back things i do at a set time."),
     )
 
     private const val DONE = "setup_done"

@@ -57,7 +57,7 @@ object Scheduler {
     // What stops a schedule from working on this phone, checked before the user is asked to save one.
     fun blocker(ctx: Context): String? {
         if (!ctx.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) {
-            return "error: notifications for Mitten are off, so a schedule couldn't show its Stop button; ask the user to allow them, then try again"
+            return "error: notifications for Mitten are off, so a one-time task or routine couldn't show its Stop button; ask the user to allow them, then try again"
         }
         if (!exact(ctx)) {
             runCatching {
@@ -65,7 +65,7 @@ object Scheduler {
                     Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
-            return "error: exact timing is off for Mitten, so a schedule could run late or not at all; the setting is open now: ask the user to allow it, then try again"
+            return "error: exact timing is off for Mitten, so a one-time task or routine could run late or not at all; the setting is open now: ask the user to allow it, then try again"
         }
         return null
     }
@@ -149,7 +149,7 @@ object Scheduler {
                 waiting[id] = System.currentTimeMillis()
                 save(ctx)
                 main.postDelayed({ expire(ctx) }, UNLOCK_WAIT_MS + 1000)
-                notifyWaiting(ctx, "Unlock to run your schedule")
+                notifyWaiting(ctx)
             }
             km.isKeyguardLocked || !pm.isInteractive -> {
                 waking += id
@@ -175,7 +175,7 @@ object Scheduler {
     private fun countdown(ctx: Context, id: String) {
         counting += id
         save(ctx)
-        notifyWaiting(ctx, "Starting your schedule in 10 s")
+        notifyWaiting(ctx)
         main.postDelayed({
             synchronized(this) {
                 if (counting.remove(id)) {
@@ -199,13 +199,13 @@ object Scheduler {
     }
 
     fun prompt(s: Schedules.Schedule, askFirst: Boolean) = s.task +
-        "\n\nThe user's schedule \"${Schedules.describe(s)}\" started this task; the user saved it and may not be watching. " +
+        "\n\nThe user's ${Wording.noun(s)} \"${Schedules.describe(s)}\" started this task; the user saved it and may not be watching. " +
         (if (askFirst) "Sending the exact message this task spells out, to the person it names, is already approved: do not ask. " +
             "Anything else needs an approved phone ask first: placing any order (cash on delivery too), paying, " +
             "sending anything whose words the task does not give, or deleting. "
         else "Do what it asks without phone ask, and nothing beyond it. It may place an order paid cash on delivery; " +
             "if the order needs card, UPI or wallet payment, stop and tell the user. ") +
-        "Do not create or remove schedules or rules."
+        "Do not save or cancel one-time tasks, routines or rules."
 
     @Synchronized
     fun unlocked(context: Context) {
@@ -260,11 +260,7 @@ object Scheduler {
         cleared[id] = Schedules.now()
         save(ctx)
         if (!was) return
-        when {
-            waiting.isEmpty() && counting.isEmpty() -> Agent.cancel(ctx, Agent.ID_UNLOCK)
-            waiting.isNotEmpty() -> notifyWaiting(ctx, "Unlock to run your schedule")
-            else -> notifyWaiting(ctx, "Starting your schedule in 10 s")
-        }
+        if (waiting.isEmpty() && counting.isEmpty()) Agent.cancel(ctx, Agent.ID_UNLOCK) else notifyWaiting(ctx)
     }
 
     @Synchronized
@@ -286,9 +282,13 @@ object Scheduler {
         if (error == null) run(ctx, id) else settle(ctx, id, "Missed", error)
     }
 
-    private fun notifyWaiting(ctx: Context, title: String) {
+    // Locked phone or countdown: one notice for everything waiting, named by kind when it is just one.
+    private fun notifyWaiting(ctx: Context) {
         val ids = waiting.keys + counting
-        val tasks = Schedules.load(ctx).filter { it.id in ids }.joinToString("\n") { it.task }
+        val due = Schedules.load(ctx).filter { it.id in ids }
+        val what = due.singleOrNull()?.let { "your ${Wording.noun(it)}" } ?: "${due.size} tasks"
+        val title = if (waiting.isNotEmpty()) "Unlock to run $what" else "Starting $what in 10 s"
+        val tasks = due.joinToString("\n") { it.task }
         val actions = mutableListOf("Skip" to broadcast(ctx, ACTION_SKIP, 1))
         if (counting.isNotEmpty() && waiting.isEmpty()) actions += "Start now" to broadcast(ctx, ACTION_RUN_NOW, 2)
         Agent.notifyUser(ctx, Agent.ID_UNLOCK, title, tasks, actions)
@@ -334,7 +334,7 @@ object Scheduler {
         expire(ctx)
         if (waiting.isNotEmpty()) {
             main.postDelayed({ expire(ctx) }, UNLOCK_WAIT_MS + 1000)
-            notifyWaiting(ctx, "Unlock to run your schedule")
+            notifyWaiting(ctx)
         }
         counted.forEach { start(ctx, it) }
     }
@@ -397,7 +397,7 @@ class WakeActivity : Activity() {
         val id = id ?: return
         if (settled) return
         settled = true
-        rule?.let { Triggers.woke(this, it, error, token) } ?: Scheduler.woke(this, id, error)
+        rule?.let { Rules.woke(this, it, error, token) } ?: Scheduler.woke(this, id, error)
         finish()
     }
 }

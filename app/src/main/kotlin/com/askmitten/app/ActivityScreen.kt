@@ -90,13 +90,13 @@ class ActivityScreen(app: MittenActivity) : PageScreen(app) {
         }
         runs.groupBy { RunRows.date(it.start) }.forEach { (d, day) ->
             list.addView(c.section(RunRows.day(d)))
-            list.addView(c.group(day.map { RunRows.row(app, it, Routines.clockText(c, java.time.Instant.ofEpochMilli(it.start).atZone(ZoneId.systemDefault()).toLocalTime())) }))
+            list.addView(c.group(day.map { RunRows.row(app, it, Wording.clockText(c, java.time.Instant.ofEpochMilli(it.start).atZone(ZoneId.systemDefault()).toLocalTime())) }))
         }
         list.addView(c.note("i keep the last ${RunLog.MAX}."))
         list.addView(c.textButton("clear activity", R.drawable.ic_trash) {
             val n = RunRows.closed(c).size
             app.confirm.show(
-                "clear activity?", if (n == 1) "this run will be gone from this list. your routines stay." else "all $n runs will be gone from this list. your routines stay.",
+                "clear activity?", if (n == 1) "this run will be gone from this list. everything i do on my own stays." else "all $n runs will be gone from this list. everything i do on my own stays.",
                 "slide to clear", if (n == 1) "keep it" else "keep them", slideToConfirm = true,
             ) { Runs.clear(c) }
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(12f) })
@@ -158,7 +158,7 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
         body.addView(c.text(Look.Type.QUOTE, e.task).apply { setPadding(c.dp(4f), c.dp(14f), c.dp(4f), 0) })
         val end = e.end
         val took = if (end != null && e.outcome != RunOutcome.MISSED) " · took " + RunRows.took(end - e.start) else ""
-        body.addView(c.text(Look.Type.CAPTION, Routines.at(c, e.start) + took, Look.soft).apply { setPadding(c.dp(4f), c.dp(6f), c.dp(4f), 0) })
+        body.addView(c.text(Look.Type.CAPTION, Wording.at(c, e.start) + took, Look.soft).apply { setPadding(c.dp(4f), c.dp(6f), c.dp(4f), 0) })
         if (e.result.isNotBlank()) body.addView(c.text(Look.Type.LEAD, e.result).apply { setPadding(c.dp(4f), c.dp(16f), c.dp(4f), 0) })
         val steps = e.steps.orEmpty()
         if (steps.isEmpty() && end != null) {
@@ -190,15 +190,21 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
 
     private fun sourceTag(e: RunEntry): View {
         if (e.source == RunSource.USER) return c.tag("you asked", R.drawable.ic_mic)
+        val schedule = e.schedule?.let { id -> Schedules.load(c).firstOrNull { it.id == id } }
         val ref = when (e.source) {
-            RunSource.ROUTINE -> e.routine?.takeIf { r -> Schedules.load(c).any { it.id == r } }?.let { RoutineRef.Timed(it) }
-            else -> Triggers.load(c).firstOrNull { it.task == e.task }?.let { RoutineRef.Rule(it) }
+            RunSource.ONCE, RunSource.ROUTINE -> schedule?.let { SavedTaskRef.Schedule(it.id) }
+            else -> Rules.load(c).firstOrNull { it.task == e.task }?.let { SavedTaskRef.Rule(it) }
         }
-        return c.tag("routine", R.drawable.ic_repeat).apply {
+        val (label, icon) = when {
+            e.source == RunSource.RULE -> "rule" to R.drawable.ic_bell
+            e.source == RunSource.ONCE || schedule?.once == true -> "once" to R.drawable.ic_clock
+            else -> "routine" to R.drawable.ic_repeat
+        }
+        return c.tag(label, icon).apply {
             if (ref != null) {
                 minimumHeight = c.dp(36f)
-                contentDescription = "routine, open it"
-                setOnClickListener { app.push(MittenActivity.Page.ROUTINE, ref) }
+                contentDescription = "$label, open it"
+                setOnClickListener { app.push(MittenActivity.Page.SAVED_TASK, ref) }
                 pressable()
             }
         }

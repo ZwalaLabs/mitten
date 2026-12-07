@@ -11,7 +11,7 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 SVC=com.askmitten.app/com.askmitten.app.MittenService
 a11y_before=$(adb -s "$ANDROID_SERIAL" shell settings get secure enabled_accessibility_services | tr -d '\r')
 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/mitten-debug.apk
-# The Irona-era package is a different app that would keep port 8765: carry its routines, activity and memory over, then remove it.
+# The Irona-era package is a different app that would keep port 8765: carry its one-time tasks, routines, rules, activity and memory over, then remove it.
 OLD=dev.irona.hands NEW=com.askmitten.app
 if adb -s "$ANDROID_SERIAL" shell pm path $OLD >/dev/null 2>&1; then
   adb -s "$ANDROID_SERIAL" shell am force-stop $OLD

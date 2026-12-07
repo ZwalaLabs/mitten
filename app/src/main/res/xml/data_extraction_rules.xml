@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Routines, settings, the pairing token and the activity log never leave the phone, by backup or by moving to a new one. -->
+<!-- One-time tasks, routines, rules, settings, the pairing token and the activity log never leave the phone, by backup or by moving to a new one. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="." />

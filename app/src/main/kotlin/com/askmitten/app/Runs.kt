@@ -10,7 +10,9 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 
-enum class RunSource { USER, ROUTINE, RULE }
+// Stored by name in runs.json, and Runs.parse drops an entry whose source it can't read: add names, never rename one.
+// ROUTINE meant any schedule before ONCE existed, so an old one-time run still reads as a routine.
+enum class RunSource { USER, ONCE, ROUTINE, RULE }
 
 enum class RunOutcome { DONE, DIDNT_FINISH, STOPPED, MISSED }
 
@@ -21,13 +23,13 @@ data class RunEntry(
     val id: String,
     val task: String,
     val source: RunSource,
-    // The schedule's id for a routine run; null otherwise.
-    val routine: String?,
+    // The schedule's id for a one-time task's or routine's run; null otherwise.
+    val schedule: String?,
     val start: Long,
     val end: Long? = null,
     val outcome: RunOutcome? = null,
     val result: String = "",
-    // Null when the steps were not kept, as for a missed routine.
+    // Null when the steps were not kept, as for a missed one-time task or routine.
     val steps: List<RunStep>? = emptyList(),
     val proc: String = "",
 )
@@ -95,15 +97,15 @@ object RunLog {
         return out.toString().trim()
     }
 
-    // A one-time schedule leaves its list once it has run, so only a routine the user deleted counts as gone.
+    // A one-time task leaves its list once it has run, so only one the user deleted counts as gone.
     // Rule runs keep no id, so a rule is matched by its task, as the sheet does.
     fun deleted(e: RunEntry, gone: Collection<String>, rules: Collection<String>) = when (e.source) {
-        RunSource.ROUTINE -> "schedule:${e.routine}" in gone
+        RunSource.ONCE, RunSource.ROUTINE -> "schedule:${e.schedule}" in gone
         RunSource.RULE -> "rule:${e.task}" in gone && e.task !in rules
         RunSource.USER -> false
     }
 
-    fun forget(gone: List<String>, key: String, max: Int = 20) = (gone - key + key).takeLast(max)
+    fun addGone(gone: List<String>, key: String, max: Int = 20) = (gone - key + key).takeLast(max)
 
     fun firstSentence(s: String, max: Int = 80): String {
         val line = s.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
@@ -139,8 +141,8 @@ object Runs {
 
     fun find(ctx: Context, id: String) = list(ctx).firstOrNull { it.id == id }
 
-    fun open(ctx: Context, id: String, task: String, source: RunSource, routine: String?, start: Long) =
-        write(ctx) { RunLog.add(it, RunEntry(id, task, source, routine, start, proc = proc)) }
+    fun open(ctx: Context, id: String, task: String, source: RunSource, schedule: String?, start: Long) =
+        write(ctx) { RunLog.add(it, RunEntry(id, task, source, schedule, start, proc = proc)) }
 
     fun step(ctx: Context, id: String, text: String, asked: Boolean = false) {
         val at = System.currentTimeMillis()
@@ -150,9 +152,9 @@ object Runs {
     fun close(ctx: Context, id: String, outcome: RunOutcome, result: String) =
         write(ctx) { l -> RunLog.update(l, id) { RunLog.finish(it, outcome, result, System.currentTimeMillis()) } }
 
-    fun missed(ctx: Context, schedule: String, task: String, result: String) {
+    fun missed(ctx: Context, source: RunSource, schedule: String, task: String, result: String) {
         val now = System.currentTimeMillis()
-        write(ctx) { RunLog.add(it, RunEntry("m$now-$schedule", task, RunSource.ROUTINE, schedule, now, now, RunOutcome.MISSED, result.take(RunLog.MAX_RESULT), null, proc)) }
+        write(ctx) { RunLog.add(it, RunEntry("m$now-$schedule", task, source, schedule, now, now, RunOutcome.MISSED, result.take(RunLog.MAX_RESULT), null, proc)) }
     }
 
     fun clear(ctx: Context) = write(ctx) { l -> l.filter { it.end == null } }
@@ -191,7 +193,7 @@ object Runs {
         put("id", e.id)
         put("task", e.task)
         put("source", e.source.name)
-        e.routine?.let { put("routine", it) }
+        e.schedule?.let { put("schedule", it) }
         put("start", e.start)
         e.end?.let { put("end", it) }
         e.outcome?.let { put("outcome", it.name) }
@@ -207,7 +209,8 @@ object Runs {
                 val o = a.getJSONObject(i)
                 RunEntry(
                     o.getString("id"), o.getString("task"), RunSource.valueOf(o.getString("source")),
-                    o.optString("routine").ifEmpty { null }, o.getLong("start"),
+                    // Entries written before the rename keep the schedule's id under "routine".
+                    o.optString("schedule").ifEmpty { o.optString("routine") }.ifEmpty { null }, o.getLong("start"),
                     if (o.has("end")) o.getLong("end") else null,
                     o.optString("outcome").ifEmpty { null }?.let { RunOutcome.valueOf(it) },
                     o.optString("result"),

@@ -94,7 +94,7 @@ sha=$(shasum -a 256 "$DEST" | cut -d' ' -f1)
 commit=$(git rev-parse HEAD)
 # Test installs so far are debug-signed, and Android won't update across signing keys; only later releases update in place.
 if [ "$first" = 1 ]; then
-  install_note="Install: download mitten-$VERSION.apk on your Android phone and open it. If a test build of Mitten is installed, uninstall it first: it is signed differently, so this release can't update over it, and its routines and memory don't carry over."
+  install_note="Install: download mitten-$VERSION.apk on your Android phone and open it. If a test build of Mitten is installed, uninstall it first: it is signed differently, so this release can't update over it, and its one-time tasks, routines, rules and memory don't carry over."
 else
   install_note="Install: download mitten-$VERSION.apk on your Android phone and open it. It updates an installed Mitten in place."
 fi

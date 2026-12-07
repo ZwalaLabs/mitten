@@ -168,7 +168,7 @@ object Checks {
         val on = ctx.readsNotifications()
         return Check(
             Id.READ_NOTIFS, false, if (on) State.ON else State.OFF, "read notifications",
-            if (on) "on" else "for “whenever…” routines", R.drawable.ic_bell,
+            if (on) "on" else "for “whenever…” rules", R.drawable.ic_bell,
             tag = "notification reading is off",
             button = "turn on",
             fix = { a ->
@@ -185,7 +185,7 @@ object Checks {
         val on = ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
         return Check(
             Id.BACKGROUND, false, if (on) State.ON else State.OFF, "keep running in the background",
-            if (on) "on" else "so routines run on time", R.drawable.ic_repeat,
+            if (on) "on" else "so i can start things on time", R.drawable.ic_repeat,
             tag = "battery saver can pause me",
             button = "turn on",
             fix = { a ->
@@ -203,7 +203,11 @@ object Checks {
             if (on) "on" else "so i can tell you when i'm done", R.drawable.ic_bell,
             tag = "notifications are off",
             button = "turn on",
-            fix = { a -> open(a, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, a.packageName), appInfo(a)) },
+            fix = { a ->
+                val page = { open(a, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, a.packageName), appInfo(a)) }
+                // Android 13+ asks with its own prompt first; once that is used up, the app's notification page is the way.
+                if (Build.VERSION.SDK_INT >= 33) a.ask(Manifest.permission.POST_NOTIFICATIONS, page) else page()
+            },
         )
     }
 

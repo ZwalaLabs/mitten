@@ -21,7 +21,7 @@ abstract class Screen(val app: MittenActivity) {
 }
 
 class MittenActivity : Activity() {
-    enum class Page { HOME, ROUTINES, ROUTINE, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP }
+    enum class Page { HOME, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP }
 
     class Entry(val page: Page, val arg: Any? = null)
 
@@ -163,11 +163,11 @@ class MittenActivity : Activity() {
         }
     }
 
-    fun ask(permission: String) {
+    fun ask(permission: String, otherwise: () -> Unit = { Checks.openAppInfo(this) }) {
         if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return current?.refresh() ?: Unit
         val asked = getSharedPreferences("mitten", MODE_PRIVATE)
         // Asked before and no rationale means Android won't show its prompt again; App info is the only place left to allow it.
-        if (asked.getBoolean("asked:$permission", false) && !shouldShowRequestPermissionRationale(permission)) return Checks.openAppInfo(this)
+        if (asked.getBoolean("asked:$permission", false) && !shouldShowRequestPermissionRationale(permission)) return otherwise()
         asked.edit().putBoolean("asked:$permission", true).apply()
         requestPermissions(arrayOf(permission), REQ_PERMISSION)
     }
@@ -199,8 +199,8 @@ class MittenActivity : Activity() {
         Page.SETTINGS -> SettingsScreen(this)
         Page.ENGINE -> EngineScreen(this)
         Page.PRIVACY -> PrivacyScreen(this)
-        Page.ROUTINES -> RoutinesScreen(this)
-        Page.ROUTINE -> RoutineScreen(this, e.arg as RoutineRef)
+        Page.SAVED_TASKS -> SavedTasksScreen(this)
+        Page.SAVED_TASK -> SavedTaskScreen(this, e.arg as SavedTaskRef)
         Page.SKILLS -> SkillsScreen(this)
         Page.SKILL -> SkillScreen(this, e.arg as String)
         Page.ACTIVITY -> ActivityScreen(this)
@@ -281,7 +281,7 @@ class MittenActivity : Activity() {
     private fun trusted(i: Intent?): Entry? {
         if (i?.getStringExtra(EXTRA_KEY) != KEY) return null
         return runCatching { Page.valueOf(i.getStringExtra(EXTRA_PAGE).orEmpty()) }.getOrNull()
-            ?.takeIf { it == Page.HOME || it == Page.ROUTINES || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN || it == Page.SETUP }
+            ?.takeIf { it == Page.HOME || it == Page.SAVED_TASKS || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN || it == Page.SETUP }
             ?.let { p -> if (p == Page.RUN) i.getStringExtra(EXTRA_RUN)?.let { Entry(p, it) } else Entry(p) }
     }
 

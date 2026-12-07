@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # Reads and drives the phone's screen through the Mitten accessibility service.
 TOKEN=$(cat "$HOME/.phone_token" 2>/dev/null)
-call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -G "http://127.0.0.1:8765/$1" "${@:2}" || echo "error: Mitten is not reachable; is Mitten on in Accessibility settings?"; }
+call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -H "X-Phone: 3" -G "http://127.0.0.1:8765/$1" "${@:2}" || echo "error: Mitten is not reachable; is Mitten on in Accessibility settings?"; }
 case "${1:-}" in
   screen|apps|brief|ping) call "$1" ;;
   skill) call skill --data-urlencode "name=${2:-}" ;;
@@ -16,12 +16,16 @@ case "${1:-}" in
   do) steps=(); for s in "${@:2}"; do steps+=(--data-urlencode "s=$s"); done; WAIT=60 call do "${steps[@]}" ;;
   intent) args=(); for a in "${@:3}"; do args+=(--data-urlencode "a=$a"); done; WAIT=200 call intent --data-urlencode "action=${2:-}" "${args[@]}" ;;
   link) WAIT=200 call link --data-urlencode "url=${2:-}" ;;
+  wait) if [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
-  ask) WAIT=200 call ask --data-urlencode "q=${*:2}" ;;
+  ask) if [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else WAIT=200 call ask --data-urlencode "q=${*:2}"; fi ;;
   when) WAIT=200 call when --data-urlencode "app=${2:-}" --data-urlencode "match=${3:-}" --data-urlencode "task=${*:4}" ;;
-  rules) call rules ;;
+  saved) call saved ;;
+  cancel) WAIT=200 call cancel --data-urlencode "id=${2:-}" ;;
   remember) call remember --data-urlencode "text=${*:2}" ;;
-  forget) WAIT=200 call forget --data-urlencode "n=${2:-}" ;;
+  # Old verbs, kept working but no longer taught.
+  rules) call rules ;;
+  once) WAIT=200 call once --data-urlencode "when=${2:-}" --data-urlencode "task=${*:3}" ;;
   every) WAIT=200 call every --data-urlencode "when=${2:-}" --data-urlencode "task=${*:3}" ;;
   schedules) call schedules ;;
   unschedule) WAIT=200 call unschedule --data-urlencode "id=${2:-}" ;;
@@ -53,15 +57,17 @@ phone link URL          open a web or app link
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, newest first (default 15)
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
-phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
-phone rules             list saved rules
-phone remember "fact"   offer to remember a fact the user asked you to keep; returns at once, the user decides
-phone forget N          delete rule N (asks the user; waits up to 3 minutes)
-phone every "WHEN" "task"   save a schedule that runs the task by itself at that time; WHEN is one of:
+phone ask call "NAME"   ask before a tap that starts a call (phone ask join "MEETING" before joining one); Mitten words it
+phone once "WHEN" "task"    save a one-time task: it runs the task by itself once, then it is gone;
+                        WHEN is HH:MM (the next one) or YYYY-MM-DD HH:MM (24-hour, local time)
+phone every "WHEN" "task"   save a routine: it runs the task by itself each time; WHEN is one of:
                         daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM,
-                        every Nd HH:MM, once HH:MM, once YYYY-MM-DD HH:MM (24-hour, local time)
-phone schedules         list schedules with their ids, next run and last result
-phone unschedule ID     delete schedule ID
+                        every Nd HH:MM [from YYYY-MM-DD] (24-hour, local time)
+phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
+phone saved             list one-time tasks, routines and rules with their ids, next run and last result
+phone cancel ID         delete the one-time task, routine or rule with that id
+phone remember "fact"   offer to remember a fact the user asked you to keep; returns at once, the user decides
+phone wait N            wait N seconds (up to 60), then print the screen
 Every action prints the new screen. Element numbers change after each action.
 A label matches exactly (any case); a part of a label matches only if one element has it.
 USAGE

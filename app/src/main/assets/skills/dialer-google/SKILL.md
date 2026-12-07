@@ -27,7 +27,7 @@ phone open Phone
 
 - Missed or recent calls: tap "Recents" and read the row labels; nothing to open.
 - Find a contact: `phone do 'tap "Search contacts"' 'type "zed"' 'expect "Zed Tester"'`; the result reads "Zed Tester · Mobile 555-1234". Read the number from there.
-- Call someone: DIAL with their number, `phone ask` "Call Zed at 555-1234?", and only if approved tap "Call".
+- Call someone: DIAL with their number, `phone ask call "Zed at 555-1234"`, and only if approved tap "Call".
 
 ## Gotchas
 

@@ -21,9 +21,14 @@ object Agent {
     private const val WORKDIR = "/data/data/com.termux/files/home/work"
     private const val CHANNEL_RUN = "run"
     private const val CHANNEL_ASK = "ask"
+    private const val CHANNEL_ANSWER = "answer"
     private const val ID_RUN = 1
     private const val ID_ASK = 2
     private const val ID_RESULT = 3
+    private const val ID_ANSWER_BASE = 8000
+    private const val RISE_CHECK_MS = 1500L
+    // Android drops an app's new notifications past about 50, which would hide Stop and the questions.
+    private const val MAX_ANSWERS = 5
     private const val ACTION_STOP = "com.askmitten.app.STOP"
     private const val ACTION_ANSWER = "com.askmitten.app.ANSWER"
     private const val ACTION_RULE = "com.askmitten.app.RULE"
@@ -37,6 +42,8 @@ object Agent {
     private const val WATCHDOG_MS = 16 * 60_000L
     private const val MAX_QUEUE = 3
     private const val INJECT_COOLDOWN_MS = 1500L
+    private const val CALL_OK_MS = 60_000L
+    const val ID_CALL = 9
     private const val HALT_MS = 40_000L
     private val KILL_RETRIES_MS = longArrayOf(3_000L, 20_000L)
 
@@ -131,6 +138,36 @@ object Agent {
     var interactive = false
         private set
 
+    // A call can't be taken back, so it has its own yes: the user approved `phone ask call "…"`, worded by the service,
+    // and that yes lets one tap start one call within a minute.
+    @Volatile
+    private var callOkUntil = 0L
+
+    // When the approved tap was made, so the call it starts may connect a little later.
+    @Volatile
+    private var callTapAt = 0L
+
+    fun approveCall() {
+        callOkUntil = SystemClock.elapsedRealtime() + CALL_OK_MS
+    }
+
+    fun callApproved() = running && SystemClock.elapsedRealtime() < callOkUntil
+
+    fun useCall() {
+        callOkUntil = 0L
+        callTapAt = SystemClock.elapsedRealtime()
+    }
+
+    // A call coming up now was the approved one: the yes is still open or its tap was just made.
+    fun callExpected() = callApproved() || (callTapAt > 0 && SystemClock.elapsedRealtime() - callTapAt < CALL_OK_MS)
+
+    fun callConnected() {
+        callOkUntil = 0L
+        callTapAt = 0L
+    }
+
+    fun injectedWithin(ms: Long) = SystemClock.uptimeMillis() - injectedAt < ms
+
     @Volatile
     var origin: String? = null
         private set
@@ -138,7 +175,12 @@ object Agent {
     fun scheduled() = running && origin?.startsWith(Scheduler.ORIGIN) == true
 
     // A schedule's or a rule's run: nobody asked for it just now, so the screen is kept on and pressing power ends it.
-    fun unattended() = running && (origin?.startsWith(Scheduler.ORIGIN) == true || origin?.startsWith(Triggers.ORIGIN) == true)
+    fun unattended() = running && (origin?.startsWith(Scheduler.ORIGIN) == true || origin?.startsWith(Rules.ORIGIN) == true)
+
+    // Whether the current or last run was one nobody started just now, for a call its last tap starts after it ends.
+    @Volatile
+    var lastUnattended = false
+        private set
 
     enum class Queued { YES, FULL, IDLE }
 
@@ -208,7 +250,7 @@ object Agent {
         val id = proposalIds.incrementAndGet()
         proposals[id] = Proposal(prompt, display, why, origin)
         post(
-            ctx, ID_RULE_BASE + id, CHANNEL_ASK, "Run your routine?", "$display\n\n$why", ongoing = false,
+            ctx, ID_RULE_BASE + id, CHANNEL_ASK, "Run your rule?", "$display\n\n$why", ongoing = false,
             actions = listOf(
                 "Look" to look(ctx),
                 "Skip" to ruleIntent(ctx, id, false),
@@ -228,7 +270,7 @@ object Agent {
         val display = old.display
         proposals[id] = Proposal(prompt, display, why, origin)
         post(
-            ctx, ID_RULE_BASE + id, CHANNEL_ASK, "Run your routine?", "$display\n\n$why", ongoing = false,
+            ctx, ID_RULE_BASE + id, CHANNEL_ASK, "Run your rule?", "$display\n\n$why", ongoing = false,
             actions = listOf(
                 "Look" to look(ctx),
                 "Skip" to ruleIntent(ctx, id, false),
@@ -329,7 +371,7 @@ object Agent {
             return true
         }
         run(ctx, prompt, display, interactive = false, origin = origin)?.let {
-            post(ctx, ID_RESULT, CHANNEL_RUN, "Couldn't start your routine", it, ongoing = false, actions = emptyList())
+            post(ctx, ID_RESULT, CHANNEL_RUN, "Couldn't start your rule", it, ongoing = false, actions = emptyList())
             return false
         }
         return true
@@ -350,6 +392,8 @@ object Agent {
             return e.message ?: e.toString()
         } ?: return "Termux is not installed"
         inApp = loop
+        // The sheet's result is this run's from now on, so showing it must not clear the answer of an earlier run nobody watched.
+        lastAnswer = null
         runId = id
         runKey = key
         stopped = false
@@ -359,18 +403,23 @@ object Agent {
         step = "getting started"
         steps = listOf(step)
         this.interactive = interactive
+        lastUnattended = !interactive
+        callOkUntil = 0L
+        callTapAt = 0L
         this.origin = origin
         app = ctx
         val now = System.currentTimeMillis()
         logId = "$id-$now"
         val source = when {
             interactive -> RunSource.USER
-            origin?.startsWith(Scheduler.ORIGIN) == true -> RunSource.ROUTINE
+            origin?.startsWith(Scheduler.ORIGIN) == true ->
+                if (Schedules.load(ctx).firstOrNull { it.id == origin.removePrefix(Scheduler.ORIGIN) }?.once == true) RunSource.ONCE else RunSource.ROUTINE
             else -> RunSource.RULE
         }
         // Runs only queues the write, so this takes no lock the scheduler could be holding.
-        Runs.open(ctx, "$id-$now", display, source, origin?.takeIf { source == RunSource.ROUTINE }?.removePrefix(Scheduler.ORIGIN), now)
+        Runs.open(ctx, "$id-$now", display, source, origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN), now)
         MittenService.keepAwake(unattended())
+        MittenService.watchCalls()
         onChange?.invoke()
         post(ctx, ID_RUN, CHANNEL_RUN, "Mitten is on it", display, ongoing = true, actions = listOf("Stop" to broadcast(ctx, ACTION_STOP, null, 0)))
         main.postDelayed({
@@ -388,6 +437,7 @@ object Agent {
     @Synchronized
     fun done(ctx: Context, text: String, id: Int?, failed: Boolean = false) {
         if (!running || id != runId) return
+        val answered = !stopped && unattended()
         running = false
         resultOk = !stopped && !failed && !text.startsWith("Timed out")
         val title = if (stopped) "Stopped" else if (resultOk) "Done" else "Didn't finish"
@@ -404,11 +454,13 @@ object Agent {
         manager(ctx).cancel(ID_ASK)
         // An agent that ends its own run early must not keep acting after the stop button is gone.
         kill(ctx, id)
-        post(ctx, ID_RESULT, CHANNEL_RUN, title, result, ongoing = false, actions = emptyList())
+        // Nobody watched a one-time task, routine or rule run, so its answer comes to them: the sheet rises if they're using the phone, otherwise a heads-up.
+        // Each answer has its own notification, which opens its run, so one that follows can't hide it.
+        if (answered) answer(ctx, runId, title) else post(ctx, ID_RESULT, CHANNEL_RUN, title, result, ongoing = false, actions = emptyList())
         val from = origin
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
         main.post { Scheduler.finished(ctx, from, title, result) }
-        main.post { Triggers.ended(ctx, from) }
+        main.post { Rules.ended(ctx, from) }
         origin = null
         MittenService.keepAwake(false)
         if (interactive) {
@@ -420,12 +472,74 @@ object Agent {
         next(ctx)
     }
 
+    private fun answer(ctx: Context, id: Int, title: String) {
+        val nid = ID_ANSWER_BASE + id % 1000
+        val tap = logId?.let {
+            PendingIntent.getActivity(ctx, nid, MittenActivity.openRun(ctx, it), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+        val text = result
+        // A run about to start, or another rule's question, would take the sheet over; an open sheet shows the answer itself
+        // and keeps what the user is typing.
+        val why = when {
+            queue.isNotEmpty() || Rules.waiting > 0 || proposals.isNotEmpty() -> "heads-up: another run is about to start"
+            AskActivity.showing -> "in the open sheet"
+            else -> busy(ctx)
+        }
+        Log.i("mitten", "answer of run $id: " + (why ?: "sheet rises"))
+        post(ctx, nid, if (why == null || why == "in the open sheet") CHANNEL_RUN else CHANNEL_ANSWER, title, text, ongoing = false, actions = emptyList(), tap = tap)
+        answerIds.remove(nid)
+        answerIds.addLast(nid)
+        while (answerIds.size > MAX_ANSWERS) manager(ctx).cancel(answerIds.removeFirst())
+        lastAnswer = nid
+        if (why != null) return
+        val at = SystemClock.elapsedRealtime()
+        runCatching {
+            ctx.startActivity(
+                Intent(ctx, AskActivity::class.java).putExtra(AskActivity.EXTRA_RESULT, true).putExtra(AskActivity.EXTRA_ROSE, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+        // Some phones refuse a start from the background without a word; then the answer comes as a heads-up after all.
+        main.postDelayed({
+            if (AskActivity.resumedAt < at) {
+                Log.i("mitten", "answer of run $id: the sheet didn't open, heads-up instead")
+                post(ctx, nid, CHANNEL_ANSWER, title, text, ongoing = false, actions = emptyList(), tap = tap)
+            }
+        }, RISE_CHECK_MS)
+    }
+
+    private val answerIds = ArrayDeque<Int>()
+    private var lastAnswer: Int? = null
+
+    // The sheet has shown the last run's answer, so its notification has done its job.
     @Synchronized
-    fun stop(ctx: Context) {
+    fun answerSeen(ctx: Context) {
+        val nid = lastAnswer ?: return
+        lastAnswer = null
+        answerIds.remove(nid)
+        manager(ctx).cancel(nid)
+    }
+
+    // Why the sheet must not come up now, or null when the phone is unlocked, on, not in a call and not being typed in.
+    private fun busy(ctx: Context): String? {
+        val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+        val km = ctx.getSystemService(android.app.KeyguardManager::class.java)
+        val mode = ctx.getSystemService(android.media.AudioManager::class.java).mode
+        return when {
+            !pm.isInteractive -> "heads-up: the screen is off"
+            km.isKeyguardLocked -> "heads-up: the phone is locked"
+            mode != android.media.AudioManager.MODE_NORMAL || NotifReader.inCall() -> "heads-up: a call (audio mode $mode)"
+            MittenService.keyboardShown() -> "heads-up: a keyboard is open"
+            else -> null
+        }
+    }
+
+    @Synchronized
+    fun stop(ctx: Context, text: String = "Stopped. I won't do anything more.") {
         if (!running || stopped) return
         val dropped = queue.map { it.third }
         main.post { dropped.forEach { Scheduler.finished(ctx, it, "Missed", "Skipped because you stopped the task before it.") } }
-        main.post { Triggers.stopped(ctx) }
+        main.post { Rules.stopped(ctx) }
         queue.clear()
         stopped = true
         stoppedAt = SystemClock.elapsedRealtime()
@@ -433,7 +547,7 @@ object Agent {
         val app = ctx.applicationContext
         val id = runId
         // Waiting for the agent's next phone command could take a whole model turn; ending the run kills it now.
-        done(app, "Stopped. I won't do anything more.", id)
+        done(app, text, id)
         // The first kill misses an agent whose pid file is not written yet; repeating it is harmless.
         KILL_RETRIES_MS.forEach { main.postDelayed({ kill(app, id) }, it) }
     }
@@ -557,8 +671,9 @@ object Agent {
     private fun manager(ctx: Context): NotificationManager {
         val m = ctx.getSystemService(NotificationManager::class.java)
         if (!channels) {
-            m.createNotificationChannel(NotificationChannel(CHANNEL_RUN, "Agent runs", NotificationManager.IMPORTANCE_DEFAULT))
-            m.createNotificationChannel(NotificationChannel(CHANNEL_ASK, "Agent questions", NotificationManager.IMPORTANCE_HIGH))
+            m.createNotificationChannel(NotificationChannel(CHANNEL_RUN, "Tasks and results", NotificationManager.IMPORTANCE_DEFAULT))
+            m.createNotificationChannel(NotificationChannel(CHANNEL_ASK, "Questions for you", NotificationManager.IMPORTANCE_HIGH))
+            m.createNotificationChannel(NotificationChannel(CHANNEL_ANSWER, "Answers from things I do on my own", NotificationManager.IMPORTANCE_HIGH))
             channels = true
         }
         return m
@@ -572,6 +687,7 @@ object Agent {
     private fun post(
         ctx: Context, id: Int, channel: String, title: String, text: String,
         ongoing: Boolean, actions: List<Pair<String, PendingIntent>>, onSwipe: PendingIntent? = null, quiet: Boolean = false,
+        tap: PendingIntent? = null,
     ) {
         val b = Notification.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_pebble_small)
@@ -583,7 +699,7 @@ object Agent {
             .setAutoCancel(!ongoing && actions.isEmpty())
             .setOnlyAlertOnce(id == ID_RUN || quiet)
             .setContentIntent(
-                PendingIntent.getActivity(
+                tap ?: PendingIntent.getActivity(
                     ctx, id, Intent(ctx, AskActivity::class.java).putExtra(AskActivity.EXTRA_RESULT, id == ID_RESULT),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 ),

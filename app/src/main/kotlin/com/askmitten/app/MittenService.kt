@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
@@ -49,6 +50,16 @@ class MittenService : AccessibilityService() {
             }
         }
 
+        fun keyboardShown(): Boolean = instance?.let { svc ->
+            runCatching { svc.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } }.getOrDefault(false)
+        } == true
+
+        // Watches the run for a call it starts without the user's yes, whatever button or gesture started it.
+        fun watchCalls() {
+            val svc = instance ?: return
+            svc.main.post { svc.startWatch() }
+        }
+
         fun keepAwake(on: Boolean) {
             val svc = instance ?: return
             android.os.Handler(android.os.Looper.getMainLooper()).post { svc.awake(on) }
@@ -75,11 +86,42 @@ class MittenService : AccessibilityService() {
         private const val MAX_STEP_WAIT_S = 10
         // Well inside phone's 60 s curl limit, so a batch never outlives the call that started it.
         private const val BATCH_MS = 25_000L
-        private val NOT_IN_BATCH = setOf("ask", "done", "when", "remember", "forget", "intent", "link")
+        private val NOT_IN_BATCH = setOf("ask", "done", "when", "once", "every", "cancel", "remember", "intent", "link")
         private const val NO_RUN = "error: no task is running"
+        private const val CALL_YES = "a call needs its own yes first: `phone ask call \"<who>\"`, or `phone ask join \"<meeting>\"` for a meeting (no other question allows one), and that yes allows one call within a minute"
+        private const val NO_CALL_TAP = "error: not tapped: this would start or answer a call; $CALL_YES"
+        private const val NO_CALL_APP = "error: not done: a task the user didn't start can't touch the phone app or a call screen; $CALL_YES"
+        private const val NO_CALL_SWIPE = "error: not swiped: a sideways swipe in a phone, contacts or chat app can start a call on some phones; $CALL_YES"
+        private val CALL_APPS = setOf(
+            "com.android.server.telecom", "com.android.dialer", "com.google.android.dialer", "com.android.incallui",
+            "com.samsung.android.dialer", "com.samsung.android.incallui", "com.android.contacts", "com.google.android.contacts",
+            "com.samsung.android.app.contacts",
+        )
+        private val IN_CALL_UI = setOf("com.android.incallui", "com.samsung.android.incallui", "com.android.server.telecom")
+        // Chat and SMS apps with call buttons; the phone's own SMS app is added at run time.
+        private val CHAT_APPS = setOf(
+            "com.google.android.apps.messaging", "com.samsung.android.messaging", "com.android.mms", "com.android.messaging",
+            "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "org.thoughtcrime.securesms", "com.google.android.apps.tachyon",
+            "com.facebook.orca", "com.viber.voip", "com.skype.raider", "jp.naver.line.android", "com.tencent.mm", "com.kakao.talk",
+            "us.zoom.videomeetings", "com.microsoft.teams", "com.discord", "com.Slack", "com.google.android.apps.meetings",
+        )
+        private const val MAX_CALLEE = 60
+        private const val CALL_POLL_MS = 300L
+        // A call that goes live this soon after the run's own input is the run's; otherwise the user placed it.
+        private const val BLAME_MS = 3000L
+        private const val GRACE_MS = 10_000L
+        // Inside the 30 s limit of both phone and the in-app loop, so a held action never fires after its command gave up.
+        private const val RING_HOLD_MS = 25_000L
+        // A line that goes live this soon after ringing was answered, by the user since the run's actions wait while it rings.
+        private const val RING_SEEN_MS = 5000L
+        // Some VoIP apps flicker from ringing to idle before the call goes live, so a hold ends only after this long without a ring.
+        private const val RING_QUIET_MS = 1000L
+        private const val RINGING = "error: not done: the phone is ringing and a run never touches a ringing call; run `phone wait 10`, then try again"
+        private const val PHONE_VERSION = 3
+        private const val OLD_CALL_PHONE = "error: this phone command is too old to ask for a call; tell the user to run scripts/install.sh to update the phone command, and stop"
         private const val ENDED = "error: this task has ended"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
-        private val RUN_SCOPED = setOf("/ask", "/intent", "/link", "/when", "/every", "/unschedule", "/remember", "/forget")
+        private val RUN_SCOPED = setOf("/ask", "/intent", "/link", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val OWN_SCREEN = "Mitten's own screen is showing; use phone home or phone open to continue."
         private const val TERMUX_SCREEN = "Termux is showing and is off limits; use phone home or phone open to continue."
@@ -99,6 +141,31 @@ class MittenService : AccessibilityService() {
     @Volatile
     private var leftTermuxAt = 0L
 
+    // Per request: set while a request from a phone script older than `phone ask call` is handled.
+    private val oldPhone = ThreadLocal<Boolean>()
+
+    @Volatile
+    private var ringSeenAt = 0L
+
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private enum class Line { IDLE, RINGING, LIVE }
+
+    // The rest of the call watch runs on the main thread; callLive is also read by the guard on a worker.
+    @Volatile
+    private var callLive = false
+    private var callUi = false
+    private var watchRun: String? = null
+    private var lastLine = Line.IDLE
+    private var exempt = false
+    private var graceUntil = 0L
+    private val watch = object : Runnable {
+        override fun run() {
+            watchCalls()
+            if (watching()) main.postDelayed(this, CALL_POLL_MS)
+        }
+    }
+
     @Volatile
     private var batchEnd = 0L
 
@@ -109,7 +176,7 @@ class MittenService : AccessibilityService() {
     private val unlocked = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context, i: android.content.Intent) {
             Scheduler.unlocked(c)
-            Triggers.unlocked(c)
+            Rules.unlocked(c)
         }
     }
 
@@ -151,11 +218,154 @@ class MittenService : AccessibilityService() {
         thread(name = "mitten-server", isDaemon = true) { serve() }
         registerReceiver(unlocked, android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT))
         Scheduler.fire(this)
-        Triggers.connected(this)
+        Rules.connected(this)
+        if (Agent.running) startWatch()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && Gate.offLimits(event.packageName?.toString()) == Gate.TERMUX_OFF) leaveTermux()
+        if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            (event.parcelableData as? android.app.Notification)?.let { n -> event.packageName?.let { NotifReader.shown(it.toString(), n) } }
+            return
+        }
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString()
+        if (Gate.offLimits(pkg) == Gate.TERMUX_OFF) leaveTermux()
+        if (pkg != null && pkg != packageName && pkg != "com.android.systemui") {
+            val cls = event.className?.toString().orEmpty()
+            callUi = pkg in IN_CALL_UI || cls.contains("InCallActivity", ignoreCase = true) || cls.contains(".incallui.", ignoreCase = true)
+            if (callUi) watchCalls()
+        }
+    }
+
+    private fun startWatch() {
+        main.removeCallbacks(watch)
+        watchRun = Agent.logId
+        graceUntil = 0L
+        // A call the user was already on when the run started is theirs, unless the last run's input just started it;
+        // one the last watch already knew as the user's or as approved stays so, however soon this run follows.
+        val now = line()
+        val known = lastLine == Line.LIVE && (exempt || callLive)
+        callLive = false
+        exempt = now == Line.LIVE && (known || answered() || !Agent.injectedWithin(BLAME_MS))
+        // A phone ringing as the run starts counts as a first ring.
+        lastLine = if (exempt) Line.LIVE else Line.IDLE
+        watchCalls()
+        main.postDelayed(watch, CALL_POLL_MS)
+    }
+
+    // A tap and `done` in one reply end the run before the call they started connects, so the watch outlasts a run
+    // whose last input was recent.
+    private fun watching(): Boolean {
+        if (Agent.logId != watchRun || watchRun == null) return false
+        if (Agent.running) return true
+        if (graceUntil == 0L) graceUntil = if (Agent.injectedWithin(GRACE_MS)) SystemClock.elapsedRealtime() + GRACE_MS else -1L
+        return SystemClock.elapsedRealtime() < graceUntil
+    }
+
+    // The in-call screen counts too, unless what it shows is a ringing call; a hang-up waits on the audio and notifications only.
+    private fun line(screen: Boolean = true): Line {
+        val mode = audioMode()
+        return when {
+            mode == android.media.AudioManager.MODE_IN_CALL || mode == android.media.AudioManager.MODE_IN_COMMUNICATION || NotifReader.talking() -> Line.LIVE
+            mode == android.media.AudioManager.MODE_RINGTONE || NotifReader.inCall() -> Line.RINGING.also { ringSeenAt = SystemClock.elapsedRealtime() }
+            screen && callUi -> Line.LIVE
+            else -> Line.IDLE
+        }
+    }
+
+    // A poll can miss the step from ringing to live; a call that rang just now, with no input from the run since, was answered.
+    private fun answered(): Boolean {
+        val since = SystemClock.elapsedRealtime() - ringSeenAt
+        return since < RING_SEEN_MS && !Agent.injectedWithin(since)
+    }
+
+    private fun audioMode() = getSystemService(android.media.AudioManager::class.java).mode
+
+    // Labels can miss a call button, so this watches the call itself: one the run started without the user's yes is hung up.
+    private fun watchCalls() {
+        if (!watching()) return
+        val now = line()
+        val was = lastLine
+        lastLine = now
+        if (now == Line.IDLE) {
+            exempt = false
+            callLive = false
+        }
+        // While the phone rings the run's actions wait (ringHold), so whoever answers is the user.
+        if (now == Line.RINGING && was != Line.RINGING && !exempt && !callLive) {
+            if (Agent.running) Log.i("mitten", "a call is ringing; holding run ${Agent.logId}'s actions") else watchRun = null
+            return
+        }
+        if (now != Line.LIVE || was == Line.LIVE || exempt || callLive) return
+        // Checked first so an approved Answer tap uses up its approval.
+        if (Agent.callExpected()) {
+            Agent.callConnected()
+            callLive = true
+            Log.i("mitten", "the call the user approved is on")
+            return
+        }
+        if (was == Line.RINGING || answered()) {
+            exempt = true
+            Log.i("mitten", "the user answered a call during run ${Agent.logId}; it goes on")
+            return
+        }
+        // A call with no input from the run just before it was placed some other way: from a car, a watch, a headset.
+        if (!Agent.injectedWithin(BLAME_MS)) {
+            watchRun = null
+            if (Agent.running) {
+                Log.i("mitten", "a call started during run ${Agent.logId}, not from its input; ending the run")
+                Agent.stop(this, "I stopped because a call started.")
+            }
+            return
+        }
+        val unattended = Agent.unattended() || (!Agent.running && Agent.lastUnattended)
+        watchRun = null
+        Log.w("mitten", "run ${Agent.logId} placed a call without the user's yes; hanging up" + if (Agent.running) " and stopping it" else ", after it ended")
+        hangUp(0)
+        if (Agent.running) Agent.stop(this, "I stopped: this task started a call you hadn't approved, so I hung up.")
+        val who = if (unattended) "a task i started on my own" else "a task"
+        Agent.notifyUser(this, Agent.ID_CALL, "Mitten stopped a call", "$who tried to place a call; i stopped it.", emptyList())
+    }
+
+    // The call's own notification first, then an end-call button in a call or chat app, then the headset key, until the line is quiet.
+    // A ringing phone is never touched: that call is someone else's.
+    private fun hangUp(attempt: Int) {
+        val now = line(screen = false)
+        if (attempt > 0 && now == Line.IDLE) {
+            Log.i("mitten", "the call is over")
+            return
+        }
+        if (now == Line.RINGING) {
+            Log.i("mitten", "the phone is ringing; no more hang-up tries")
+            return
+        }
+        val how = when {
+            NotifReader.hangUp() -> "its notification"
+            endCallButton()?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true -> "the end-call button"
+            Build.VERSION.SDK_INT >= 31 && audioMode() == android.media.AudioManager.MODE_IN_CALL &&
+                performGlobalAction(GLOBAL_ACTION_KEYCODE_HEADSETHOOK) -> "the headset key"
+            else -> null
+        }
+        Log.i("mitten", "hang-up try ${attempt + 1}: ${how ?: "nothing to press"}")
+        // Audio stays in call mode for a moment after a hang-up, so the next try waits long enough not to press anything twice.
+        if (attempt < 3) main.postDelayed({ hangUp(attempt + 1) }, 2500)
+    }
+
+    // Only call and chat apps' windows: a VPN's "Disconnect" or a cookie banner's "Reject" is no hang-up.
+    private fun endCallButton(): AccessibilityNodeInfo? {
+        val apps = callApps() + chatApps() + IN_CALL_UI
+        return windows.mapNotNull { it.root }.filter { it.packageName?.toString() in apps }.firstNotNullOfOrNull { findEnd(it, 0) }
+    }
+
+    private fun findEnd(n: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
+        if (depth > 40 || !n.isVisibleToUser) return null
+        if (Gate.endsCall(n.text?.toString(), n.contentDescription?.toString(), n.viewIdResourceName)) {
+            var t: AccessibilityNodeInfo? = n
+            while (t != null && !t.isClickable) t = t.parent
+            if (t != null) return t
+        }
+        for (i in 0 until n.childCount) n.getChild(i)?.let { c -> findEnd(c, depth + 1)?.let { return it } }
+        return null
     }
 
     // Android 14+ hides permission and other sensitive system screens from services that aren't accessibility tools.
@@ -229,6 +439,7 @@ class MittenService : AccessibilityService() {
         val deadline = System.currentTimeMillis() + 5000
         val requestLine = readLine(input, deadline) ?: return
         var token = ""
+        var phoneVersion = ""
         var runKey = ""
         var keyed = false
         for (n in 0 until MAX_HEADERS) {
@@ -237,11 +448,15 @@ class MittenService : AccessibilityService() {
             val i = line.indexOf(':')
             if (i > 0 && line.substring(0, i).trim().equals("X-Token", ignoreCase = true)) {
                 token = line.substring(i + 1).trim()
+            } else if (i > 0 && line.substring(0, i).trim().equals("X-Phone", ignoreCase = true)) {
+                phoneVersion = line.substring(i + 1).trim()
             } else if (i > 0 && line.substring(0, i).trim().equals("X-Run", ignoreCase = true)) {
                 runKey = line.substring(i + 1).trim()
                 keyed = true
             }
         }
+        // Scripts from before `phone ask call` send an older version or none; then a call can't be approved, and the agent is told so once.
+        oldPhone.set((phoneVersion.toIntOrNull() ?: 0) < PHONE_VERSION)
         val target = requestLine.split(" ").getOrElse(1) { "/" }
         val path = target.substringBefore('?')
         val pairs = parseQuery(target.substringAfter('?', ""))
@@ -261,6 +476,8 @@ class MittenService : AccessibilityService() {
             } catch (e: RuntimeException) {
                 status = 500
                 "error: $e"
+            } finally {
+                oldPhone.remove()
             }
         }
         val bytes = (body + "\n").toByteArray()
@@ -312,23 +529,45 @@ class MittenService : AccessibilityService() {
         }
 
     private fun route(path: String, p: Map<String, String>, pairs: List<Pair<String, String>>, run: Int): String = when (path) {
-        "/ask" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else Agent.ask(this, p["q"].orEmpty().ifBlank { "Continue?" }, 180, run)
+        "/ask" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else ask(p["q"].orEmpty().trim(), p["kind"], p["who"].orEmpty(), run)
         // pi exits non-zero when it never got going (no key, no network); 124 and 143 are the timeout and the stop, worded already.
         "/done" -> { Agent.done(this, p["text"].orEmpty(), p["run"]?.toIntOrNull(), failed = (p["exit"]?.toIntOrNull() ?: 0) !in setOf(0, 124, 143)); "ok" }
-        "/notifs" -> NotifReader.list(p.int("n").takeIf { it > 0 } ?: 15, mask = Agent.running && !Agent.interactive)
-        "/rules" -> Triggers.list(this)
-        "/forget" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else removeRule(p.int("n"), run)
+        "/notifs" -> NotifReader.list(
+            p.int("n").takeIf { it > 0 } ?: 15, mask = Agent.running && !Agent.interactive,
+            reveal = Agent.running && Agent.interactive && Memory.keyword(Agent.task),
+        )
+        // rules, schedules and unschedule are the old verbs, kept working for prompts written before saved and cancel.
+        "/saved", "/rules", "/schedules" -> SavedTasks.list(this)
+        "/cancel" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
         "/when" -> if (!Agent.running) NO_RUN else addRule(p, run)
         "/remember" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else remember(p["text"].orEmpty())
-        "/every" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else addSchedule(p, run)
-        "/schedules" -> Schedules.list(this)
-        "/unschedule" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else removeSchedule(p["id"].orEmpty().trim().trimEnd('.'), run)
+        "/once" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else addSchedule(p, run, once = true)
+        "/every" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else addSchedule(p, run, once = false)
+        "/unschedule" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
         "/apps" -> apps()
         "/ping" -> "ok"
         "/brief" -> runCatching { Skills.brief(this, inApp = run >= 0 && Agent.inApp) }.getOrElse { "error: could not build the brief: ${it.message}" }
         "/skill" -> runCatching { Skills.card(this, p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }
-        "/intent", "/link" -> launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run)
-        else -> synchronized(nodes) { screenRoute(path, p, pairs.filter { it.first == "s" }.map { it.second }) }
+        "/intent", "/link" -> ringHold() ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run)
+        else -> (if (path in ACTIONS) ringHold() else null) ?: synchronized(nodes) { screenRoute(path, p, pairs.filter { it.first == "s" }.map { it.second }) }
+    }
+
+    // `phone ask call "Kenji"` is the only question whose yes allows a call, and the service words it, so a yes to
+    // anything else ("Shall I sort this out?") never turns into one.
+    // kind is set only by the verbs `phone ask call "NAME"` and `phone ask join "MEETING"`, so a question that merely starts
+    // with "Call" or "Join" ("Join the waitlist?") stays a plain question.
+    private fun ask(q: String, kind: String?, rawWho: String, run: Int): String {
+        if (kind == null && oldPhone.get() == true && Regex("^(?:video )?(?:call|join)\\b", RegexOption.IGNORE_CASE).containsMatchIn(q)) return OLD_CALL_PHONE
+        if (kind == null) return Agent.ask(this, q.ifBlank { "Continue?" }, 180, run)
+        if (kind != "call" && kind != "join") return "error: use phone ask call \"NAME\" or phone ask join \"MEETING\""
+        // One short line, so padding can't push anything else into the question.
+        val who = clip(rawWho.trim().lineSequence().first().replace(Regex("\\s+"), " ").trim().trimEnd('.', '?', '!').trim(), MAX_CALLEE)
+        val join = kind == "join"
+        if (who.isEmpty() && !join) return "error: say who the call is to: phone ask call \"Kenji\""
+        val question = if (join) "This will join a call" + (if (who.isEmpty()) "." else ": $who.") else "This will place a phone call to $who."
+        val a = Agent.ask(this, question, 180, run)
+        if (a == "approved") Agent.approveCall()
+        return a
     }
 
     private fun handler(i: Intent): Pair<String?, android.content.pm.ResolveInfo>? {
@@ -430,35 +669,39 @@ class MittenService : AccessibilityService() {
         }
     }
 
-    private fun addSchedule(p: Map<String, String>, run: Int): String {
+    private fun addSchedule(p: Map<String, String>, run: Int, once: Boolean): String {
         val task = p["task"].orEmpty().trim()
         // A task started by a notification could be steered by its text, so only the user's own requests may set up schedules.
-        if (!Agent.interactive) return "error: schedules can only be set up in a task the user started"
+        if (!Agent.interactive) return "error: one-time tasks and routines can only be saved in a task the user started"
         if (task.isEmpty() || task.length > MAX_TASK) return "error: give a task under $MAX_TASK characters"
-        val plan = when (val r = Schedules.resolve(this, p["when"].orEmpty())) {
+        val spec = p["when"].orEmpty().trim().let { if (once && !it.startsWith("once", ignoreCase = true)) "once $it" else it }
+        val plan = when (val r = Schedules.resolve(this, spec, once)) {
             is Schedules.Plan -> r
             else -> return r.toString()
         }
         Scheduler.blocker(this)?.let { return it }
-        val q = "Save a schedule that runs by itself? ${plan.text}: $task"
+        // phone every still takes a "once …" spec, so the plan, not the verb, says which kind this is.
+        val kind = if (Schedules.parse(plan.spec) is Schedules.When.Once) "one-time task" else "routine"
+        val q = "Save a $kind that runs by itself? ${plan.text}: $task"
         val ask = Prefs.askFirst(this)
-        if (ask && Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run) != "approved") return "error: the user did not approve this schedule"
+        if (ask && Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run) != "approved") return "error: the user did not approve this $kind"
         val out = Schedules.add(this, plan, task)
-        if (!ask) Regex("^saved schedule (\\S+): (.*)").find(out.lineSequence().first())?.let { Triggers.savedSchedule(this, it.groupValues[1], it.groupValues[2]) }
+        if (!ask && !out.startsWith("error")) Schedules.load(this).lastOrNull()?.let { Rules.savedSchedule(this, it) }
         return out
     }
 
-    private fun removeRule(n: Int, run: Int): String {
-        if (!Agent.interactive) return "error: rules can only be removed in a task the user started"
-        val r = Triggers.load(this).getOrNull(n - 1) ?: return "error: no rule $n; run `phone rules`"
-        if (Prefs.askFirst(this) && Agent.ask(this, "Delete the rule? ${Triggers.describe(r)}: ${r.task}", 180, run) != "approved") return "error: the user did not approve deleting it"
-        return Triggers.remove(this, r)
-    }
-
-    private fun removeSchedule(id: String, run: Int): String {
-        if (!Agent.interactive) return "error: schedules can only be removed in a task the user started"
-        val s = Schedules.load(this).firstOrNull { it.id == id } ?: return "error: no schedule $id; run `phone schedules`"
-        if (Prefs.askFirst(this) && Agent.ask(this, "Delete the schedule? ${Schedules.describe(s)}: ${s.task}", 180, run) != "approved") return "error: the user did not approve deleting it"
+    // A rule's id is its position, r1, r2, … as phone saved prints it; a one-time task's or routine's is its six-character id.
+    private fun cancelSaved(id: String, run: Int): String {
+        if (!Agent.interactive) return "error: one-time tasks, routines and rules can only be cancelled in a task the user started"
+        val missing = "error: nothing saved has id $id; run `phone saved`"
+        val n = Regex("r(\\d{1,3})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
+        if (n != null) {
+            val r = Rules.load(this).getOrNull(n - 1) ?: return missing
+            if (Prefs.askFirst(this) && Agent.ask(this, "Delete this rule? ${Rules.describe(r)}: ${r.task}", 180, run) != "approved") return "error: the user did not approve deleting it"
+            return Rules.remove(this, r)
+        }
+        val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
+        if (Prefs.askFirst(this) && Agent.ask(this, "Delete this ${Wording.noun(s)}? ${Schedules.describe(s)}: ${s.task}", 180, run) != "approved") return "error: the user did not approve deleting it"
         return Schedules.remove(this, id)
     }
 
@@ -485,10 +728,30 @@ class MittenService : AccessibilityService() {
         val q = "Save a rule? When ${app.ifBlank { "?" }}${if (match.isNotBlank()) " says \"$match\"" else ""}: $task"
         val ask = Prefs.askFirst(this)
         if (ask && Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run) != "approved") return "error: the user did not approve this rule"
-        val out = Triggers.add(this, app, match, task)
-        if (!ask && !out.startsWith("error")) Triggers.load(this).lastOrNull()?.let { Triggers.savedRule(this, it) }
+        val out = Rules.add(this, app, match, task)
+        if (!ask && !out.startsWith("error")) Rules.load(this).lastOrNull()?.let { Rules.savedRule(this, it) }
         return out
     }
+
+    // A ringing phone holds the run's actions until it stops, so the run never answers or declines it, unless the user
+    // approved a call. Never called holding the nodes lock: the screen must stay readable meanwhile.
+    private fun ringHold(): String? {
+        if (!ringing()) return null
+        val id = Agent.logId
+        Agent.note("waiting: the phone is ringing")
+        val until = SystemClock.elapsedRealtime() + RING_HOLD_MS
+        while (ringing() && !Agent.halted() && Agent.logId == id && SystemClock.elapsedRealtime() < until) Thread.sleep(POLL_MS)
+        Log.i("mitten", "ring hold over after ${RING_HOLD_MS - (until - SystemClock.elapsedRealtime())} ms: line ${line()}, running ${Agent.running}, approved ${Agent.callApproved()}")
+        return when {
+            Agent.halted() -> STOPPED
+            !Agent.running || Agent.logId != id -> ENDED
+            ringing() -> RINGING
+            else -> null
+        }
+    }
+
+    private fun ringing() = Agent.running && !Agent.callApproved() &&
+        (line() == Line.RINGING || SystemClock.elapsedRealtime() - ringSeenAt < RING_QUIET_MS)
 
     private fun screenRoute(path: String, p: Map<String, String>, steps: List<String>): String {
         if (Agent.halted() && path in ACTIONS) return STOPPED
@@ -560,6 +823,7 @@ class MittenService : AccessibilityService() {
     private fun longPress(id: Int): String {
         if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
         blocked(nodes[id - 1])?.let { return it }
+        callGuard(nodes[id - 1])?.let { return it }
         var t: AccessibilityNodeInfo? = nodes[id - 1]
         while (t != null) {
             if (t.isLongClickable) {
@@ -569,11 +833,12 @@ class MittenService : AccessibilityService() {
             t = t.parent
         }
         val r = bounds[id - 1]
-        return gestureHold(r.centerX(), r.centerY(), "long-pressed [$id]")
+        return gestureHold(r.centerX(), r.centerY(), "long-pressed [$id]", guarded = true)
     }
 
-    private fun gestureHold(x: Int, y: Int, done: String): String {
+    private fun gestureHold(x: Int, y: Int, done: String, guarded: Boolean = false): String {
         if (x < 0 || y < 0) return "error: long press failed"
+        if (!guarded) callGuard(nodeAt(x, y))?.let { return it }
         return gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 900, done, "error: long press failed")
     }
 
@@ -717,6 +982,7 @@ class MittenService : AccessibilityService() {
     private fun tap(id: Int): String {
         if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
         blocked(nodes[id - 1])?.let { return it }
+        callGuard(nodes[id - 1])?.let { return it }
         var t: AccessibilityNodeInfo? = nodes[id - 1]
         while (t != null) {
             if (t.isClickable) {
@@ -727,11 +993,12 @@ class MittenService : AccessibilityService() {
             t = t.parent
         }
         val r = bounds[id - 1]
-        return gestureTap(r.centerX(), r.centerY(), "tapped [$id]")
+        return gestureTap(r.centerX(), r.centerY(), "tapped [$id]", guarded = true)
     }
 
-    private fun gestureTap(x: Int, y: Int, done: String): String {
+    private fun gestureTap(x: Int, y: Int, done: String, guarded: Boolean = false): String {
         if (x < 0 || y < 0) return "error: tap failed"
+        if (!guarded) callGuard(nodeAt(x, y))?.let { return it }
         return gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 60, done, "error: tap failed")
     }
 
@@ -743,6 +1010,86 @@ class MittenService : AccessibilityService() {
         val top = ws.firstOrNull { it.getBoundsInScreen(r); r.contains(x.toInt(), y.toInt()) } ?: return null
         return blocked(top.root)
     }
+
+    // The deepest element under a point in the topmost window there, which is what a tap at that point lands on.
+    private fun nodeAt(x: Int, y: Int): AccessibilityNodeInfo? {
+        val r = Rect()
+        val ws = windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }.sortedByDescending { it.layer }
+        var n = ws.firstOrNull { it.getBoundsInScreen(r); r.contains(x, y) }?.root ?: rootInActiveWindow ?: return null
+        while (true) {
+            val child = (0 until n.childCount).mapNotNull { n.getChild(it) }
+                .lastOrNull { c -> c.isVisibleToUser && Rect().also { c.getBoundsInScreen(it) }.contains(x, y) } ?: return n
+            n = child
+        }
+    }
+
+    // A call can't be taken back, and a dialler or a chat app's call button starts one without any intent the gate would see.
+    // So a tap that would start or answer a call needs the user's yes to `phone ask call "…"`, which it uses up, and a run the
+    // user didn't start can't touch the phone app or a call screen at all without one. Hanging up is always allowed.
+    private fun callGuard(n: AccessibilityNodeInfo?): String? =
+        callRule(n)?.also { Log.i("mitten", "refused a tap in ${n?.packageName}: " + if (it == NO_CALL_APP) "phone app in an unattended run" else "it would start a call") }
+
+    private fun callRule(n: AccessibilityNodeInfo?): String? {
+        if (n == null || !Agent.running) return null
+        val pkg = n.packageName?.toString()
+        val apps = callApps()
+        // The shade's incoming-call buttons say just "Accept" on some phones.
+        val phone = pkg in apps || pkg in IN_CALL_UI || pkg == "com.android.systemui"
+        when (callButton(n, phone || pkg in chatApps(), phone)) {
+            false -> return null
+            true -> {
+                if (!Agent.callApproved()) return if (oldPhone.get() == true) OLD_CALL_PHONE else NO_CALL_TAP
+                Agent.useCall()
+                return null
+            }
+            null -> {}
+        }
+        // The SIM picker that follows an approved tap is part of placing that call.
+        if (!Agent.interactive && pkg in apps && !Agent.callExpected() && !callLive) return NO_CALL_APP
+        return null
+    }
+
+    // false for a button that ends a call, true for one that starts or answers one, null for anything else.
+    private fun callButton(n: AccessibilityNodeInfo, chat: Boolean, phone: Boolean): Boolean? {
+        // What gets clicked is the nearest clickable ancestor, and a button's name often sits on its icon, a child.
+        var t: AccessibilityNodeInfo? = n
+        var clicked: AccessibilityNodeInfo = n
+        repeat(6) {
+            val node = t ?: return@repeat
+            val text = node.text?.toString()
+            val desc = node.contentDescription?.toString()
+            if (Gate.endsCall(text, desc, node.viewIdResourceName)) return false
+            if (Gate.startsCall(text, desc, node.viewIdResourceName, chat, phone)) return true
+            if (node.isClickable) {
+                clicked = node
+                t = null
+            } else t = node.parent
+        }
+        val inside = ArrayList<String>()
+        collect(clicked, inside, 0)
+        if (inside.any { Gate.endsCall(it, null) }) return false
+        return if (inside.any { Gate.startsCall(it, null, null, chat, phone) }) true else null
+    }
+
+    // A swipe starts on an element like a tap does, and on some phones a sideways swipe on a contact or a chat calls it.
+    private fun swipeRule(n: AccessibilityNodeInfo?, sideways: Boolean): String? {
+        if (n == null || !Agent.running || Agent.callApproved()) return null
+        val pkg = n.packageName?.toString()
+        val apps = callApps()
+        if (!Agent.interactive && pkg in apps && !callLive) return NO_CALL_APP
+        if (sideways && (pkg in apps || pkg in chatApps())) return NO_CALL_SWIPE
+        return null
+    }
+
+    private fun callApps(): Set<String> {
+        val dial = Intent(Intent.ACTION_DIAL, android.net.Uri.parse("tel:1"))
+        return CALL_APPS + listOfNotNull(
+            runCatching { getSystemService(android.telecom.TelecomManager::class.java).defaultDialerPackage }.getOrNull(),
+            packageManager.resolveActivity(dial, 0)?.activityInfo?.packageName,
+        )
+    }
+
+    private fun chatApps(): Set<String> = CHAT_APPS + listOfNotNull(runCatching { android.provider.Telephony.Sms.getDefaultSmsPackage(this) }.getOrNull())
 
     private fun gesture(path: Path, x: Float, y: Float, durationMs: Long, done: String, failed: String): String {
         blockedAt(x, y)?.let { return it }
@@ -767,6 +1114,10 @@ class MittenService : AccessibilityService() {
             "left" -> listOf(cx + dx, cy, cx - dx, cy)
             "right" -> listOf(cx - dx, cy, cx + dx, cy)
             else -> return "error: swipe needs up, down, left or right"
+        }
+        swipeRule(nodeAt(x0.toInt(), y0.toInt()), dir == "left" || dir == "right")?.let {
+            Log.i("mitten", "refused a swipe: ${it.substringBefore(';')}")
+            return it
         }
         val path = Path().apply { moveTo(x0, y0); lineTo(x1, y1) }
         return gesture(path, x0, y0, 300, "swiped $dir", "error: swipe failed")
@@ -811,6 +1162,7 @@ class MittenService : AccessibilityService() {
     private fun imeAction(k: String): String {
         val n = focusedInput() ?: return "error: no text field has focus; tap the field or type into it first"
         blocked(n)?.let { return it }
+        callGuard(n)?.let { return it }
         Agent.injected()
         if (Build.VERSION.SDK_INT < 30) return imeKeyTap()
         val before = Look(n)
@@ -1118,7 +1470,8 @@ class MittenService : AccessibilityService() {
         batchEnd = System.currentTimeMillis() + BATCH_MS
         try {
             for ((i, t) in parsed.withIndex()) {
-                val r = guard() ?: run {
+                // The hold happens before the batch takes the nodes lock; a ring that starts mid-batch ends it here.
+                val r = guard() ?: (if (ringing()) RINGING else null) ?: run {
                     Agent.note("step ${i + 1} of ${steps.size}: ${spoken(t)}")
                     step(t)
                 }

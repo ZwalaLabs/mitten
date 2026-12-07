@@ -30,9 +30,9 @@ object AgentLoop {
     private const val MAX_REPEAT = 3
     private const val MAX_RESULT = 8000
     private val RETRY_MS = longArrayOf(500, 1000, 2000)
-    private val READS = setOf("/screen", "/apps", "/notifs", "/rules", "/schedules", "/skill", "/brief", "/ping")
+    private val READS = setOf("/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
     // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s, a batch 60 s, the rest 30 s.
-    private val SLOW = setOf("/ask", "/when", "/every", "/unschedule", "/forget", "/intent", "/link")
+    private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link")
     private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply; ask again or stop"
 
     // Set by the sheet when the user submits and cleared once the answer is drawn, so the log shows submit-to-first-byte and submit-to-answer for either engine.
@@ -106,6 +106,7 @@ object AgentLoop {
         var format = 0
         val cycles = Cycle.Tracker()
         var warned = false
+        var acted = false
         for (turn in 1..MAX_TURNS) {
             val reply = ask(ctx, ep, r, messages, turn)
             messages.put(Chat.assistant(reply))
@@ -115,7 +116,7 @@ object AgentLoop {
                 continue
             }
             if (reply.calls.isEmpty()) {
-                return end(ctx, r, reply.text.trim().ifEmpty { "The model gave no answer." }, failed = reply.text.isBlank())
+                return end(ctx, r, answer(reply.text, acted).ifEmpty { "The model gave no answer." }, failed = reply.text.isBlank())
             }
             var refused = false
             for (call in reply.calls) {
@@ -133,7 +134,8 @@ object AgentLoop {
                 }
                 format = 0
                 val c = parsed as PhoneCommand.Call
-                if (c is PhoneCommand.Call.Done) return end(ctx, r, c.text.ifBlank { reply.text.trim() }.ifEmpty { "Done." }, failed = false)
+                if (c is PhoneCommand.Call.Done) return end(ctx, r, answer(c.text.ifBlank { reply.text }, acted).ifEmpty { "Done." }, failed = false)
+                acted = true
                 val t0 = SystemClock.elapsedRealtime()
                 val out = clip(run(r, c))
                 // Release builds log only the verb: command text can hold what the user typed or read.
@@ -160,6 +162,20 @@ object AgentLoop {
             }
         }
         end(ctx, r, "I reached my limit of $MAX_TURNS steps without finishing, so I stopped.", failed = true)
+    }
+
+    // A run that only talks sometimes opens by saying how it will answer ("I'll just reply with a greeting."); the user gets
+    // only the answer. Only a sentence that says nothing beyond that goes, so "I'll just say that Paris is the capital." stays.
+    private val PLAN = Regex(
+        "^(?:ok(?:ay)?,?\\s+)?(?:i['\u2019]ll|i will|let me) just (?:(?:reply|respond|answer)(?: with (?:a |an )?(?:quick |short |friendly |simple )?(?:greeting|hello|hi))?|say (?:hi|hello)(?: back)?|greet you)[.!]\\s+",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun answer(text: String, acted: Boolean): String {
+        val t = text.trim()
+        if (acted) return t
+        val m = PLAN.find(t) ?: return t
+        return t.substring(m.range.last + 1).trim().ifEmpty { t }
     }
 
     private fun check(r: Run) {
@@ -294,7 +310,7 @@ object AgentLoop {
                     Log.i(TAG, "request closed ${SystemClock.elapsedRealtime() - r.stoppedAt} ms after stop")
                     throw Cancelled()
                 }
-                if (e is Endpoint.Http && Endpoint.limited(e)) throw Limited(Endpoint.limitText(e, ZoneId.systemDefault()) { Routines.clockText(ctx, it) })
+                if (e is Endpoint.Http && Endpoint.limited(e)) throw Limited(Endpoint.limitText(e, ZoneId.systemDefault()) { Wording.clockText(ctx, it) })
                 if (e is Endpoint.Http && e.code == 401 && ep.proxy && !renewed && bearer != null) {
                     Log.w(TAG, "turn $turn: the proxy refused this install's token; getting a new one")
                     renewed = true
