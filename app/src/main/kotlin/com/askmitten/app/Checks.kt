@@ -1,6 +1,7 @@
 package com.askmitten.app
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.AppOpsManager
 import android.app.NotificationManager
 import android.content.ComponentName
@@ -183,9 +184,15 @@ object Checks {
 
     private fun background(ctx: Context): Check {
         val on = ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
+        // "Restricted" in Android's battery settings, which the user may have picked on purpose: name it, so "turn on" isn't a mystery.
+        val restricted = Build.VERSION.SDK_INT >= 28 && ctx.getSystemService(ActivityManager::class.java).isBackgroundRestricted
         return Check(
             Id.BACKGROUND, false, if (on) State.ON else State.OFF, "keep running in the background",
-            if (on) "on" else "so i can start things on time", R.drawable.ic_repeat,
+            when {
+                on -> "on"
+                restricted -> "battery is set to restricted, so i can't start things on time"
+                else -> "so i can start things on time"
+            }, R.drawable.ic_repeat,
             tag = "battery saver can pause me",
             button = "turn on",
             fix = { a ->

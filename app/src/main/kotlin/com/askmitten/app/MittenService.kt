@@ -50,6 +50,16 @@ class MittenService : AccessibilityService() {
             }
         }
 
+        // The Hang up button on the notice about a call that started during a task.
+        fun hangUpCall(ctx: android.content.Context) {
+            val svc = instance ?: run {
+                NotifReader.hangUp()
+                Agent.cancel(ctx, Agent.ID_CALL)
+                return
+            }
+            svc.main.post { svc.hangUpFromNotice() }
+        }
+
         fun keyboardShown(): Boolean = instance?.let { svc ->
             runCatching { svc.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } }.getOrDefault(false)
         } == true
@@ -82,7 +92,7 @@ class MittenService : AccessibilityService() {
         private const val FLATTEN_MAX = 500
         private const val POLL_MS = 250L
         private const val OPEN_WAIT_MS = 6000L
-        private const val HIDDEN_SCREEN = "screen unavailable: a protected system screen is showing (such as permissions or default apps), and Android hides it from the agent; ask the user to do this step, or use phone back"
+        private const val HIDDEN_SCREEN = "screen unavailable: a protected system screen is showing (such as a permission prompt or default apps), and Android hides it from the agent; leave it for the user and tell them what it asks, or use phone back"
         private const val MAX_STEP_WAIT_S = 10
         // Well inside phone's 60 s curl limit, so a batch never outlives the call that started it.
         private const val BATCH_MS = 25_000L
@@ -116,6 +126,11 @@ class MittenService : AccessibilityService() {
         private const val RING_SEEN_MS = 5000L
         // Some VoIP apps flicker from ringing to idle before the call goes live, so a hold ends only after this long without a ring.
         private const val RING_QUIET_MS = 1000L
+        private const val NOTICE_POLL_MS = 1000L
+        // After the last of hangUp's four tries, 2.5 s apart.
+        private const val HANG_UP_CHECK_MS = 9000L
+        private val STOPPED_NOTICE = "Mitten stopped a task" to "a call started while a task was running. if you didn't start it, hang up."
+        private val AFTER_NOTICE = "A call started after a task" to "a call started just after a task. if you didn't start it, hang up."
         private const val RINGING = "error: not done: the phone is ringing and a run never touches a ringing call; run `phone wait 10`, then try again"
         private const val PHONE_VERSION = 3
         private const val OLD_CALL_PHONE = "error: this phone command is too old to ask for a call; tell the user to run scripts/install.sh to update the phone command, and stop"
@@ -123,6 +138,7 @@ class MittenService : AccessibilityService() {
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
         private val RUN_SCOPED = setOf("/ask", "/intent", "/link", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
+        private const val SHEET_GONE_MS = 2_000L
         private const val OWN_SCREEN = "Mitten's own screen is showing; use phone home or phone open to continue."
         private const val TERMUX_SCREEN = "Termux is showing and is off limits; use phone home or phone open to continue."
         private const val LEFT_TERMUX = "Termux is off limits during a task, so Mitten pressed Home."
@@ -146,6 +162,33 @@ class MittenService : AccessibilityService() {
 
     @Volatile
     private var ringSeenAt = 0L
+
+    // When the current ring began, and whether the ringtone sounded for it or the phone's dialer showed it: either way a call
+    // coming in, as an outgoing phone call never reads as ringing. Otherwise only some app's call notification showed it.
+    @Volatile
+    private var ringStart = 0L
+
+    @Volatile
+    private var ringByMode = false
+
+    @Volatile
+    private var ringByDialer = false
+
+    // Apps whose call notification showed the current ring as an ongoing call, apps that showed it any other way at any
+    // point (an incoming call can turn ongoing as it is answered), and the app in front at the run's last input.
+    @Volatile
+    private var ringOutgoing = emptySet<String>()
+
+    @Volatile
+    private var ringOther = emptySet<String>()
+
+    @Volatile
+    private var inputApp: String? = null
+
+    private fun injected() {
+        Agent.injected()
+        inputApp = topApp()?.packageName?.toString()
+    }
 
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -267,7 +310,22 @@ class MittenService : AccessibilityService() {
         val mode = audioMode()
         return when {
             mode == android.media.AudioManager.MODE_IN_CALL || mode == android.media.AudioManager.MODE_IN_COMMUNICATION || NotifReader.talking() -> Line.LIVE
-            mode == android.media.AudioManager.MODE_RINGTONE || NotifReader.inCall() -> Line.RINGING.also { ringSeenAt = SystemClock.elapsedRealtime() }
+            mode == android.media.AudioManager.MODE_RINGTONE || NotifReader.inCall() -> Line.RINGING.also {
+                val t = SystemClock.elapsedRealtime()
+                if (t - ringSeenAt > RING_QUIET_MS) {
+                    ringStart = t
+                    ringByMode = false
+                    ringByDialer = false
+                    ringOutgoing = emptySet()
+                    ringOther = emptySet()
+                }
+                if (mode == android.media.AudioManager.MODE_RINGTONE) ringByMode = true
+                if (NotifReader.ringingPackages().any { it in dialers() }) ringByDialer = true
+                val (out, other) = NotifReader.ringingByKind()
+                ringOutgoing = ringOutgoing + out
+                ringOther = ringOther + other
+                ringSeenAt = t
+            }
             screen && callUi -> Line.LIVE
             else -> Line.IDLE
         }
@@ -276,7 +334,19 @@ class MittenService : AccessibilityService() {
     // A poll can miss the step from ringing to live; a call that rang just now, with no input from the run since, was answered.
     private fun answered(): Boolean {
         val since = SystemClock.elapsedRealtime() - ringSeenAt
-        return since < RING_SEEN_MS && !Agent.injectedWithin(since)
+        return since < RING_SEEN_MS && !Agent.injectedWithin(since) && incoming()
+    }
+
+    // Another app's outgoing "calling…" notification can read as ringing, so such a ring counts as someone calling in only
+    // if the run's input didn't come just before it began.
+    private fun incoming() = ringByMode || ringByDialer || !Agent.injectedWithin(SystemClock.elapsedRealtime() - ringStart + BLAME_MS)
+
+    private fun dialers(): Set<String> {
+        val telecom = getSystemService(android.telecom.TelecomManager::class.java)
+        return IN_CALL_UI + listOfNotNull(
+            runCatching { telecom.defaultDialerPackage }.getOrNull(),
+            if (Build.VERSION.SDK_INT >= 29) runCatching { telecom.systemDialerPackage }.getOrNull() else null,
+        )
     }
 
     private fun audioMode() = getSystemService(android.media.AudioManager::class.java).mode
@@ -287,13 +357,15 @@ class MittenService : AccessibilityService() {
         val now = line()
         val was = lastLine
         lastLine = now
+        if (now != was) Log.i("mitten", "line $was -> $now" + if (now == Line.RINGING) " (" + (if (ringByMode) "ringtone" else if (ringByDialer) "dialer, no ringtone" else "another app's call notification") + ")" else "")
         if (now == Line.IDLE) {
             exempt = false
             callLive = false
         }
         // While the phone rings the run's actions wait (ringHold), so whoever answers is the user.
         if (now == Line.RINGING && was != Line.RINGING && !exempt && !callLive) {
-            if (Agent.running) Log.i("mitten", "a call is ringing; holding run ${Agent.logId}'s actions") else watchRun = null
+            // After the run, a ring its last input may have started is still watched until the grace period ends.
+            if (Agent.running) Log.i("mitten", "a call is ringing; holding run ${Agent.logId}'s actions") else if (incoming()) watchRun = null
             return
         }
         if (now != Line.LIVE || was == Line.LIVE || exempt || callLive) return
@@ -304,13 +376,28 @@ class MittenService : AccessibilityService() {
             Log.i("mitten", "the call the user approved is on")
             return
         }
-        if (was == Line.RINGING || answered()) {
+        if ((was == Line.RINGING && incoming()) || answered()) {
             exempt = true
-            Log.i("mitten", "the user answered a call during run ${Agent.logId}; it goes on")
+            Log.i("mitten", "the user answered a call during run ${Agent.logId}; it goes on " +
+                "(ringtone $ringByMode, dialer $ringByDialer, ring began ${SystemClock.elapsedRealtime() - ringStart} ms ago, input ${Agent.injectedAgo()} ms ago)")
+            return
+        }
+        // A ring the run's input may have begun could be its own outgoing call or one the user took on a silent phone, so the
+        // run stops and the user decides. Only a ring from the app the run was acting in, whose notification calls it an
+        // ongoing call, is surely the run's own.
+        val rang = was == Line.RINGING || SystemClock.elapsedRealtime() - ringSeenAt < RING_SEEN_MS
+        val ownCall = rang && !incoming() && inputApp?.let { it in ringOutgoing && it !in ringOther } == true
+        if (rang && !incoming() && !ownCall) {
+            watchRun = null
+            Log.w("mitten", "a call went live from a ring just after run ${Agent.logId}'s input; stopping the run, leaving the call")
+            val stopped = Agent.running
+            if (stopped) Agent.stop(this, "I stopped because a call started.")
+            callNotice = if (stopped) STOPPED_NOTICE else AFTER_NOTICE
+            postCallNotice()
             return
         }
         // A call with no input from the run just before it was placed some other way: from a car, a watch, a headset.
-        if (!Agent.injectedWithin(BLAME_MS)) {
+        if (!ownCall && !Agent.injectedWithin(BLAME_MS)) {
             watchRun = null
             if (Agent.running) {
                 Log.i("mitten", "a call started during run ${Agent.logId}, not from its input; ending the run")
@@ -351,6 +438,45 @@ class MittenService : AccessibilityService() {
         if (attempt < 3) main.postDelayed({ hangUp(attempt + 1) }, 2500)
     }
 
+    // The notice about a call that may be the run's stays until the line is quiet, and comes back if its Hang up ended nothing.
+    private var callNotice: Pair<String, String>? = null
+
+    private val noticeWatch = object : Runnable {
+        override fun run() {
+            if (callNotice == null) return
+            if (line(screen = false) == Line.IDLE) {
+                callNotice = null
+                Agent.cancel(this@MittenService, Agent.ID_CALL)
+                Log.i("mitten", "the call is over; cleared the notice")
+                return
+            }
+            main.postDelayed(this, NOTICE_POLL_MS)
+        }
+    }
+
+    private fun postCallNotice() {
+        val (title, text) = callNotice ?: return
+        Agent.notifyUser(this, Agent.ID_CALL, title, text, listOf("Hang up" to Agent.hangUpIntent(this)))
+        main.removeCallbacks(noticeWatch)
+        main.postDelayed(noticeWatch, NOTICE_POLL_MS)
+    }
+
+    private fun hangUpFromNotice() {
+        Log.i("mitten", "the user tapped hang up")
+        Agent.cancel(this, Agent.ID_CALL)
+        main.removeCallbacks(noticeWatch)
+        hangUp(0)
+        main.postDelayed({
+            if (callNotice == null) return@postDelayed
+            if (line(screen = false) == Line.IDLE) {
+                callNotice = null
+                return@postDelayed
+            }
+            Log.i("mitten", "hang up ended nothing; the notice is back")
+            postCallNotice()
+        }, HANG_UP_CHECK_MS)
+    }
+
     // Only call and chat apps' windows: a VPN's "Disconnect" or a cookie banner's "Reject" is no hang-up.
     private fun endCallButton(): AccessibilityNodeInfo? {
         val apps = callApps() + chatApps() + IN_CALL_UI
@@ -369,7 +495,16 @@ class MittenService : AccessibilityService() {
     }
 
     // Android 14+ hides permission and other sensitive system screens from services that aren't accessibility tools.
-    private fun hiddenApp() = Build.VERSION.SDK_INT >= 34 && windows.any { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive && it.root == null }
+    private fun hiddenApp() = hiddenWindow() != null
+
+    private fun hiddenWindow() =
+        if (Build.VERSION.SDK_INT >= 34) windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive && it.root == null } else null
+
+    // Its title still says what it asks, such as "Allow YouTube to send you notifications?", so the agent can pass that on.
+    private fun hiddenScreen(): String {
+        val title = hiddenWindow()?.title?.toString()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+        return if (title.isEmpty()) HIDDEN_SCREEN else "$HIDDEN_SCREEN. Its title: \"${clip(title, 120)}\""
+    }
 
     private fun topApp(): AccessibilityNodeInfo? =
         windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.firstNotNullOfOrNull { w -> w.root?.takeIf { !own(it) } }
@@ -627,7 +762,7 @@ class MittenService : AccessibilityService() {
             val extras = i.extras?.let { b -> b.keySet().sorted().map { k -> k to b.get(k) } }.orEmpty()
             val answer = Agent.ask(this, Gate.question(app, i.action.orEmpty(), i.dataString, i.type, extras), 180, run)
             if (Agent.halted()) return STOPPED
-            if (answer != "approved") return "error: the user did not approve opening it ($answer)"
+            if (answer != "approved") return "${AgentLoop.DECLINE} opening it ($answer)"
         }
         // Android can rebind this service while the user decides; only the live instance can still read the screen.
         return (instance ?: this).start(i, app, pkg)
@@ -684,7 +819,7 @@ class MittenService : AccessibilityService() {
         val kind = if (Schedules.parse(plan.spec) is Schedules.When.Once) "one-time task" else "routine"
         val q = "Save a $kind that runs by itself? ${plan.text}: $task"
         val ask = Prefs.askFirst(this)
-        if (ask && Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run) != "approved") return "error: the user did not approve this $kind"
+        if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} this $kind ($it)" }
         val out = Schedules.add(this, plan, task)
         if (!ask && !out.startsWith("error")) Schedules.load(this).lastOrNull()?.let { Rules.savedSchedule(this, it) }
         return out
@@ -697,11 +832,11 @@ class MittenService : AccessibilityService() {
         val n = Regex("r(\\d{1,3})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
         if (n != null) {
             val r = Rules.load(this).getOrNull(n - 1) ?: return missing
-            if (Prefs.askFirst(this) && Agent.ask(this, "Delete this rule? ${Rules.describe(r)}: ${r.task}", 180, run) != "approved") return "error: the user did not approve deleting it"
+            if (Prefs.askFirst(this)) Agent.ask(this, "Delete this rule? ${Wording.spoken(r)}: ${r.task}", 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
             return Rules.remove(this, r)
         }
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
-        if (Prefs.askFirst(this) && Agent.ask(this, "Delete this ${Wording.noun(s)}? ${Schedules.describe(s)}: ${s.task}", 180, run) != "approved") return "error: the user did not approve deleting it"
+        if (Prefs.askFirst(this)) Agent.ask(this, "Delete this ${Wording.noun(s)}? ${Wording.spoken(this, s)}: ${s.task}", 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
         return Schedules.remove(this, id)
     }
 
@@ -721,14 +856,24 @@ class MittenService : AccessibilityService() {
         val app = p["app"].orEmpty()
         val match = p["match"].orEmpty()
         val task = p["task"].orEmpty()
+        val from = p["from"].orEmpty().trim()
+        val cond = p["if"].orEmpty().trim()
+        // An old phone script, or a flag written as --from=Dave, would otherwise save the flag as the words or the task.
+        if (listOf(app, match, task).any { it.trim().startsWith("--") } || Regex("(^|\\s)--(from|if)\\b").containsMatchIn(task)) {
+            return "error: a flag ended up in the app, words or task; write --from \"NAME\" and --if \"condition\" as separate arguments, and if this keeps happening tell the user to run scripts/install.sh to update the phone command"
+        }
         // The approval prompt has to show the whole rule, so rules stay short.
-        if (task.length > MAX_TASK || match.length > 60) return "error: keep the task under $MAX_TASK characters and the words under 60"
+        if (task.length > MAX_TASK || match.length > 60 || from.length > 60 || cond.length > 120) {
+            return "error: keep the task under $MAX_TASK characters, the words and --from under 60 and --if under 120"
+        }
         // A run steered by a malicious message could otherwise make itself permanent, so only the user's own tasks may save rules.
         if (!Agent.interactive) return "error: rules can only be set up in a task the user started"
-        val q = "Save a rule? When ${app.ifBlank { "?" }}${if (match.isNotBlank()) " says \"$match\"" else ""}: $task"
+        val any = app.trim().equals("any", true)
+        val q = "Save a rule? " + Wording.spoken(Rules.Rule(app.ifBlank { "?" }, if (any) "*" else "", match.trim(), task, from = from, cond = cond))
+            .replaceFirstChar { it.uppercase() } + ": $task"
         val ask = Prefs.askFirst(this)
-        if (ask && Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run) != "approved") return "error: the user did not approve this rule"
-        val out = Rules.add(this, app, match, task)
+        if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} this rule ($it)" }
+        val out = Rules.add(this, app, match, task, from, cond)
         if (!ask && !out.startsWith("error")) Rules.load(this).lastOrNull()?.let { Rules.savedRule(this, it) }
         return out
     }
@@ -764,7 +909,21 @@ class MittenService : AccessibilityService() {
             if (Agent.waiting) return WAITING
         }
         return when (path) {
-            "/screen" -> screen()
+            "/screen" -> screen().let {
+                // Android leaves the app under the sheet out of the windows a service can read, so the sheet steps aside as it does for an action.
+                if (blockedScreen != Gate.OFF_LIMITS || Agent.sheet == null || !Agent.running || Agent.waiting) it
+                else {
+                    moveSheet()
+                    // The sheet's exit animation keeps its window listed for a moment.
+                    val until = SystemClock.elapsedRealtime() + SHEET_GONE_MS
+                    var out = screen()
+                    while (blockedScreen == Gate.OFF_LIMITS && SystemClock.elapsedRealtime() < until && !Agent.halted()) {
+                        Thread.sleep(POLL_MS)
+                        out = screen()
+                    }
+                    if (Agent.halted()) STOPPED else out
+                }
+            }
             "/tap" -> then(pick(p) { tap(it) })
             "/tapxy" -> then(gestureTap(p.int("x"), p.int("y"), "tapped"))
             "/longpress" -> then(if (p.containsKey("x")) gestureHold(p.int("x"), p.int("y"), "long-pressed") else pick(p) { longPress(it) })
@@ -827,7 +986,7 @@ class MittenService : AccessibilityService() {
         var t: AccessibilityNodeInfo? = nodes[id - 1]
         while (t != null) {
             if (t.isLongClickable) {
-                Agent.injected()
+                injected()
                 if (t.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return "long-pressed [$id]"
             }
             t = t.parent
@@ -881,7 +1040,7 @@ class MittenService : AccessibilityService() {
         bounds.clear()
         texts.clear()
         blockedScreen = null
-        var root = topApp() ?: rootInActiveWindow ?: return (if (hiddenApp()) HIDDEN_SCREEN else "screen unavailable (no active window)").also { shown = it }
+        var root = topApp() ?: rootInActiveWindow ?: return (if (hiddenApp()) hiddenScreen() else "screen unavailable (no active window)").also { shown = it }
         if (blocked(root) == Gate.TERMUX_OFF && leaveTermux()) {
             Thread.sleep(SETTLE_MS)
             root = topApp() ?: rootInActiveWindow ?: return "screen unavailable (no active window)".also { shown = it }
@@ -986,7 +1145,7 @@ class MittenService : AccessibilityService() {
         var t: AccessibilityNodeInfo? = nodes[id - 1]
         while (t != null) {
             if (t.isClickable) {
-                Agent.injected()
+                injected()
                 if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "tapped [$id]"
                 break
             }
@@ -1095,10 +1254,10 @@ class MittenService : AccessibilityService() {
         blockedAt(x, y)?.let { return it }
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build()
-        Agent.injected()
+        injected()
         val ok = dispatchGesture(g, null, null)
         Thread.sleep(durationMs + 100)
-        Agent.injected()
+        injected()
         return if (ok) done else failed
     }
 
@@ -1150,7 +1309,7 @@ class MittenService : AccessibilityService() {
             "tab" -> return nextField()
             else -> return "error: unknown key $k; use ${KEY_WORDS.joinToString(", ")}"
         }
-        Agent.injected()
+        injected()
         return if (performGlobalAction(action)) "pressed $k" else "error: $k failed"
     }
 
@@ -1163,7 +1322,7 @@ class MittenService : AccessibilityService() {
         val n = focusedInput() ?: return "error: no text field has focus; tap the field or type into it first"
         blocked(n)?.let { return it }
         callGuard(n)?.let { return it }
-        Agent.injected()
+        injected()
         if (Build.VERSION.SDK_INT < 30) return imeKeyTap()
         val before = Look(n)
         if (!n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return "error: the field did not take the $k key; check the screen"
@@ -1243,7 +1402,7 @@ class MittenService : AccessibilityService() {
             ?: return "error: there is no next field on this screen; tap the field you want$capped"
         blocked(next)?.let { return it }
         if (next.isPassword) return "error: the next field is a password field; ask the user to fill it"
-        Agent.injected()
+        injected()
         // Input focus lands a moment after the action, and some fields take it only from a click.
         for (action in intArrayOf(AccessibilityNodeInfo.ACTION_FOCUS, AccessibilityNodeInfo.ACTION_CLICK)) {
             if (!next.performAction(action)) continue

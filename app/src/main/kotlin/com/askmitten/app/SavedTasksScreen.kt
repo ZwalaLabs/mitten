@@ -84,7 +84,7 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
     }
 
     private fun flipped(r: Rules.Rule, paused: Boolean) {
-        shownRules = shownRules.map { if (it.pkg == r.pkg && it.match == r.match && it.task == r.task) it.copy(paused = paused) else it }
+        shownRules = shownRules.map { if (Rules.origin(it) == Rules.origin(r)) it.copy(paused = paused) else it }
         drawn = key(shownSchedules, shownRules)
         refresh()
     }
@@ -219,7 +219,7 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
 
     private fun scheduleKey(s: Schedules.Schedule) = listOf(s, Agent.running, java.time.LocalDate.now(), recent(s).map { listOf(it.id, it.outcome, it.end) }).toString()
 
-    private fun ruleKey(r: Rules.Rule) = listOf(r, Agent.running, Rules.skippedAt(r)).toString()
+    private fun ruleKey(r: Rules.Rule) = listOf(r, Agent.running, Rules.skipped(r)).toString()
 
     override fun refresh() {
         when (ref) {
@@ -366,7 +366,8 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
         top(c.tag(Wording.spoken(r), R.drawable.ic_bell), r.task, r.paused)
         facts(listOfNotNull(
             "next" to value("whenever it happens"),
-            Rules.skippedAt(r)?.let { "skipped" to value("${Wording.at(c, it)}, too soon") },
+            // A reason can be long; capped, it wraps under itself and leaves the label its room.
+            Rules.skipped(r)?.let { "skipped" to value("${Wording.at(c, it.at)}, ${it.why}" + if (it.today > 1) " · ${it.today} today" else "").apply { maxWidth = c.dp(210f) } },
             "turned on" to switch(!r.paused, r.task) { Rules.setPaused(c, r, !it) },
         ))
         bottom(

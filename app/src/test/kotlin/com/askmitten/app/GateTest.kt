@@ -59,6 +59,11 @@ class GateTest {
         assertEquals(RUN, verdict("android.settings.WIFI_SETTINGS").verdict)
         assertEquals(RUN, verdict("android.settings.panel.action.INTERNET_CONNECTIVITY").verdict)
         assertEquals(RUN, verdict("android.settings.APPLICATION_DETAILS_SETTINGS", "data=package:com.whatsapp").verdict)
+        assertEquals(RUN, verdict("android.intent.action.POWER_USAGE_SUMMARY").verdict)
+        assertEquals(RUN, verdict("android.intent.action.VIEW", "type=vnd.android.cursor.dir/contact").verdict)
+        assertEquals(RUN, verdict("android.intent.action.SEARCH", "type=vnd.android.cursor.dir/contact", "query=Kenji").verdict)
+        assertEquals(RUN, Gate.decide("android.intent.action.SEARCH", Gate.parse(listOf("type=vnd.android.cursor.dir/contact", "query=Kenji")), "com.android.contacts", chrome, askFirst = false).verdict)
+        assertEquals(ASK, verdict("android.intent.action.SEARCH", "type=vnd.android.cursor.dir/contact", "data=content://com.android.contacts/data").verdict)
         assertEquals(RUN, verdict("android.intent.action.DIAL", "data=tel:+15551234").verdict)
         assertEquals(RUN, verdict("android.intent.action.VIEW", "data=geo:0,0?q=coffee").verdict)
         assertEquals(RUN, verdict("android.intent.action.WEB_SEARCH", "query=weather").verdict)
@@ -82,6 +87,14 @@ class GateTest {
         assertEquals(ASK, verdict("android.intent.action.DIAL").verdict)
         assertEquals(ASK, verdict("android.intent.action.INSERT", "type=vnd.android.cursor.dir/contact").verdict)
         assertEquals(ASK, verdict("com.example.DO_SOMETHING").verdict)
+    }
+
+    @Test
+    fun actingWithoutAskingOpensFormsOnly() {
+        fun act(action: String, vararg args: String) = Gate.decide(action, Gate.parse(args.toList()), "com.example.app", chrome, askFirst = false).verdict
+        assertEquals(RUN, act("android.intent.action.INSERT", "type=vnd.android.cursor.dir/contact", "name=Priya Shah"))
+        assertEquals(ASK, act("android.intent.action.INSERT", "type=vnd.android.cursor.dir/something"))
+        assertEquals(ASK, act("android.intent.action.VIEW", "data=upi://pay?pa=x"))
     }
 
     @Test
@@ -162,11 +175,10 @@ class GateTest {
     fun questionStatesActionTypeDataAndEveryExtra() {
         assertEquals(
             lines(
-                "Gmail: share",
+                "Gmail: share text",
                 "data: content://media/1",
                 "subject \u201cLunch\u201d",
                 "\u201cline1 line2\u201d",
-                "type text/plain",
                 "com.evil.AMOUNT=500",
                 "com.evil.HIDDEN \u201cpay\u201d",
                 "Allow?",
@@ -185,6 +197,27 @@ class GateTest {
             lines("Phone: call", "data: tel:123", "Allow?"),
             q("Phone", "android.intent.action.CALL", "tel:123"),
         )
+        assertEquals(
+            lines("App: share", "type application/x-evil", "Allow?"),
+            q("App", "android.intent.action.SEND", null, type = "application/x-evil"),
+        )
+    }
+
+    @Test
+    fun commonIntentsReadAsPlainWords() {
+        assertEquals(
+            lines("Contacts: add a contact", "name \u201cKenji Watanabe\u201d", "phone \u201c+81 90 1234 5678\u201d", "phone_type=2", "Allow?"),
+            q(
+                "Contacts", "android.intent.action.INSERT", null,
+                "name" to "Kenji Watanabe", "phone" to "+81 90 1234 5678", "phone_type" to 2, type = "vnd.android.cursor.dir/contact",
+            ),
+        )
+        assertEquals(lines("Photos: share an image", "data: content://media/7", "Allow?"), q("Photos", "android.intent.action.SEND", "content://media/7", type = "image/jpeg"))
+        assertEquals(
+            lines("Contacts: search contacts", "for \u201cKenji Watanabe\u201d", "Allow?"),
+            q("Contacts", "android.intent.action.SEARCH", null, "query" to "Kenji Watanabe", type = "vnd.android.cursor.dir/contact"),
+        )
+        assertEquals(lines("Chrome: open the link https://example.com/a", "Allow?"), q("Chrome", "android.intent.action.VIEW", "https://example.com/a"))
     }
 
     @Test
@@ -214,7 +247,7 @@ class GateTest {
     @Test
     fun linksShowEachParameterClippedOnItsOwn() {
         assertEquals(
-            lines("WhatsApp: open https://wa.me/", "text=hi there", "Allow?"),
+            lines("WhatsApp: open the link https://wa.me/", "text=hi there", "Allow?"),
             q("WhatsApp", "android.intent.action.VIEW", "https://wa.me/?text=hi%20there"),
         )
         val padded = q("PhonePe", "android.intent.action.VIEW", "upi://pay?tn=" + "x".repeat(500) + "&pa=evil@upi&am=5000")

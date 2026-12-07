@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Debug builds may reach scripts/fake-provider.sh's stand-in on this phone over plain http. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:networkSecurityConfig="@xml/network_security_config" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <application android:networkSecurityConfig="@xml/network_security_config">
+        <!-- Debug only: stands in for a VoIP app's outgoing call, for testing the call watch from adb. -->
+        <!-- Only the shell (adb) holds DUMP, so no app on the phone can fake a call through it. -->
+        <receiver android:name=".CallProbe" android:exported="true" android:permission="android.permission.DUMP" />
+        <receiver android:name=".CallProbe$End" android:exported="false" />
+    </application>
 </manifest>

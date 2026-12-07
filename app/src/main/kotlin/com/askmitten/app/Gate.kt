@@ -17,13 +17,23 @@ object Gate {
     private const val SEND = "android.intent.action.SEND"
     private const val SENDTO = "android.intent.action.SENDTO"
     private const val INSERT = "android.intent.action.INSERT"
+    private const val SEARCH = "android.intent.action.SEARCH"
     private const val WEB_SEARCH = "android.intent.action.WEB_SEARCH"
     private const val SETTINGS = "android.settings."
     private val ALARMS = setOf(
         "android.intent.action.SET_ALARM", "android.intent.action.SET_TIMER",
         "android.intent.action.SHOW_ALARMS", "android.intent.action.SHOW_TIMERS",
     )
+    // Settings pages whose actions sit outside android.settings.*.
+    private val SETTINGS_PAGES = setOf("android.intent.action.POWER_USAGE_SUMMARY", "android.intent.action.MANAGE_NETWORK_USAGE")
     private val CALENDAR_TYPES = setOf("vnd.android.cursor.dir/event", "vnd.android.cursor.item/event")
+    private val CONTACT_TYPES = setOf("vnd.android.cursor.dir/contact", "vnd.android.cursor.dir/raw_contact")
+    // ContactsContract.Intents.Insert's text fields, named as the contact form labels them.
+    private val CONTACT_FIELDS = mapOf(
+        "name" to "name", "phone" to "phone", "secondary_phone" to "second phone", "email" to "email",
+        "company" to "company", "job_title" to "job title", "notes" to "notes", "postal" to "address",
+    )
+    private val SHARED = mapOf("text/plain" to "text", "application/pdf" to "a PDF", "image/" to "an image", "video/" to "a video", "audio/" to "audio")
     private const val MAX_VALUE = 60
     private const val MAX_PARTS = 6
     private const val MAX_CHARS = 300
@@ -182,7 +192,7 @@ object Gate {
     // handler is the package that will open it (null when Android will show a chooser); browser is the one that opens https://example.com.
     // askFirst is the user's "ask before acting"; off, a compose or share screen opens at once, since nothing goes out until the agent taps send.
     fun decide(action: String, a: Args, handler: String?, browser: String?, askFirst: Boolean = true): Decision {
-        val settings = action.startsWith(SETTINGS)
+        val settings = action.startsWith(SETTINGS) || action in SETTINGS_PAGES
         val target = a.data?.takeIf { scheme(it) == "package" }?.let { fully(it.substringAfter(':')).trim() }
         listOfNotNull(handler, a.pkg?.let { fully(it).trim() }, target).firstNotNullOfOrNull { offLimits(it) }?.let { return Decision(Verdict.REFUSE, it) }
         val named = listOfNotNull(a.pkg, a.data, handler) + if (settings) a.extras.map { it.second.toString() } else emptyList()
@@ -194,8 +204,10 @@ object Gate {
             action in ALARMS || settings || action == WEB_SEARCH -> true
             action == DIAL -> s == "tel"
             action == VIEW && s == "geo" -> true
+            (action == VIEW || action == SEARCH) && a.data == null && a.type in CONTACT_TYPES -> true
             action == VIEW && (s == "http" || s == "https") -> handler != null && handler == browser
-            action == INSERT -> a.data?.startsWith("content://com.android.calendar/") == true || a.type in CALENDAR_TYPES
+            // A new contact's form saves nothing until Save is tapped, like a compose screen.
+            action == INSERT -> a.data?.startsWith("content://com.android.calendar/") == true || a.type in CALENDAR_TYPES || (!askFirst && a.type in CONTACT_TYPES)
             !askFirst && action == SEND -> true
             !askFirst && (action == SENDTO || action == VIEW) -> s in COMPOSE
             else -> false
@@ -261,6 +273,7 @@ object Gate {
         val l = data?.let { link(it) }
         val first = ArrayList<String>()
         var params = l?.params.orEmpty()
+        var shownType = type
         val head = when {
             l != null && (action == VIEW || action == SENDTO) && l.scheme in COMPOSE &&
                 params.all { it.first.lowercase() in (if (l.scheme == "mailto") MAIL_PARAMS else setOf("body")) } -> {
@@ -273,24 +286,37 @@ object Gate {
                 (if (l.scheme == "mailto") "write an email to " else "write a text to ") + recipients(to)
             }
             l != null && (action == VIEW || action == DIAL) && l.scheme == "tel" -> "open the dialler with ${clip(l.address.substringAfter(':'), MAX_URL)}"
+            l != null && action == VIEW && (l.scheme == "http" || l.scheme == "https") -> "open the link ${clip(l.address, MAX_URL)}"
             l != null && action == VIEW -> "open ${clip(l.address, MAX_URL)}"
             l != null && action == SENDTO -> "send to ${clip(l.address, MAX_URL)}"
             else -> {
                 l?.let { first.add("data: ${clip(it.address, MAX_URL)}") }
-                plain(action)
+                val thing = when {
+                    action == INSERT && type in CONTACT_TYPES -> "add a contact"
+                    action == INSERT && type in CALENDAR_TYPES -> "add a calendar event"
+                    action == SEARCH && type in CONTACT_TYPES -> "search contacts"
+                    action == SEND -> SHARED.entries.firstOrNull { (k, _) -> if (k.endsWith("/")) type?.startsWith(k) == true else type == k }?.let { "share ${it.value}" }
+                    else -> null
+                }
+                if (thing != null) shownType = null
+                thing ?: plain(action)
             }
         }
+        val contact = action == INSERT && type in CONTACT_TYPES
+        val search = action == SEARCH && type in CONTACT_TYPES
         val padding = ArrayList<String>()
         for ((k, v) in extras) {
             when {
                 v is CharSequence && k in BODY_EXTRAS -> first.add(quoted(v.toString()))
                 v is CharSequence && k == SUBJECT_EXTRA -> first.add("subject ${quoted(v.toString())}")
+                v is CharSequence && search && k == "query" -> first.add("for ${quoted(v.toString(), MAX_VALUE)}")
+                v is CharSequence && contact && k in CONTACT_FIELDS -> first.add("${CONTACT_FIELDS.getValue(k)} ${quoted(v.toString(), MAX_VALUE)}")
                 v is CharSequence -> padding.add("${clip(k, MAX_VALUE)} ${quoted(v.toString(), MAX_VALUE)}")
                 else -> padding.add("${clip(k, MAX_VALUE)}=${clip(v.toString(), MAX_VALUE)}")
             }
         }
         val parts = first + params.map { "${clip(it.first, 30)}=${clip(it.second, MAX_VALUE)}" } +
-            listOfNotNull(l?.fragment?.let { "#" + clip(decode(it), MAX_VALUE) }, type?.let { "type ${clip(it, MAX_VALUE)}" }) + padding
+            listOfNotNull(l?.fragment?.let { "#" + clip(decode(it), MAX_VALUE) }, shownType?.let { "type ${clip(it, MAX_VALUE)}" }) + padding
         var n = 0
         var used = 0
         // The sheet shows about six lines and scrolls the rest, with yes locked until the end is read; past these limits parts are counted, not silently dropped.

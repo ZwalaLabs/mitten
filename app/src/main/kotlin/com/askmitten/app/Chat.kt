@@ -36,6 +36,15 @@ object Chat {
         .put("provider", JSONObject().put("require_parameters", true).put("quantizations", JSONArray(QUANTIZATIONS)))
         .put("session_id", session)
 
+    // A rule's condition check: a system and a user message, no tools, room for one word.
+    fun verdict(prompt: List<String>, model: String = MODEL): JSONObject = JSONObject()
+        .put("model", model)
+        .put("messages", JSONArray().put(system(prompt[0])).put(user(prompt[1])))
+        .put("stream", true)
+        .put("max_tokens", 5)
+        .put("reasoning", JSONObject().put("effort", "none"))
+        .put("provider", JSONObject().put("require_parameters", true).put("quantizations", JSONArray(QUANTIZATIONS)))
+
     fun system(text: String): JSONObject = JSONObject().put("role", "system").put("content", text)
 
     fun user(text: String): JSONObject = JSONObject().put("role", "user").put("content", text)

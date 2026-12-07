@@ -8,7 +8,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 import java.text.SimpleDateFormat
 import java.time.ZoneId
 import java.util.Date
@@ -33,7 +32,13 @@ object AgentLoop {
     private val READS = setOf("/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
     // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s, a batch 60 s, the rest 30 s.
     private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link")
-    private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply; ask again or stop"
+    private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply"
+    // What every asking command except phone ask prints when the user says no or doesn't answer.
+    const val DECLINE = "error: the user did not approve"
+    private const val DECLINED = "note from Mitten: the user didn't approve, so stop: this is not to be done. Don't do it another way " +
+        "(another app, tapping through the screens, another command) and don't ask again. Reply in one sentence that you didn't do it."
+    private const val DECLINED_END = "You didn't approve, so I stopped and didn't do it."
+    private const val UNANSWERED_END = "You didn't answer, so I stopped and didn't do it."
 
     // Set by the sheet when the user submits and cleared once the answer is drawn, so the log shows submit-to-first-byte and submit-to-answer for either engine.
     @Volatile
@@ -79,7 +84,9 @@ object AgentLoop {
                 runCatching { end(ctx, r, e.message ?: "", failed = true) }
             } catch (e: ModelFailed) {
                 Log.w(TAG, "run $id: model unreachable: ${brief(e.cause ?: e)}")
-                runCatching { end(ctx, r, "I couldn't get an answer from the AI model, so I stopped. ${e.message}", failed = true) }
+                val said = if (Endpoint.offline(ctx)) "I'm offline, so I stopped. Check Wi-Fi or mobile data, then try again."
+                else "I couldn't get an answer from the AI model, so I stopped. ${e.message}"
+                runCatching { end(ctx, r, said, failed = true) }
             } catch (e: Throwable) {
                 if (debug) Log.e(TAG, "run $id failed", e) else Log.e(TAG, "run $id failed: ${e.javaClass.name} at ${e.stackTrace.firstOrNull()}")
                 runCatching { end(ctx, r, "Something went wrong inside Mitten, so I stopped: ${e.message ?: e.javaClass.simpleName}", failed = true) }
@@ -107,6 +114,7 @@ object AgentLoop {
         val cycles = Cycle.Tracker()
         var warned = false
         var acted = false
+        var declined: String? = null
         for (turn in 1..MAX_TURNS) {
             val reply = ask(ctx, ep, r, messages, turn)
             messages.put(Chat.assistant(reply))
@@ -135,6 +143,11 @@ object AgentLoop {
                 format = 0
                 val c = parsed as PhoneCommand.Call
                 if (c is PhoneCommand.Call.Done) return end(ctx, r, answer(c.text.ifBlank { reply.text }, acted).ifEmpty { "Done." }, failed = false)
+                // After a no or no answer the goal is over, and any further action could be the same thing by another route.
+                if (declined != null && stopsAfterNo(c)) {
+                    Log.i(TAG, "run ${r.id}: stopped, it kept acting after the user didn't approve")
+                    return end(ctx, r, declined, failed = false)
+                }
                 acted = true
                 val t0 = SystemClock.elapsedRealtime()
                 val out = clip(run(r, c))
@@ -157,8 +170,10 @@ object AgentLoop {
                     warned = true
                     Log.i(TAG, "run ${r.id}: warned about a cycle of ${nudge.period} steps")
                 }
-                messages.put(Chat.tool(call.id, if (nudge == null) out else "$out\n\n" + cycleNote(nudge.period)))
-                if (c is PhoneCommand.Call.Route && (c.path == "/ask" && out.trim() != "approved" || out.startsWith("error: the user did not approve"))) refused = true
+                val no = c is PhoneCommand.Call.Route && notApproved(c.path, out)
+                if (no) declined = if (unanswered(out)) UNANSWERED_END else DECLINED_END
+                messages.put(Chat.tool(call.id, (if (nudge == null) out else "$out\n\n" + cycleNote(nudge.period)) + if (no) "\n\n$DECLINED" else ""))
+                if (c is PhoneCommand.Call.Route && (c.path == "/ask" && out.trim() != "approved" || no)) refused = true
             }
         }
         end(ctx, r, "I reached my limit of $MAX_TURNS steps without finishing, so I stopped.", failed = true)
@@ -177,6 +192,18 @@ object AgentLoop {
         val m = PLAN.find(t) ?: return t
         return t.substring(m.range.last + 1).trim().ifEmpty { t }
     }
+
+    // What phone ask prints for a no, a timeout or a question cut short, and what every other asking command prints instead.
+    fun notApproved(path: String, out: String): Boolean {
+        val o = out.trim()
+        return o.startsWith(DECLINE) || path == "/ask" && (o == "denied" || unanswered(o))
+    }
+
+    // Agent.ask's words for a question nobody answered, alone from phone ask or in brackets after DECLINE.
+    fun unanswered(out: String) = out.contains("no answer within") || out.contains("the question was cancelled")
+
+    // After a no, anything but reading, waiting or answering may be the refused thing by another route.
+    fun stopsAfterNo(c: PhoneCommand.Call) = c is PhoneCommand.Call.Route && c.path !in READS && c.path != "/wait"
 
     private fun check(r: Run) {
         if (r.cancelled) throw Cancelled()
@@ -339,7 +366,7 @@ object AgentLoop {
 
     private fun once(ctx: Context, ep: Endpoint.Config, bearer: String?, r: Run, body: ByteArray, turn: Int): Chat.Reply {
         val t0 = SystemClock.elapsedRealtime()
-        val c = URL("${ep.base}/chat/completions").openConnection() as HttpURLConnection
+        val c = Endpoint.open(ctx, "${ep.base}/chat/completions")
         // Published before connecting, and checked again after, so a Stop at any point closes this request.
         r.conn = c
         try {

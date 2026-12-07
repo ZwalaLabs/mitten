@@ -55,6 +55,14 @@ object Wording {
     fun spoken(ctx: Context, s: Schedules.Schedule): String =
         Schedules.parse(s.spec)?.let { repeat(it) + " at " + clockText(ctx, it.time) } ?: s.spec
 
+    // For the saved notice, which can sit in the shade past midnight: only today stays relative, other days read "Wed 9 Dec at 7:00 am".
+    fun dated(ctx: Context, s: Schedules.Schedule): String {
+        val once = Schedules.parse(s.spec) as? Schedules.When.Once ?: return spoken(ctx, s)
+        val d = once.date
+        if (d == null || d == LocalDate.now()) return spoken(ctx, s)
+        return d.format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault())) + " at " + clockText(ctx, once.time)
+    }
+
     fun noun(s: Schedules.Schedule) = if (s.once) "one-time task" else "routine"
 
     // What a schedule's kind looks like in a caption: "once", or how often a routine repeats.
@@ -96,7 +104,14 @@ object Wording {
 
     fun appName(r: Rules.Rule) = if (r.pkg == "*") "any app" else r.app
 
-    fun match(r: Rules.Rule) = if (r.match.isNotEmpty()) "says “${r.match}”" else "any message"
+    fun match(r: Rules.Rule) = listOfNotNull(
+        r.from.takeIf { it.isNotEmpty() }?.let { "from $it" },
+        r.match.takeIf { it.isNotEmpty() }?.let { "says “$it”" },
+        r.cond.takeIf { it.isNotEmpty() }?.let { "if $it" },
+    ).joinToString(" · ").ifEmpty { "any message" }
 
-    fun spoken(r: Rules.Rule) = "when ${appName(r)} " + if (r.match.isNotEmpty()) "says “${r.match}”" else "sends anything"
+    // "when WhatsApp says “Mom”", "when Dave messages on WhatsApp", "when Dave messages on WhatsApp, if it's about rent".
+    fun spoken(r: Rules.Rule) = "when " + (if (r.from.isNotEmpty()) "${r.from} messages on ${appName(r)}" + (if (r.match.isNotEmpty()) " saying “${r.match}”" else "")
+        else "${appName(r)} " + if (r.match.isNotEmpty()) "says “${r.match}”" else "sends anything") +
+        (if (r.cond.isNotEmpty()) ", if ${r.cond}" else "")
 }

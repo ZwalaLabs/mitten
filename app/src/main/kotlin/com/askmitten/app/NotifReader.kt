@@ -18,7 +18,8 @@ class NotifReader : NotificationListenerService() {
         private const val KEEP = 50
         // Android flagged it sensitive and Mitten read its words from the accessibility event: keyed when it names a code or
         // password anywhere, plain is the line with code-shaped values hidden.
-        private class Seen(val line: String, val sig: String, val leaks: Boolean, val keyed: Boolean = false, val plain: String? = null)
+        // at is when the notification's news happened, which a silent re-post (Messages re-posts every conversation) keeps.
+        private class Seen(val line: String, val sig: String, val leaks: Boolean, val keyed: Boolean = false, val plain: String? = null, val at: Long = 0)
         private val recent = LinkedHashMap<String, Seen>()
 
         @Volatile
@@ -28,6 +29,19 @@ class NotifReader : NotificationListenerService() {
         private val calls = HashMap<String, StatusBarNotification>()
 
         fun inCall() = synchronized(calls) { calls.isNotEmpty() }
+
+        fun ringingPackages(): List<String> = synchronized(calls) { calls.values.filter { !live(it.notification) }.map { it.packageName } }
+
+        // Apps whose ringing call notification calls itself an ongoing call (first) or anything else (second): an Android 12+
+        // call style typed ongoing, with no answer button, against one typed incoming or screening, or untyped as before
+        // Android 12, which may be someone calling in.
+        fun ringingByKind(): Pair<List<String>, List<String>> = synchronized(calls) {
+            calls.values.filter { !live(it.notification) }.partition { outgoing(it.notification) }
+                .let { (out, other) -> out.map { it.packageName } to other.map { it.packageName } }
+        }
+
+        private fun outgoing(n: Notification): Boolean =
+            n.extras.getInt(EXTRA_CALL_TYPE, 0) == CALL_TYPE_ONGOING && !n.extras.containsKey(EXTRA_ANSWER_INTENT)
 
         // A call someone is on, as opposed to one still ringing.
         fun talking() = synchronized(calls) { calls.values.any { live(it.notification) } }
@@ -56,6 +70,11 @@ class NotifReader : NotificationListenerService() {
             if (on && n.category == Notification.CATEGORY_CALL && (sbn.isOngoing || n.fullScreenIntent != null)) calls[sbn.key] = sbn else calls.remove(sbn.key)
         }
 
+        // Notification.EXTRA_CALL_TYPE, CallStyle.CALL_TYPE_ONGOING and EXTRA_ANSWER_INTENT, by value, as the constants are newer than minSdk.
+        private const val EXTRA_CALL_TYPE = "android.callType"
+        private const val CALL_TYPE_ONGOING = 2
+        private const val EXTRA_ANSWER_INTENT = "android.answerIntent"
+
         const val HIDDEN = "(Android hides this text from apps like Mitten because it looks like a one-time code or other sensitive content; " +
             "the notification shade shows it: phone notifications, then phone screen)"
         const val HIDDEN_FOR_RULES = "(hidden by Android)"
@@ -81,7 +100,7 @@ class NotifReader : NotificationListenerService() {
         fun list(limit: Int, mask: Boolean = false, reveal: Boolean = false): String = synchronized(recent) {
             if (!connected) return "error: notification access is off for Mitten"
             if (recent.isEmpty()) return "(no notifications yet)"
-            recent.values.reversed().take(limit).joinToString("\n") {
+            recent.values.reversed().sortedByDescending { it.at }.take(limit).joinToString("\n") {
                 // Android's own hint sends the reader to the shade, which such a run must not open for a code.
                 if (!mask) (if (reveal) it.line else it.plain ?: if (it.line.endsWith(HIDDEN)) it.line.removeSuffix(HIDDEN) + UNASKED else it.line)
                 else if (it.line.endsWith(HIDDEN) || it.leaks || it.keyed) it.line.substringBefore(" | ") + " | $MASKED"
@@ -128,6 +147,36 @@ class NotifReader : NotificationListenerService() {
             val text = cs(Notification.EXTRA_BIG_TEXT) ?: cs(Notification.EXTRA_TEXT) ?: listOfNotNull(message, lines).map { flat(it.toString()) }.firstOrNull { it.isNotEmpty() }
             return title to text.orEmpty()
         }
+        // One message of a conversation (MessagingStyle) notification. sender is "" when the user wrote it; in a group chat it
+        // is the person, where the title is the group.
+        private class Msg(val text: String, val sender: String, val time: Long)
+
+        private fun messages(n: Notification): List<Msg>? {
+            @Suppress("DEPRECATION")
+            val all = n.extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return null
+            return all.mapNotNull { b ->
+                val m = b as? Bundle ?: return@mapNotNull null
+                @Suppress("DEPRECATION")
+                val person = if (Build.VERSION.SDK_INT >= 28) m.getParcelable<android.app.Person>("sender_person")?.name else null
+                Msg(flat(m.getCharSequence("text")?.toString().orEmpty()), flat((person ?: m.getCharSequence("sender"))?.toString().orEmpty()), m.getLong("time"))
+            }.takeIf { it.isNotEmpty() }
+        }
+
+        // The newest message time handed to rules, by notification key; kept past a dismissal, since an app can post the
+        // conversation again under the same key with its older messages still in it.
+        private val handed = LinkedHashMap<String, Long>()
+        private const val FRESH_MS = 2 * 60_000L
+
+        // The messages a rule hasn't seen: a quick second message can fold into the same post as the first, so each counts.
+        // A key seen for the first time brings only what was written just before it was posted, not a conversation's history.
+        private fun fresh(sbn: StatusBarNotification, msgs: List<Msg>): List<Msg> {
+            val last = handed[sbn.key]
+            val out = msgs.filter { if (last == null) it.time >= sbn.postTime - FRESH_MS else it.time > last }
+            handed.remove(sbn.key)
+            handed[sbn.key] = maxOf(last ?: 0, msgs.maxOf { it.time })
+            while (handed.size > KEEP * 2) handed.remove(handed.keys.first())
+            return out.takeLast(5)
+        }
     }
 
     override fun onListenerConnected() {
@@ -159,7 +208,9 @@ class NotifReader : NotificationListenerService() {
         if (sbn.packageName == packageName || sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         var (title, text) = words(n)
         if (title.isEmpty() && text.isEmpty()) return
-        val time = SimpleDateFormat("HH:mm", Locale.US).format(Date(sbn.postTime))
+        // A future `when` (an event's start) is not news yet, so the post time caps it.
+        val at = if (n.`when` > 0) minOf(n.`when`, sbn.postTime) else sbn.postTime
+        val time = SimpleDateFormat("HH:mm", Locale.US).format(Date(at))
         val app = appLabel(sbn.packageName)
         val placeholder = placeholder()
         val k = shownKey(sbn.packageName, n)
@@ -185,12 +236,23 @@ class NotifReader : NotificationListenerService() {
         val changed = synchronized(recent) {
             val old = recent.remove(sbn.key)
             val leaks = Memory.leaks(title, text) || Memory.leaks(app)
-            recent[sbn.key] = if (!recovered) Seen(line, sig, leaks)
-            else Seen(line, sig, leaks, keyed, line(time, app, if (Memory.phoneShaped(title)) title else Memory.maskCodes(title), Memory.maskCodes(text), placeholder))
+            recent[sbn.key] = if (!recovered) Seen(line, sig, leaks, at = at)
+            else Seen(line, sig, leaks, keyed, line(time, app, if (Memory.phoneShaped(title)) title else Memory.maskCodes(title), Memory.maskCodes(text), placeholder), at)
             while (recent.size > KEEP) recent.remove(recent.keys.first())
             old?.sig != sig
         }
-        if (fire && changed) Rules.check(this, sbn.packageName, app, title, if (hidden || keyed) HIDDEN_FOR_RULES else text)
+        // Words recovered from the accessibility event, hidden ones and keyed ones come without the conversation's messages,
+        // so every message of a notification Android judged sensitive stays behind the same gate as its text.
+        val gated = recovered || hidden || keyed
+        val all = messages(n)
+        val msgs = if (gated) null else all
+        // A gated post still counts as seen, so an unredacted repost of the same conversation can't hand its message to rules.
+        val new = all?.let { fresh(sbn, it) }.orEmpty().takeUnless { gated }.orEmpty()
+        // A new message can come under the same title and text (an app's fixed summary line), so it counts as a change.
+        if (!fire || (!changed && new.isEmpty())) return
+        // The user's own messages (sender "") are left out, so a rule's reply in the chat doesn't count as a new match.
+        if (new.isNotEmpty()) new.filter { it.sender.isNotEmpty() }.forEach { Rules.check(this, sbn.packageName, app, title, it.text, it.sender) }
+        else Rules.check(this, sbn.packageName, app, title, if (hidden || keyed) HIDDEN_FOR_RULES else text, msgs?.last()?.sender)
     }
 
     // Read on every notification, so a language change is picked up.

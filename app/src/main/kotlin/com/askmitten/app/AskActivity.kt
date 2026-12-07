@@ -326,7 +326,14 @@ class AskActivity : Activity() {
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) = renderAction()
+                // Typing ends listening, or the recogniser's result would replace the typed words and send them.
+                override fun afterTextChanged(s: Editable?) {
+                    if (listening && !s.isNullOrEmpty()) {
+                        stopMic()
+                        head.eye.hear(-2f)
+                        render()
+                    } else renderAction()
+                }
             })
         }
         action = ImageButton(this).apply {

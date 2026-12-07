@@ -15,7 +15,7 @@ import java.util.UUID
 
 object Schedules {
     const val GRAMMAR_EVERY = "use one of: daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM, every Nd HH:MM [from YYYY-MM-DD] (24-hour, phone's local time); for a single time use phone once \"HH:MM\" \"task\""
-    const val GRAMMAR_ONCE = "use HH:MM for the next time it comes round, or YYYY-MM-DD HH:MM (24-hour, phone's local time)"
+    const val GRAMMAR_ONCE = "use +10m for 10 minutes from now, HH:MM for the next time it comes round, or YYYY-MM-DD HH:MM (24-hour, phone's local time)"
     private const val MAX_SCHEDULES = 20
 
     class Last(val at: Long, val title: String, val text: String)
@@ -67,10 +67,22 @@ object Schedules {
         }
     }
 
-    private fun time(s: String): LocalTime? =
-        Regex("([01]?\\d|2[0-3]):([0-5]\\d)").matchEntire(s)?.let { LocalTime.of(it.groupValues[1].toInt(), it.groupValues[2].toInt()) }
+    // "+10m" or "+2h" from now, to the second, so "in 2 minutes" is two minutes and not up to one less.
+    fun later(spec: String, now: LocalDateTime): When.Once? {
+        val m = Regex("(?:once\\s+)?\\+(\\d{1,4})\\s*([mh])").matchEntire(spec.trim().lowercase()) ?: return null
+        val n = m.groupValues[1].toLong().takeIf { it > 0 } ?: return null
+        val at = now.withNano(0).plusMinutes(if (m.groupValues[2] == "h") n * 60 else n)
+        return When.Once(at.toLocalDate(), at.toLocalTime())
+    }
+
+    private fun time(s: String): LocalTime? = Regex("([01]?\\d|2[0-3]):([0-5]\\d)(?::([0-5]\\d))?").matchEntire(s)?.let {
+        LocalTime.of(it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].ifEmpty { "0" }.toInt())
+    }
 
     private fun clock(t: LocalTime) = t.format(DateTimeFormatter.ofPattern("H:mm"))
+
+    // A spec keeps the seconds a relative time gave it; one typed as HH:MM has none.
+    private fun stamp(t: LocalTime) = t.format(DateTimeFormatter.ofPattern(if (t.second == 0) "H:mm" else "H:mm:ss"))
 
     fun sentence(w: When): String = when (w) {
         is When.Days -> when {
@@ -108,7 +120,7 @@ object Schedules {
     private val DAY = DateTimeFormatter.ofPattern("EEE d MMM")
 
     fun resolve(ctx: Context, spec: String, once: Boolean = false, now: LocalDateTime = now()): Any {
-        val w = parse(spec)?.takeIf { !once || it is When.Once }
+        val w = (if (once) later(spec, now) else null) ?: parse(spec)?.takeIf { !once || it is When.Once }
             ?: return if (once) "error: can't read \"${spec.removePrefix("once ")}\"; $GRAMMAR_ONCE" else "error: can't read \"$spec\"; $GRAMMAR_EVERY"
         if (load(ctx).size >= MAX_SCHEDULES) return "error: $MAX_SCHEDULES one-time tasks and routines are saved already; cancel one first"
         return when (w) {
@@ -120,7 +132,7 @@ object Schedules {
             is When.Once -> {
                 val first = next(w, null, now) ?: return "error: that time has already passed"
                 val pinned = When.Once(first.toLocalDate(), w.time)
-                Plan("once ${first.toLocalDate()} ${clock(w.time)}", null, first, sentence(pinned))
+                Plan("once ${first.toLocalDate()} ${stamp(w.time)}", null, first, sentence(pinned))
             }
             is When.Days -> {
                 val first = next(w, null, now)!!
@@ -237,7 +249,7 @@ object Schedules {
         }
         // A run reports itself; a schedule that never ran would otherwise vanish without a word.
         if (title == "Missed" || title == "Skipped") {
-            Agent.notifyUser(ctx, Agent.ID_MISSED + (s.id.hashCode() and 0xfff), "$title: ${s.task}", text, emptyList())
+            Agent.notifyUser(ctx, Agent.ID_MISSED + (s.id.hashCode() and 0xfff), "$title: ${s.task}", text, emptyList(), shown = "$title: your ${Wording.noun(s)}")
             Runs.missed(ctx, if (s.once) RunSource.ONCE else RunSource.ROUTINE, s.id, s.task, text)
         }
         Scheduler.plan(ctx)

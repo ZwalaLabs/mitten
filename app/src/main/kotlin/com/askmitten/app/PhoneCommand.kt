@@ -123,7 +123,7 @@ object PhoneCommand {
             "link" -> route("/link", "url" to arg(2))
             "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
             "ask" -> if (n >= 3 && arg(2) in CALL_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3)) else route("/ask", "q" to rest(2))
-            "when" -> route("/when", "app" to arg(2), "match" to arg(3), "task" to rest(4))
+            "when" -> rule(args.drop(1))
             "remember" -> route("/remember", "text" to rest(2))
             "once" -> route("/once", "when" to arg(2), "task" to rest(3))
             "every" -> route("/every", "when" to arg(2), "task" to rest(3))
@@ -137,6 +137,23 @@ object PhoneCommand {
             }
             else -> Call.Help
         }
+    }
+
+    // phone when APP "words" "task", with --from NAME and --if "condition" anywhere after the verb, as phone/phone reads them.
+    private fun rule(words: List<String>): Call.Route {
+        val plain = ArrayList<String>()
+        val flags = LinkedHashMap<String, String>()
+        var flag: String? = null
+        for (w in words) {
+            if (flag != null) {
+                flags[flag] = w
+                flag = null
+            } else if (w == "--from" || w == "--if") flag = w.removePrefix("--") else plain += w
+        }
+        return Call.Route(
+            "/when",
+            listOf("app" to plain.getOrNull(0).orEmpty(), "match" to plain.getOrNull(1).orEmpty(), "task" to plain.drop(2).joinToString(" ")) + flags.toList(),
+        )
     }
 
     const val HELP = """phone screen            list what is on screen, one numbered element per line
@@ -167,11 +184,13 @@ phone notifs [N]        the N most recent notifications, newest first (default 1
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
 phone ask call "NAME"   ask before a tap that starts a call (phone ask join "MEETING" before joining one); Mitten words it
 phone once "WHEN" "task"    save a one-time task: it runs the task by itself once, then it is gone;
-                        WHEN is HH:MM (the next one) or YYYY-MM-DD HH:MM (24-hour, local time)
+                        WHEN is +10m (from now), HH:MM (the next one) or YYYY-MM-DD HH:MM (24-hour, local time)
 phone every "WHEN" "task"   save a routine: it runs the task by itself each time; WHEN is one of:
                         daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM,
                         every Nd HH:MM [from YYYY-MM-DD] (24-hour, local time)
 phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
+    [--from "NAME"] [--if "condition"]   only when NAME sent it (group chats too); only when a quick model check says
+                        the notification matches the condition, in the user's words (costs a little per notification)
 phone saved             list one-time tasks, routines and rules with their ids, next run and last result
 phone cancel ID         delete the one-time task, routine or rule with that id
 phone remember "fact"   offer to remember a fact the user asked you to keep; returns at once, the user decides

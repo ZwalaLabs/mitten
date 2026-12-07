@@ -19,7 +19,8 @@ case "${1:-}" in
   wait) if [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
   ask) if [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else WAIT=200 call ask --data-urlencode "q=${*:2}"; fi ;;
-  when) WAIT=200 call when --data-urlencode "app=${2:-}" --data-urlencode "match=${3:-}" --data-urlencode "task=${*:4}" ;;
+  when) a=(); k=; f=; c=; for x in "${@:2}"; do if [ "$k" = --from ]; then f=$x; k=; elif [ "$k" = --if ]; then c=$x; k=; elif [ "$x" = --from ] || [ "$x" = --if ]; then k=$x; else a+=("$x"); fi; done
+    WAIT=200 call when --data-urlencode "app=${a[0]:-}" --data-urlencode "match=${a[1]:-}" --data-urlencode "task=${a[*]:2}" --data-urlencode "from=$f" --data-urlencode "if=$c" ;;
   saved) call saved ;;
   cancel) WAIT=200 call cancel --data-urlencode "id=${2:-}" ;;
   remember) call remember --data-urlencode "text=${*:2}" ;;
@@ -64,6 +65,8 @@ phone every "WHEN" "task"   save a routine: it runs the task by itself each time
                         daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM,
                         every Nd HH:MM [from YYYY-MM-DD] (24-hour, local time)
 phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
+    [--from "NAME"] [--if "condition"]   only when NAME sent it (group chats too); only when a quick model check says
+                        the notification matches the condition, in the user's words (costs a little per notification)
 phone saved             list one-time tasks, routines and rules with their ids, next run and last result
 phone cancel ID         delete the one-time task, routine or rule with that id
 phone remember "fact"   offer to remember a fact the user asked you to keep; returns at once, the user decides

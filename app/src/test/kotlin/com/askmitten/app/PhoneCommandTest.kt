@@ -90,6 +90,11 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/remember", listOf("text" to "I'm vegetarian")), route("phone remember \"I'm vegetarian\""))
         assertEquals(Call.Route("/remember", listOf("text" to "I like pineapple")), route("phone remember I like pineapple"))
         assertEquals(Call.Route("/when", listOf("app" to "any", "match" to "", "task" to "reply to Mei")), route("phone when any \"\" \"reply to Mei\""))
+        assertEquals(
+            Call.Route("/when", listOf("app" to "WhatsApp", "match" to "", "task" to "read it to me", "from" to "Dave B.", "if" to "it's about rent")),
+            route("phone when WhatsApp --from \"Dave B.\" --if \"it's about rent\" \"\" \"read it to me\""),
+        )
+        assertEquals(Call.Route("/when", listOf("app" to "Messages", "match" to "", "task" to "read it", "from" to "Amara")), route("phone when Messages \"\" read it --from Amara"))
         assertEquals(Call.Route("/every", listOf("when" to "daily 07:00", "task" to "check the weather in Lagos")), route("phone every \"daily 07:00\" \"check the weather in Lagos\""))
         assertEquals(Call.Route("/longpress", listOf("sel" to "3")), route("phone longpress 3"))
         assertEquals(Call.Route("/longpress", listOf("x" to "100", "y" to "200")), route("phone longpress 100 200"))

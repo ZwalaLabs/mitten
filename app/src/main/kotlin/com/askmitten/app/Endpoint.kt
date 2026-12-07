@@ -52,6 +52,27 @@ object Endpoint {
 
     private fun debuggable(ctx: Context) = ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
+    // No network that reaches the internet. Validation isn't required: some networks fail Android's check and still work.
+    fun offline(ctx: Context): Boolean {
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return true
+        return !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    // Requests go through the current network's own pool: the shared pool keeps sockets from a network that has gone, and a
+    // request sent on one waits out the whole read timeout. The Network object is kept because each one has its own pool.
+    @Volatile
+    private var net: android.net.Network? = null
+
+    fun open(ctx: Context, url: String): HttpURLConnection {
+        val u = URL(url)
+        // The debug stand-ins on this phone are reached over loopback, which needs no network.
+        if (u.host == "127.0.0.1" || u.host == "localhost") return u.openConnection() as HttpURLConnection
+        val active = ctx.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork ?: throw IOException("no network connection")
+        val n = net?.takeIf { it == active } ?: active.also { net = it }
+        return n.openConnection(u) as HttpURLConnection
+    }
+
     // An HTTP error from the model host, with the parts of its JSON error body the app acts on.
     class Http(val code: Int, val kind: String?, val detail: String, val resetsAt: Instant?, message: String = "HTTP $code: ${detail.take(300)}") : IOException(message)
 
@@ -80,7 +101,7 @@ object Endpoint {
     fun renew(ctx: Context, ep: Config, refused: String): String = line(ctx, TOKEN_FILE)?.takeIf { it != refused } ?: mint(ctx, ep)
 
     private fun mint(ctx: Context, ep: Config): String {
-        val c = URL("${ep.base}/install").openConnection() as HttpURLConnection
+        val c = open(ctx, "${ep.base}/install")
         try {
             c.requestMethod = "POST"
             c.instanceFollowRedirects = false
@@ -104,6 +125,65 @@ object Endpoint {
         }
     }
 
+    // One short request outside a run, for a rule's condition check: true for yes, false for no. It goes where runs go,
+    // with the same token, so it counts against this install's daily allowance like any model turn.
+    fun yes(ctx: Context, prompt: List<String>): Boolean {
+        val ep = load(ctx)
+        val body = Chat.verdict(prompt).toString().toByteArray()
+        // The check runs while the screen may be off; a short wake lock keeps the phone from dozing mid-request.
+        val lock = ctx.getSystemService(android.os.PowerManager::class.java)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:rule-check").apply { acquire(40_000L) }
+        try {
+            val bearer = ep.bearer ?: token(ctx, ep)
+            return try {
+                ask(ep, bearer, body)
+            } catch (e: Http) {
+                if (e.code != 401 || !ep.proxy || ep.bearer != null) throw e
+                Log.w(AgentLoop.TAG, "rule check: the proxy refused this install's token; getting a new one")
+                ask(ep, renew(ctx, ep, bearer), body)
+            }
+        } finally {
+            if (lock.isHeld) lock.release()
+        }
+    }
+
+    private fun ask(ep: Config, bearer: String, body: ByteArray): Boolean {
+        val c = URL("${ep.base}/chat/completions").openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"
+            c.instanceFollowRedirects = false
+            c.doOutput = true
+            c.connectTimeout = 10_000
+            c.readTimeout = 20_000
+            c.setFixedLengthStreamingMode(body.size)
+            c.setRequestProperty("Content-Type", "application/json")
+            c.setRequestProperty("Accept", "text/event-stream")
+            c.setRequestProperty("Accept-Encoding", "identity")
+            c.setRequestProperty("X-Title", "Mitten")
+            c.setRequestProperty("Authorization", "Bearer $bearer")
+            c.outputStream.use { it.write(body) }
+            val code = c.responseCode
+            if (code !in 200..299) throw http(code, runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty())
+            val s = Chat.Stream()
+            c.inputStream.bufferedReader(Charsets.UTF_8).use { rd ->
+                while (true) if (!s.line(rd.readLine() ?: break)) break
+            }
+            s.failure()?.let { throw IOException(it.message) }
+            val r = s.reply()
+            val u = r.usage
+            Log.i(AgentLoop.TAG, "rule check · ${r.provider ?: "?"} · ${u?.prompt ?: "?"} in, ${u?.completion ?: "?"} out" +
+                (u?.cost?.let { " · $" + "%.6f".format(java.util.Locale.ROOT, it) } ?: "") + " · said \"${r.text.trim().take(20)}\"")
+            val word = r.text.trim().lowercase()
+            return when {
+                word.startsWith("yes") -> true
+                word.startsWith("no") -> false
+                else -> throw IOException("the check answered \"${word.take(20)}\"")
+            }
+        } finally {
+            c.disconnect()
+        }
+    }
+
     @Volatile
     private var warmedAt = 0L
 
@@ -119,7 +199,7 @@ object Endpoint {
             val ep = load(ctx)
             val t0 = SystemClock.elapsedRealtime()
             runCatching {
-                val c = URL("${ep.base}/models").openConnection() as HttpURLConnection
+                val c = open(ctx, "${ep.base}/models")
                 c.requestMethod = "HEAD"
                 c.connectTimeout = 10_000
                 c.readTimeout = 10_000

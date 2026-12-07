@@ -33,6 +33,7 @@ object Agent {
     private const val ACTION_ANSWER = "com.askmitten.app.ANSWER"
     private const val ACTION_RULE = "com.askmitten.app.RULE"
     private const val ACTION_MEMORY = "com.askmitten.app.MEMORY"
+    private const val ACTION_HANG_UP = "com.askmitten.app.HANG_UP"
     private const val ID_MEMORY_BASE = 6000
     private const val ID_RULE_BASE = 100
     const val ID_UNLOCK = 4
@@ -167,6 +168,8 @@ object Agent {
     }
 
     fun injectedWithin(ms: Long) = SystemClock.uptimeMillis() - injectedAt < ms
+
+    fun injectedAgo() = SystemClock.uptimeMillis() - injectedAt
 
     @Volatile
     var origin: String? = null
@@ -418,6 +421,7 @@ object Agent {
         }
         // Runs only queues the write, so this takes no lock the scheduler could be holding.
         Runs.open(ctx, "$id-$now", display, source, origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN), now)
+        if (source == RunSource.RULE) Rules.firedBy(origin)?.let { Runs.step(ctx, "$id-$now", it) }
         MittenService.keepAwake(unattended())
         MittenService.watchCalls()
         onChange?.invoke()
@@ -679,22 +683,36 @@ object Agent {
         return m
     }
 
-    fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>) =
-        post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions)
+    // shown is what a lock screen that hides sensitive content may show instead: the title, unless it quotes the task.
+    fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title) =
+        post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown)
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)
+
+    fun hangUpIntent(ctx: Context): PendingIntent = broadcast(ctx, ACTION_HANG_UP, null, 60_000)
 
     private fun post(
         ctx: Context, id: Int, channel: String, title: String, text: String,
         ongoing: Boolean, actions: List<Pair<String, PendingIntent>>, onSwipe: PendingIntent? = null, quiet: Boolean = false,
-        tap: PendingIntent? = null,
+        tap: PendingIntent? = null, shown: String = title,
     ) {
+        // Tasks, answers and the notifications a rule read can be private; with "hide sensitive content" on, the lock screen shows only
+        // this, with the same buttons a lock screen showing everything would show.
+        val public = Notification.Builder(ctx, channel)
+            .setSmallIcon(R.drawable.ic_pebble_small)
+            .setColor(Look.accent)
+            .setContentTitle(shown)
+            .setContentText("Unlock to see more")
+            .apply { for ((label, pi) in actions) addAction(Notification.Action.Builder(null, label, pi).build()) }
+            .build()
         val b = Notification.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_pebble_small)
             .setColor(Look.accent)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(public)
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing && actions.isEmpty())
             .setOnlyAlertOnce(id == ID_RUN || quiet)
@@ -713,6 +731,7 @@ object Agent {
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
                 ACTION_STOP -> stop(ctx)
+                ACTION_HANG_UP -> MittenService.hangUpCall(ctx)
                 // Notifications can only say no; yes takes the slide in the sheet.
                 ACTION_RULE -> decide(ctx, intent.getIntExtra("rule", -1), false)
                 ACTION_MEMORY -> keepMemory(ctx, intent.getIntExtra("memo", -1), false)

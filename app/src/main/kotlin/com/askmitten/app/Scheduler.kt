@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -32,6 +34,10 @@ object Scheduler {
     private const val COUNTDOWN_MS = 10_000L
     private const val HALT_RETRY_MS = 45_000L
     private const val WAKE_MS = 12_000L
+    private const val ASKED_MS = 60_000L
+    // An inexact alarm's window is 0.75 x its lead, capped at an hour; closer than this, the last window is at most 10 minutes.
+    private const val STEP_MS = 13 * 60_000L
+    private const val STEP_CAP_MS = 73 * 60_000L
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -41,6 +47,14 @@ object Scheduler {
     private val waking = HashSet<String>()
     // Schedules waiting out a stop's grace before they start; a run now, skip or settle cancels the retry.
     private val retrying = HashSet<String>()
+    // Schedules whose time came with no internet connection, by when they give up: they start once one is back, while still
+    // on time. Kept in prefs and covered by the alarm, so a process restart still runs or reports them.
+    private val offline = HashMap<String, Long>()
+    private var netWatch: ConnectivityManager.NetworkCallback? = null
+    // Run now from the app: the user is there, so an offline run fails at once and says why instead of waiting.
+    private val byUser = HashSet<String>()
+    // When the user tapped Run now on the unlock notice; the unlock that follows skips the countdown.
+    private var askedAt = 0L
 
     // When the user unlocked for a schedule: its lateness counts from then, not from its due time.
     private val cleared = HashMap<String, LocalDateTime>()
@@ -75,14 +89,29 @@ object Scheduler {
         val ctx = context.applicationContext
         val am = ctx.getSystemService(AlarmManager::class.java)
         val due = Schedules.load(ctx).mapNotNull { Schedules.nextOf(it, Schedules.now()) }.minOrNull()
+            ?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
+        // A schedule waiting for an unlock is recorded as missed at the end of its wait, not whenever the phone is next unlocked.
+        val expiry = waiting.values.minOrNull()?.let { it + UNLOCK_WAIT_MS + 1000 }
         val pi = broadcast(ctx, ACTION_FIRE, 0)
-        if (due == null) {
+        val target = listOfNotNull(due, expiry, offline.values.minOrNull()).minOrNull()
+        if (target == null) {
             am.cancel(pi)
             return
         }
-        val at = due.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        if (exact(ctx)) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) else am.setWindow(AlarmManager.RTC_WAKEUP, at, WINDOW_MS, pi)
-        Log.i("mitten", "next schedule at $due (exact=${exact(ctx)})")
+        val exact = exact(ctx)
+        // Without exact alarms the alarm is inexact but still allowed in Doze (a plain window waits for Doze's next break). Its
+        // window grows with its lead, so a far target gets checkpoints first, each landing by the target at the latest; a
+        // checkpoint finds nothing due and plans again.
+        val at = if (exact) target else checkpoint(System.currentTimeMillis(), target)
+        if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        fun time(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDateTime()
+        Log.i("mitten", "next schedule check at ${time(at)} for ${time(target)} (exact=$exact)")
+    }
+
+    private fun checkpoint(now: Long, target: Long): Long {
+        val left = target - now
+        if (left <= STEP_MS) return target
+        return maxOf(now + left * 4 / 7, target - STEP_CAP_MS)
     }
 
     // Runs everything that came due since it was last handled; anything too late is reported instead.
@@ -90,9 +119,13 @@ object Scheduler {
     fun fire(context: Context) {
         val ctx = context.applicationContext
         restore(ctx)
+        expire(ctx)
+        // The unlock that started this process, such as the first one after a reboot, came before its receiver was registered.
+        if (waiting.isNotEmpty() && !ctx.getSystemService(KeyguardManager::class.java).isDeviceLocked) unlocked(ctx)
+        offlineCheck(ctx)
         val now = Schedules.now()
         for (s in Schedules.load(ctx)) {
-            if (s.id in waiting || s.id in counting || s.id in waking) continue
+            if (s.id in waiting || s.id in counting || s.id in waking || s.id in offline.keys) continue
             val due = Schedules.dueOf(s, now)
             if (due != null) {
                 Schedules.touch(ctx, s.id, due)
@@ -150,6 +183,7 @@ object Scheduler {
                 save(ctx)
                 main.postDelayed({ expire(ctx) }, UNLOCK_WAIT_MS + 1000)
                 notifyWaiting(ctx)
+                plan(ctx)
             }
             km.isKeyguardLocked || !pm.isInteractive -> {
                 waking += id
@@ -192,10 +226,52 @@ object Scheduler {
         val ctx = context.applicationContext
         waking -= id
         val s = Schedules.load(ctx).firstOrNull { it.id == id } ?: return drain(ctx)
+        if (!byUser.remove(id) && Endpoint.offline(ctx)) return awaitNetwork(ctx, id)
         val error = Agent.run(ctx, prompt(s, Prefs.askFirst(ctx)), s.task, interactive = false, origin = ORIGIN + id)
         if (error != null) {
             if (Agent.running) start(ctx, id) else settle(ctx, id, "Missed", "Couldn't start: $error")
         }
+    }
+
+    // A run with no connection would fail at its first model call; it waits for one instead, as long as it is still on time.
+    private fun awaitNetwork(ctx: Context, id: String) {
+        if (id in offline) return
+        val left = (LATE_MS - (lateBy(ctx, id) ?: 0L)).coerceAtLeast(0L)
+        Log.i("mitten", "schedule $id waits up to ${left / 1000} s for a connection")
+        offline[id] = System.currentTimeMillis() + left
+        save(ctx)
+        watchNetwork(ctx)
+        plan(ctx)
+        // The alarm covers a sleeping phone; this is for one that stays awake. It acts only on waits whose time is up.
+        main.postDelayed({ offlineCheck(ctx) }, left + 1000)
+        drain(ctx)
+    }
+
+    private fun watchNetwork(ctx: Context) {
+        if (netWatch != null || offline.isEmpty()) return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                main.post { offlineCheck(ctx) }
+            }
+        }
+        if (runCatching { ctx.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb) }.isSuccess) netWatch = cb
+    }
+
+    // With a connection, everything that waited for one starts; without, whatever waited past its limit is recorded as missed.
+    @Synchronized
+    private fun offlineCheck(ctx: Context) {
+        val online = !Endpoint.offline(ctx)
+        val now = System.currentTimeMillis()
+        val ids = offline.filterValues { online || it <= now }.keys.toList()
+        ids.forEach { offline.remove(it) }
+        if (offline.isEmpty()) {
+            netWatch?.let { cb -> runCatching { ctx.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } }
+            netWatch = null
+        }
+        if (ids.isEmpty()) return
+        save(ctx)
+        ids.forEach { if (online) start(ctx, it) else settle(ctx, it, "Missed", "There was no internet connection, so it didn't run.") }
+        plan(ctx)
     }
 
     fun prompt(s: Schedules.Schedule, askFirst: Boolean) = s.task +
@@ -220,6 +296,23 @@ object Scheduler {
             cleared[it] = now
             countdown(ctx, it)
         }
+        plan(ctx)
+        if (System.currentTimeMillis() - askedAt < ASKED_MS) {
+            askedAt = 0L
+            runNow(ctx)
+        }
+    }
+
+    // Run now on the unlock notice, once Android's own unlock screen has been passed: what waited starts without the countdown.
+    @Synchronized
+    fun runWaiting(context: Context) {
+        val ctx = context.applicationContext
+        askedAt = System.currentTimeMillis()
+        // USER_PRESENT may come before or after this; whichever finds the phone unlocked starts the runs.
+        if (ctx.getSystemService(KeyguardManager::class.java).isDeviceLocked) return
+        unlocked(ctx)
+        askedAt = 0L
+        runNow(ctx)
     }
 
     @Synchronized
@@ -242,6 +335,7 @@ object Scheduler {
         waiting.clear()
         counting.clear()
         retrying.removeAll(ids)
+        plan(ctx)
         save(ctx)
         Agent.cancel(ctx, Agent.ID_UNLOCK)
         ids.forEach { settle(ctx, it, "Skipped", "You skipped it.") }
@@ -256,6 +350,8 @@ object Scheduler {
         counting.remove(id)
         waking -= id
         retrying -= id
+        offline.remove(id)
+        byUser += id
         // A run asked for now is not late, however long ago the schedule was last due.
         cleared[id] = Schedules.now()
         save(ctx)
@@ -291,6 +387,7 @@ object Scheduler {
         val tasks = due.joinToString("\n") { it.task }
         val actions = mutableListOf("Skip" to broadcast(ctx, ACTION_SKIP, 1))
         if (counting.isNotEmpty() && waiting.isEmpty()) actions += "Start now" to broadcast(ctx, ACTION_RUN_NOW, 2)
+        if (waiting.isNotEmpty()) actions.add(0, "Run now" to WakeActivity.unlock(ctx))
         Agent.notifyUser(ctx, Agent.ID_UNLOCK, title, tasks, actions)
     }
 
@@ -298,6 +395,7 @@ object Scheduler {
     private fun settle(ctx: Context, id: String, title: String, text: String) {
         cleared.remove(id)
         retrying -= id
+        byUser -= id
         Schedules.finished(ctx, id, title, text)
         drain(ctx)
     }
@@ -315,6 +413,7 @@ object Scheduler {
         prefs(ctx).edit()
             .putStringSet("waiting", waiting.map { "${it.key}|${it.value}" }.toSet())
             .putStringSet("counting", counting.toSet())
+            .putStringSet("offline", offline.map { "${it.key}|${it.value}" }.toSet())
             .apply()
     }
 
@@ -329,6 +428,11 @@ object Scheduler {
             if (id in known) waiting[id] = at
         }
         val counted = p.getStringSet("counting", emptySet())!!.filter { it in known }
+        p.getStringSet("offline", emptySet())!!.forEach {
+            val (id, until) = it.split('|').let { parts -> parts[0] to (parts.getOrNull(1)?.toLongOrNull() ?: 0L) }
+            if (id in known) offline[id] = until
+        }
+        watchNetwork(ctx)
         save(ctx)
         if (waiting.isEmpty() && counted.isEmpty()) return Agent.cancel(ctx, Agent.ID_UNLOCK)
         expire(ctx)
@@ -357,6 +461,16 @@ object Scheduler {
 
 // Shows over the lock screen just long enough to wake the phone and drop a swipe lock, then hands over to the run.
 class WakeActivity : Activity() {
+    companion object {
+        private const val EXTRA_UNLOCK = "unlock"
+
+        fun unlock(ctx: Context): PendingIntent = PendingIntent.getActivity(
+            ctx, 4, Intent(ctx, WakeActivity::class.java).setData(Uri.parse("mitten-unlock:")).putExtra(EXTRA_UNLOCK, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+    }
+
     private var settled = false
     private var id: String? = null
     private var rule: String? = null
@@ -371,6 +485,7 @@ class WakeActivity : Activity() {
             @Suppress("DEPRECATION")
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         }
+        if (intent.getBooleanExtra(EXTRA_UNLOCK, false)) return unlock()
         rule = intent.getStringExtra("rule")
         token = intent.getIntExtra("token", 0)
         val id = intent.getStringExtra("id") ?: rule ?: return finish()
@@ -391,6 +506,23 @@ class WakeActivity : Activity() {
         if (!hasFocus) return
         val km = getSystemService(KeyguardManager::class.java)
         if (!km.isKeyguardLocked && getSystemService(PowerManager::class.java).isInteractive) settle(null)
+    }
+
+    // Run now on an unlock notice: Android's own unlock screen asks for the PIN, then whatever waited starts.
+    private fun unlock() {
+        val km = getSystemService(KeyguardManager::class.java)
+        if (!km.isKeyguardLocked) return unlocked()
+        km.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() = unlocked()
+            override fun onDismissCancelled() = finish()
+            override fun onDismissError() = finish()
+        })
+    }
+
+    private fun unlocked() {
+        Scheduler.runWaiting(this)
+        Rules.unlocked(this)
+        finish()
     }
 
     private fun settle(error: String?) {

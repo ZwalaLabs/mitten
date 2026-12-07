@@ -35,10 +35,11 @@ private fun MittenActivity.facts(rows: List<Pair<String, String>>) = card().appl
 }
 
 // Android 13+ greys out the screen-access switch for an app installed from a file; these steps lift that. Settings and setup both show them.
+// App info shows ⋮ › "allow restricted settings" only after Android's "denied access" message has been seen once.
 fun MittenActivity.restrictedSteps() = column {
     listOf(
-        "tap “open app info” below.",
-        "tap ⋮ at the top right, then “allow restricted settings”, and confirm.",
+        "tap “turn on”, then tap the greyed-out Mitten once and tap “ok” on android's message.",
+        "tap “open app info” below, then ⋮ at the top right, then “allow restricted settings”.",
         "come back here and tap “turn on”.",
     ).forEachIndexed { i, s ->
         addView(row {
@@ -322,8 +323,10 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             ep.proxy -> "your words go to the Mitten server at $host, which passes them to the AI model's provider."
             else -> "your words go to the AI model at $host."
         }
-        val whenever = if (Prefs.askFirst(c)) "a matching one is sent to the model only after you say yes."
-        else "a matching one is sent to the model right away, and i act on it without asking. turn on “ask before acting” to check each one first."
+        val whenever = (if (Prefs.askFirst(c)) "a matching one goes to the model to act on only after you say yes."
+        else "a matching one is sent to the model right away, and i act on it without asking. turn on “ask before acting” to check each one first.") +
+            (if (inApp) " a rule with a condition, like “if it's about rent”, first sends each one that matches its app, person and words to the model, masked, for a quick yes or no."
+            else " rules with a condition, like “if it's about rent”, don't run with my engine: checking one needs the built-in engine.")
         listOf(
             "when you ask" to "$route while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
             "when you talk" to "your phone's voice typing turns your voice into words. on most phones that is Google's.",
