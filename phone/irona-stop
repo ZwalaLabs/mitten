@@ -1,9 +1,0 @@
-#!/data/data/com.termux/files/usr/bin/bash
-# Ends an agent task, started by the hands app through Termux's RUN_COMMAND: the given run, or every run when none is given.
-case "$1" in *[!0-9]*) exit 1 ;; esac
-if [ -n "$1" ]; then touch "$HOME/work/runs/$1.stop"; set -- "$HOME/work/runs/$1.pid"; else set -- "$HOME"/work/runs/*.pid; fi
-for f in "$@"; do
-  [ -f "$f" ] || continue
-  kill "$(cat "$f")" 2>/dev/null
-  rm -f "$f"
-done

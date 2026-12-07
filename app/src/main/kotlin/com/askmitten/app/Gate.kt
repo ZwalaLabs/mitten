@@ -1,0 +1,212 @@
+package com.askmitten.app
+
+import java.net.URLDecoder
+
+object Gate {
+    const val OWN = "com.askmitten.app"
+    private const val TERMUX = "com.termux"
+    const val OFF_LIMITS = "error: Mitten's own screens are off limits; ask the user"
+    const val TERMUX_OFF = "error: Termux is off limits; use phone home or phone open to continue"
+    const val NO_CALL = "error: direct calls are not supported; use android.intent.action.DIAL data=tel:NUMBER, which opens the dialler"
+    private const val MAX_BODY = 120
+    private const val MAX_URL = 200
+
+    private const val VIEW = "android.intent.action.VIEW"
+    private const val DIAL = "android.intent.action.DIAL"
+    private const val CALL = "android.intent.action.CALL"
+    private const val SEND = "android.intent.action.SEND"
+    private const val SENDTO = "android.intent.action.SENDTO"
+    private const val INSERT = "android.intent.action.INSERT"
+    private const val WEB_SEARCH = "android.intent.action.WEB_SEARCH"
+    private const val SETTINGS = "android.settings."
+    private val ALARMS = setOf(
+        "android.intent.action.SET_ALARM", "android.intent.action.SET_TIMER",
+        "android.intent.action.SHOW_ALARMS", "android.intent.action.SHOW_TIMERS",
+    )
+    private val CALENDAR_TYPES = setOf("vnd.android.cursor.dir/event", "vnd.android.cursor.item/event")
+    private const val MAX_VALUE = 60
+    private const val MAX_PARTS = 6
+    private const val MAX_CHARS = 300
+    private val BODY_EXTRAS = setOf("sms_body", "android.intent.extra.TEXT")
+    private const val SUBJECT_EXTRA = "android.intent.extra.SUBJECT"
+    private val MAIL_PARAMS = setOf("to", "cc", "bcc", "subject", "body")
+    private val COMPOSE = setOf("sms", "smsto", "mailto")
+    private val KINDS = setOf("int", "long", "bool", "ints")
+
+    class Args(val pkg: String?, val data: String?, val type: String?, val extras: List<Pair<String, Any>>)
+
+    enum class Verdict { RUN, ASK, REFUSE }
+
+    class Decision(val verdict: Verdict, val error: String = "")
+
+    fun parse(raw: List<String>): Args {
+        var pkg: String? = null
+        var data: String? = null
+        var type: String? = null
+        val extras = ArrayList<Pair<String, Any>>()
+        val seen = HashSet<String>()
+        for (a in raw) {
+            val eq = a.indexOf('=')
+            require(eq > 0) { "\"$a\" is not key=value" }
+            val v = a.substring(eq + 1)
+            val key = a.substring(0, eq).trim()
+            // One value per key, so the question can never show one value while Android uses another.
+            require(seen.add(key.substringBefore(':'))) { "${key.substringBefore(':')} is given twice" }
+            when (key) {
+                "pkg" -> pkg = v.trim().ifEmpty { null }
+                "data" -> data = v.trim().ifEmpty { null }
+                "type" -> type = v.trim().ifEmpty { null }
+                else -> extras.add(extra(key, v))
+            }
+        }
+        return Args(pkg, data, type, extras)
+    }
+
+    fun extra(left: String, v: String): Pair<String, Any> {
+        val c = left.lastIndexOf(':')
+        val kind = if (c >= 0) left.substring(c + 1) else ""
+        require(c < 0 || kind in KINDS) { "unknown type in \"$left\"; use k=text, k:int=, k:long=, k:bool= or k:ints=1,2" }
+        val key = if (c >= 0) left.substring(0, c) else left
+        require(key.isNotEmpty() && key.none { it.isWhitespace() }) { "bad extra name \"$left\"" }
+        val t = v.trim()
+        val value: Any = when (kind) {
+            "int" -> requireNotNull(t.toIntOrNull()) { "$left needs a whole number, not \"$v\"" }
+            "long" -> requireNotNull(t.toLongOrNull()) { "$left needs a whole number, not \"$v\"" }
+            "bool" -> when (t.lowercase()) {
+                "true" -> true
+                "false" -> false
+                else -> throw IllegalArgumentException("$left needs true or false, not \"$v\"")
+            }
+            "ints" -> t.split(',').mapTo(ArrayList()) { requireNotNull(it.trim().toIntOrNull()) { "$left needs whole numbers separated by commas" } }
+            else -> v
+        }
+        return key to value
+    }
+
+    fun scheme(data: String?): String? =
+        data?.let { Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(it.trim())?.groupValues?.get(1)?.lowercase() }
+
+    fun offLimits(pkg: String?): String? = when {
+        pkg == null -> null
+        pkg == OWN -> OFF_LIMITS
+        pkg == TERMUX || pkg.startsWith("$TERMUX.") -> TERMUX_OFF
+        else -> null
+    }
+
+    // An app decodes what it receives, so com%2Etermux (or %252E) must count as com.termux.
+    private fun fully(s: String): String {
+        var cur = s
+        repeat(6) {
+            val next = decode(cur)
+            if (next == cur) return cur
+            cur = next
+        }
+        return cur
+    }
+
+    private fun mentions(s: String?, pkg: String) =
+        s != null && Regex("(?<![\\w.])" + Regex.escape(pkg) + "(?![\\w])", RegexOption.IGNORE_CASE).containsMatchIn(fully(s))
+
+    // handler is the package that will open it (null when Android will show a chooser); browser is the one that opens https://example.com.
+    fun decide(action: String, a: Args, handler: String?, browser: String?): Decision {
+        val settings = action.startsWith(SETTINGS)
+        val target = a.data?.takeIf { scheme(it) == "package" }?.let { fully(it.substringAfter(':')).trim() }
+        listOfNotNull(handler, a.pkg?.let { fully(it).trim() }, target).firstNotNullOfOrNull { offLimits(it) }?.let { return Decision(Verdict.REFUSE, it) }
+        val named = listOfNotNull(a.pkg, a.data, handler) + if (settings) a.extras.map { it.second.toString() } else emptyList()
+        if (named.any { mentions(it, OWN) }) return Decision(Verdict.REFUSE, OFF_LIMITS)
+        if (named.any { mentions(it, TERMUX) }) return Decision(Verdict.REFUSE, TERMUX_OFF)
+        if (action == CALL) return Decision(Verdict.REFUSE, NO_CALL)
+        val s = scheme(a.data)
+        val run = when {
+            action in ALARMS || settings || action == WEB_SEARCH -> true
+            action == DIAL -> s == "tel"
+            action == VIEW && s == "geo" -> true
+            action == VIEW && (s == "http" || s == "https") -> handler != null && handler == browser
+            action == INSERT -> a.data?.startsWith("content://com.android.calendar/") == true || a.type in CALENDAR_TYPES
+            else -> false
+        }
+        return Decision(if (run) Verdict.RUN else Verdict.ASK)
+    }
+
+    private fun clean(s: String) = s.replace(Regex("[\\p{Cc}\\p{Cf}\\s]+"), " ").trim()
+
+    private fun clip(s: String, max: Int) = clean(s).let { if (it.length > max) it.take(max) + "…" else it }
+
+    private fun decode(s: String) = runCatching { URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") }.getOrDefault(s)
+
+    private fun query(q: String): List<Pair<String, String>> =
+        q.split('&').filter { it.isNotEmpty() }.map { decode(it.substringBefore('=')) to decode(it.substringAfter('=', "")) }
+
+    private class Link(val scheme: String, val address: String, val params: List<Pair<String, String>>, val fragment: String?)
+
+    private fun link(data: String): Link {
+        val s = scheme(data).orEmpty()
+        var rest = data.trim().drop(s.length + 1)
+        val fragment = rest.substringAfter('#', "").ifEmpty { null }
+        rest = rest.substringBefore('#')
+        val params = query(rest.substringAfter('?', ""))
+        return Link(s, "$s:" + decode(rest.substringBefore('?')), params, fragment)
+    }
+
+    private fun recipients(list: List<String>): String {
+        val all = list.flatMap { it.split(',', ';') }.map { clean(it) }.filter { it.isNotEmpty() }
+        val joined = clip(all.joinToString(", "), MAX_URL)
+        return if (all.size > 1) "${all.size} recipients: $joined" else joined
+    }
+
+    private fun quoted(s: String, max: Int = MAX_BODY) = "\u201c${clip(s, max)}\u201d"
+
+    private fun plain(action: String) = when (action) {
+        SEND -> "share"
+        INSERT -> "add a new entry"
+        else -> action.substringAfterLast('.').lowercase().replace('_', ' ')
+    }
+
+    // Built from the intent as it will fire: its action, data, type and every extra, recipients and text first, padding last.
+    fun question(app: String, action: String, data: String?, type: String?, extras: List<Pair<String, Any?>>): String {
+        val l = data?.let { link(it) }
+        val first = ArrayList<String>()
+        var params = l?.params.orEmpty()
+        val head = when {
+            l != null && (action == VIEW || action == SENDTO) && l.scheme in COMPOSE &&
+                params.all { it.first.lowercase() in (if (l.scheme == "mailto") MAIL_PARAMS else setOf("body")) } -> {
+                fun values(k: String) = params.filter { it.first.lowercase() == k }.map { it.second }
+                val to = listOf(l.address.substringAfter(':').removePrefix("//")) + values("to")
+                params.filter { it.first.lowercase() == "body" }.forEach { first.add(quoted(it.second)) }
+                values("subject").forEach { first.add("subject ${quoted(it)}") }
+                for (k in listOf("cc", "bcc")) values(k).takeIf { it.isNotEmpty() }?.let { first.add("$k ${recipients(it)}") }
+                params = emptyList()
+                (if (l.scheme == "mailto") "write an email to " else "write a text to ") + recipients(to)
+            }
+            l != null && (action == VIEW || action == DIAL) && l.scheme == "tel" -> "open the dialler with ${clip(l.address.substringAfter(':'), MAX_URL)}"
+            l != null && action == VIEW -> "open ${clip(l.address, MAX_URL)}"
+            l != null && action == SENDTO -> "send to ${clip(l.address, MAX_URL)}"
+            else -> {
+                l?.let { first.add("data: ${clip(it.address, MAX_URL)}") }
+                "${plain(action)} ($action)"
+            }
+        }
+        val padding = ArrayList<String>()
+        for ((k, v) in extras) {
+            when {
+                v is CharSequence && k in BODY_EXTRAS -> first.add(quoted(v.toString()))
+                v is CharSequence && k == SUBJECT_EXTRA -> first.add("subject ${quoted(v.toString())}")
+                v is CharSequence -> padding.add("${clip(k, MAX_VALUE)} ${quoted(v.toString(), MAX_VALUE)}")
+                else -> padding.add("${clip(k, MAX_VALUE)}=${clip(v.toString(), MAX_VALUE)}")
+            }
+        }
+        val parts = first + params.map { "${clip(it.first, 30)}=${clip(it.second, MAX_VALUE)}" } +
+            listOfNotNull(l?.fragment?.let { "#" + clip(decode(it), MAX_VALUE) }, type?.let { "type ${clip(it, MAX_VALUE)}" }) + padding
+        var n = 0
+        var used = 0
+        // The sheet shows about six lines and scrolls the rest, with yes locked until the end is read; past these limits parts are counted, not silently dropped.
+        while (n < parts.size) {
+            val room = if (n == parts.size - 1) MAX_PARTS else MAX_PARTS - 1
+            if (n >= room || used + parts[n].length > MAX_CHARS) break
+            used += parts[n].length
+            n++
+        }
+        val more = if (n < parts.size) listOf("and ${parts.size - n} more not shown") else emptyList()
+        return (listOf("${clip(app, 60)}: $head") + parts.take(n) + more + "Allow?").joinToString("\n")
+    }
+}

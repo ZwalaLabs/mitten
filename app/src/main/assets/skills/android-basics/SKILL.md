@@ -1,0 +1,43 @@
+---
+name: android-basics
+description: Android in general: intents for alarms, timers, settings pages, calendar, calls, messages, email, maps, search and sharing, and navigation that works on every phone.
+metadata:
+  covers: alarms, timers, settings, calendar, dial, sms, email, maps, search, share, navigation
+  rom: any
+  verified-on: Pixel emulator, Android 15
+  version: 1
+---
+
+## Fast paths
+
+```
+phone intent android.intent.action.SET_ALARM android.intent.extra.alarm.HOUR:int=6 android.intent.extra.alarm.MINUTES:int=15 'android.intent.extra.alarm.MESSAGE=Gym' android.intent.extra.alarm.SKIP_UI:bool=true
+phone intent android.intent.action.SET_TIMER android.intent.extra.alarm.LENGTH:int=300 android.intent.extra.alarm.SKIP_UI:bool=true
+phone intent android.intent.action.DIAL data=tel:+15551234567
+phone intent android.intent.action.VIEW 'data=geo:0,0?q=coffee+near+me'
+phone intent android.intent.action.WEB_SEARCH 'query=weather in Pune'
+phone intent android.intent.action.INSERT type=vnd.android.cursor.dir/event title=Dentist beginTime:long=$(date -d '2026-12-24 09:00' +%s000)
+phone intent android.intent.action.SENDTO data=smsto:+15551234567 'sms_body=Running late'
+phone intent android.intent.action.SENDTO 'data=mailto:a@example.com?subject=Hi&body=See you'
+phone intent android.intent.action.SEND type=text/plain 'android.intent.extra.TEXT=See you at 6'
+```
+
+## Recipes
+
+- Alarms: `HOUR` (0-23) and `MINUTES` as `:int`, `SKIP_UI` as `:bool`; repeat with `android.intent.extra.alarm.DAYS:ints=2,3,4,5,6` (1 is Sunday). `SKIP_UI` saves it silently; without it Clock opens on the new alarm. Check with `SHOW_ALARMS` or `SHOW_TIMERS`.
+- Settings pages, `phone intent android.settings.NAME`: `BLUETOOTH_SETTINGS`, `DISPLAY_SETTINGS`, `DARK_THEME_SETTINGS`, `SOUND_SETTINGS`, `LOCATION_SOURCE_SETTINGS`, `BATTERY_SAVER_SETTINGS`, `DATE_SETTINGS`, `ZEN_MODE_SETTINGS` (Do Not Disturb), `WIRELESS_SETTINGS` (Network & internet), `NFC_SETTINGS`, `LOCALE_SETTINGS`, `INTERNAL_STORAGE_SETTINGS`, `DEVICE_INFO_SETTINGS`, `APPLICATION_SETTINGS`. Small panels: `panel.action.WIFI`, `panel.action.INTERNET_CONNECTIVITY`, `panel.action.VOLUME`.
+- One app's page: `android.settings.APPLICATION_DETAILS_SETTINGS data=package:PKG`; its notifications: `android.settings.APP_NOTIFICATION_SETTINGS android.provider.extra.APP_PACKAGE=PKG`.
+- Calendar `INSERT` opens a new event with the title and time filled in: tap Save, then check the event shows on that day.
+- `SENDTO` and `SEND` ask the user first, then only fill in the compose screen (SMS or email); nothing is sent until you tap send, which needs an approved `phone ask` unless the task spelled out the message. `SEND` opens a Share list: tap the app, then "Just once".
+- If Calendar or the mail app asks to sign in or add an account, stop and tell the user.
+
+## Navigation
+
+- `phone notifications` opens the shade with quick tiles as switches such as `"Bluetooth, On"` and `"Flashlight, Off"`; tap the whole label.
+- Find any setting by name: `phone do 'open Settings' 'tap "Search Settings"' 'type "dark theme"' 'expect "Dark theme"'`, then tap the result.
+
+## Gotchas
+
+- `WIFI_SETTINGS` and `SECURITY_SETTINGS` open pages Android hides from you; use `panel.action.WIFI`.
+- The screen printed right after an intent can still be the previous app; run `phone screen`.
+- First-run screens (Chrome, Maps, Gmail, Calendar) can come first: tap "SKIP", "No thanks" or "Use without an account".

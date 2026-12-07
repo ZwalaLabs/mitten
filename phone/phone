@@ -1,9 +1,10 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Reads and drives the phone's screen through the Ask agent accessibility service.
+# Reads and drives the phone's screen through the Mitten accessibility service.
 TOKEN=$(cat "$HOME/.phone_token" 2>/dev/null)
-call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -G "http://127.0.0.1:8765/$1" "${@:2}" || echo "error: hands service not reachable; is Ask agent on in Accessibility settings?"; }
+call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -G "http://127.0.0.1:8765/$1" "${@:2}" || echo "error: Mitten is not reachable; is Mitten on in Accessibility settings?"; }
 case "${1:-}" in
-  screen|apps) call "$1" ;;
+  screen|apps|brief|ping) call "$1" ;;
+  skill) call skill --data-urlencode "name=${2:-}" ;;
   tap) call tap --data-urlencode "sel=${2:-}" ;;
   tapxy) call tapxy --data-urlencode "x=${2:-}" --data-urlencode "y=${3:-}" ;;
   longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "sel=${2:-}"; fi ;;
@@ -12,15 +13,18 @@ case "${1:-}" in
   back|home|recents|notifications) call key --data-urlencode "k=$1" ;;
   open) call open --data-urlencode "app=${*:2}" ;;
   do) steps=(); for s in "${@:2}"; do steps+=(--data-urlencode "s=$s"); done; WAIT=60 call do "${steps[@]}" ;;
+  intent) args=(); for a in "${@:3}"; do args+=(--data-urlencode "a=$a"); done; WAIT=200 call intent --data-urlencode "action=${2:-}" "${args[@]}" ;;
+  link) WAIT=200 call link --data-urlencode "url=${2:-}" ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
   ask) WAIT=200 call ask --data-urlencode "q=${*:2}" ;;
   when) WAIT=200 call when --data-urlencode "app=${2:-}" --data-urlencode "match=${3:-}" --data-urlencode "task=${*:4}" ;;
   rules) call rules ;;
-  forget) call forget --data-urlencode "n=${2:-}" ;;
+  remember) call remember --data-urlencode "text=${*:2}" ;;
+  forget) WAIT=200 call forget --data-urlencode "n=${2:-}" ;;
   every) WAIT=200 call every --data-urlencode "when=${2:-}" --data-urlencode "task=${*:3}" ;;
   schedules) call schedules ;;
   unschedule) WAIT=200 call unschedule --data-urlencode "id=${2:-}" ;;
-  done) call done --data-urlencode "text=${*:2}" --data-urlencode "run=${RUN_ID:-}" ;;
+  done) call done --data-urlencode "text=${*:2}" --data-urlencode "run=${RUN_ID:-}" --data-urlencode "exit=${EXIT:-0}" ;;
   *) cat <<'USAGE'
 phone screen            list what is on screen, one numbered element per line
 phone tap T             tap a target: element number N, exact "label" or #viewId
@@ -35,12 +39,19 @@ phone swipe up|down|left|right
 phone back | home | recents | notifications
 phone open NAME         open an app by name or package
 phone apps              list installed apps
+phone skill NAME        read an added skill card by name or app package
+phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
+                        start an Android intent; extras are k=text, k:int=6, k:long=, k:bool=true, k:ints=2,3
+phone link URL          open a web or app link
+                        alarms, timers, dialling, maps, search and settings panels open at once;
+                        anything that sends, shares, pays or opens an app link asks the user first (waits up to 3 minutes)
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, newest first (default 15)
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
 phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
 phone rules             list saved rules
-phone forget N          delete rule N
+phone remember "fact"   offer to remember a fact the user asked you to keep; returns at once, the user decides
+phone forget N          delete rule N (asks the user; waits up to 3 minutes)
 phone every "WHEN" "task"   save a schedule that runs the task by itself at that time; WHEN is one of:
                         daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM,
                         every Nd HH:MM, once HH:MM, once YYYY-MM-DD HH:MM (24-hour, local time)

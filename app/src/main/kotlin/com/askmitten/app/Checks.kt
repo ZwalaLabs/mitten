@@ -1,0 +1,212 @@
+package com.askmitten.app
+
+import android.Manifest
+import android.app.AppOpsManager
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.os.Process
+import android.provider.Settings
+import android.service.voice.VoiceInteractionService
+
+// What Mitten needs on this phone, each read the moment it is asked. Settings lists them; Home and the sheet name the first one off.
+object Checks {
+    enum class Id { SCREEN, POWER, MIC, ENGINE, READ_NOTIFS, BACKGROUND, NOTIFS, SHORTCUT }
+    enum class State { ON, OFF, UNKNOWN }
+
+    class Check(
+        val id: Id,
+        val required: Boolean,
+        val state: State,
+        val title: String,
+        val line: String,
+        val icon: Int,
+        // Names the problem in Home's status line.
+        val short: String = "",
+        val button: String? = null,
+        val fix: ((MittenActivity) -> Unit)? = null,
+        // Names it on Home's settings tile.
+        val tag: String = "",
+    )
+
+    private const val COLOROS_GUIDE = "oppo.intent.action.ASSSIST_GUIDE"
+    private const val COLOROS_KEY = "disable_google_asssist_power_wakeup"
+    private const val PLAY = "com.android.vending"
+
+    fun all(ctx: Context): List<Check> = listOfNotNull(
+        screen(ctx), power(ctx), mic(ctx), engine(ctx),
+        readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx),
+    )
+
+    fun required(ctx: Context) = listOf(screen(ctx), power(ctx), mic(ctx), engine(ctx))
+
+    fun recommended(ctx: Context) = listOfNotNull(readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx))
+
+    // The first required check that is surely off; a check that can't tell doesn't count.
+    fun firstOff(ctx: Context) = required(ctx).firstOrNull { it.state == State.OFF }
+
+    fun toFix(ctx: Context) = all(ctx).filter { it.state == State.OFF }.sortedBy { !it.required }
+
+    // What stops a task from starting at all, read without waiting on Termux: the sheet's "i need a hand first." names it.
+    fun blocking(ctx: Context): String? = when {
+        !MittenService.running -> "i can't see your screen yet. it takes a minute to fix."
+        !Engine.installed(ctx) -> "my engine isn't installed yet. it takes a minute to fix."
+        else -> null
+    }
+
+    private fun open(a: MittenActivity, vararg intents: Intent) {
+        val i = intents.firstOrNull { it.resolveActivity(a.packageManager) != null } ?: intents.last()
+        runCatching { a.startActivity(i) }
+    }
+
+    private fun appInfo(ctx: Context) = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+
+    private fun screen(ctx: Context): Check {
+        val on = MittenService.running
+        return Check(
+            Id.SCREEN, true, if (on) State.ON else State.OFF, "see and tap the screen",
+            if (on) "on" else "off. i can't do anything without it.", R.drawable.ic_eye,
+            short = "i can't see your screen yet.",
+            button = "turn on",
+            fix = { open(it, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+            tag = "screen access is off",
+        )
+    }
+
+    // Android 13+ greys out the accessibility switch for an app installed from a file until "allow restricted settings" is tapped in App info.
+    // Only "may": where the app-op can't be read, nothing tells us the user has already allowed it.
+    fun mayBeRestricted(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 33 || MittenService.running) return false
+        val mode = try {
+            ctx.getSystemService(AppOpsManager::class.java).unsafeCheckOpNoThrow("android:access_restricted_settings", Process.myUid(), ctx.packageName)
+        } catch (e: SecurityException) {
+            // Android 13 to 15 refuse this read without GET_APP_OPS_STATS, which an ordinary app can't hold.
+            null
+        } catch (e: IllegalArgumentException) {
+            null
+        }
+        if (mode != null) return mode != AppOpsManager.MODE_ALLOWED
+        // No reading of the switch itself: Play and adb installs are never restricted; anything else may be.
+        val installer = runCatching { ctx.packageManager.getInstallSourceInfo(ctx.packageName).installingPackageName }.getOrNull()
+        return installer != null && installer != PLAY && installer != "com.android.shell"
+    }
+
+    fun openAppInfo(a: MittenActivity) = open(a, appInfo(a))
+
+    private fun power(ctx: Context): Check {
+        val on = runCatching { VoiceInteractionService.isActiveService(ctx, ComponentName(ctx, VoiceService::class.java)) }.getOrNull()
+        return Check(
+            Id.POWER, true, when (on) { true -> State.ON; false -> State.OFF; null -> State.UNKNOWN }, "open when you hold power",
+            when (on) { true -> "on"; false -> "off. the power button opens something else."; null -> "can't tell" }, R.drawable.ic_home,
+            short = "the power button opens something else.",
+            button = if (on == null) "check" else "choose mitten",
+            fix = { open(it, Intent(Settings.ACTION_VOICE_INPUT_SETTINGS), Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS), Intent(Settings.ACTION_SETTINGS)) },
+            tag = "power button isn't set",
+        )
+    }
+
+    private fun mic(ctx: Context): Check {
+        val on = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        return Check(
+            Id.MIC, true, if (on) State.ON else State.OFF, "hear you",
+            if (on) "on" else "off. you can still type.", R.drawable.ic_mic,
+            short = "i can't hear you yet.",
+            button = "turn on",
+            fix = { it.ask(Manifest.permission.RECORD_AUDIO) },
+            tag = "microphone is off",
+        )
+    }
+
+    private fun engine(ctx: Context): Check {
+        val r = Engine.last
+        val state = when {
+            !Engine.installed(ctx) -> Engine.State.NOT_INSTALLED
+            !Engine.granted(ctx) -> Engine.State.NOT_GRANTED
+            else -> r?.state
+        }
+        val details: (MittenActivity) -> Unit = { it.push(MittenActivity.Page.ENGINE) }
+        fun off(line: String, button: String, fix: (MittenActivity) -> Unit) =
+            Check(Id.ENGINE, true, State.OFF, "my engine", line, R.drawable.ic_spark, "my engine isn't ready.", button, fix, "engine needs a step")
+        fun unknown(line: String, button: String?) =
+            Check(Id.ENGINE, true, State.UNKNOWN, "my engine", line, R.drawable.ic_spark, "", button, fix = { Engine.probe(it) })
+        return when (state) {
+            Engine.State.READY -> Check(Id.ENGINE, true, State.ON, "my engine", r?.pi?.takeIf { it.isNotEmpty() }?.let { "ready · pi $it" } ?: "ready", R.drawable.ic_spark, fix = details)
+            Engine.State.NOT_INSTALLED -> off("not installed. i need Termux to think.", "get it") { open(it, Intent(Intent.ACTION_VIEW, Uri.parse(Engine.GET_TERMUX))) }
+            Engine.State.NOT_GRANTED -> off("needs your ok to use Termux.", "allow") { it.ask(Agent.RUN_PERMISSION) }
+            Engine.State.NEVER_OPENED -> off("open Termux once so it can finish setting up.", "open Termux") { a ->
+                a.packageManager.getLaunchIntentForPackage(Engine.TERMUX)?.let { runCatching { a.startActivity(it) } }
+            }
+            Engine.State.EXTERNAL_OFF -> off("needs one more step.", "show me", details)
+            Engine.State.NO_TOOLS -> off("my tools aren't set up in Termux.", "show me", details)
+            Engine.State.NO_KEY -> off("needs your AI key in Termux.", "show me", details)
+            Engine.State.NOT_PAIRED -> off("isn't paired with this app.", "show me", details)
+            Engine.State.NO_ANSWER -> unknown("can't tell. Termux didn't answer.", "check")
+            Engine.State.FAILED -> unknown("can't tell.", "check")
+            null -> unknown("checking…", null)
+        }
+    }
+
+    private fun readNotifs(ctx: Context): Check {
+        val on = ctx.readsNotifications()
+        return Check(
+            Id.READ_NOTIFS, false, if (on) State.ON else State.OFF, "read notifications",
+            if (on) "on" else "for “whenever…” routines", R.drawable.ic_bell,
+            tag = "notification reading is off",
+            button = "turn on",
+            fix = { a ->
+                val detail = if (Build.VERSION.SDK_INT >= 30) {
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                        .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(a, NotifReader::class.java).flattenToString())
+                } else null
+                open(a, *listOfNotNull(detail, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)).toTypedArray())
+            },
+        )
+    }
+
+    private fun background(ctx: Context): Check {
+        val on = ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
+        return Check(
+            Id.BACKGROUND, false, if (on) State.ON else State.OFF, "keep running in the background",
+            if (on) "on" else "so routines run on time", R.drawable.ic_repeat,
+            tag = "battery saver can pause me",
+            button = "turn on",
+            fix = { a ->
+                @android.annotation.SuppressLint("BatteryLife")
+                val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${a.packageName}"))
+                open(a, ask, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            },
+        )
+    }
+
+    private fun notifs(ctx: Context): Check {
+        val on = ctx.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+        return Check(
+            Id.NOTIFS, false, if (on) State.ON else State.OFF, "show notifications",
+            if (on) "on" else "so i can tell you when i'm done", R.drawable.ic_bell,
+            tag = "notifications are off",
+            button = "turn on",
+            fix = { a -> open(a, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, a.packageName), appInfo(a)) },
+        )
+    }
+
+    // Only ColorOS needs this: its own switch decides whether holding power reaches the assistant at all.
+    private fun shortcut(ctx: Context): Check? {
+        val guide = Intent(COLOROS_GUIDE)
+        if (guide.resolveActivity(ctx.packageManager) == null) return null
+        val r = ctx.contentResolver
+        val v = runCatching { Settings.Secure.getString(r, COLOROS_KEY) ?: Settings.System.getString(r, COLOROS_KEY) ?: Settings.Global.getString(r, COLOROS_KEY) }.getOrNull()
+        val state = when (v?.trim()) { "0" -> State.ON; "1" -> State.OFF; else -> State.UNKNOWN }
+        return Check(
+            Id.SHORTCUT, false, state, "power button shortcut",
+            when (state) { State.ON -> "on"; State.OFF -> "so a hold opens me, not another assistant"; State.UNKNOWN -> "can't tell" }, R.drawable.ic_home,
+            tag = "power shortcut is off",
+            button = if (state == State.UNKNOWN) "check" else "turn on",
+            fix = { open(it, Intent(COLOROS_GUIDE)) },
+        )
+    }
+}

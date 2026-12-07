@@ -1,0 +1,297 @@
+package com.askmitten.app
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.view.WindowInsets
+import android.widget.FrameLayout
+import java.lang.ref.WeakReference
+import java.util.UUID
+
+abstract class Screen(val app: MittenActivity) {
+    abstract val view: View
+    open fun refresh() {}
+    open fun inset(top: Int, bottom: Int) {}
+    // Whether the status bar sits on something light, so its icons should be dark.
+    open val lightTop: Boolean get() = !Look.dark
+}
+
+class MittenActivity : Activity() {
+    enum class Page { HOME, ROUTINES, ROUTINE, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY }
+
+    class Entry(val page: Page, val arg: Any? = null)
+
+    private val stack = ArrayList<Entry>()
+    private lateinit var host: FrameLayout
+    lateinit var root: FrameLayout
+        private set
+    private var current: Screen? = null
+    // Named apart from View.top/bottom: inside a view's apply block those would silently win, and Home got the root's
+    // bottom edge (the screen height) as its inset after the sheet's keyboard made Android dispatch insets again.
+    var barTop = 0
+        private set
+    var barBottom = 0
+        private set
+    private var keyboard = 0
+
+    private val changed: () -> Unit = { runOnUiThread { current?.refresh() } }
+    private val sheet = Agent.Sheet(userOpened = false, close = { runOnUiThread { moveTaskToBack(true) } })
+
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        Look.override(base)?.let(::applyOverrideConfiguration)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        Look.use(this)
+        super.onCreate(savedInstanceState)
+        Runs.warm(this)
+        edgeToEdge()
+        host = FrameLayout(this)
+        root = FrameLayout(this).apply {
+            setBackgroundColor(Look.paper)
+            addView(host)
+            setOnApplyWindowInsetsListener { _, insets ->
+                bars(insets)
+                current?.let { it.inset(barTop, below(it)) }
+                insets
+            }
+        }
+        setContentView(root)
+        stack.add(Entry(Page.HOME))
+        val kept = savedInstanceState?.let(::restore).orEmpty()
+        // A recreate restores what was open, even just Home; only a fresh start honours the intent's page.
+        if (savedInstanceState != null) stack.addAll(kept) else trusted(intent)?.takeIf { it.page != Page.HOME }?.let { stack.add(it) }
+        show(0)
+    }
+
+    // A theme change recreates the activity; keep the pages that can be rebuilt from a name and a string, so changing `look` stays on Settings.
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val kept = stack.drop(1).takeWhile { it.arg == null || it.arg is String }
+        outState.putStringArrayList(STATE_PAGES, ArrayList(kept.map { it.page.name }))
+        outState.putStringArrayList(STATE_ARGS, ArrayList(kept.map { (it.arg as String?).orEmpty() }))
+    }
+
+    private fun restore(b: Bundle): List<Entry> {
+        val pages = b.getStringArrayList(STATE_PAGES).orEmpty()
+        val args = b.getStringArrayList(STATE_ARGS).orEmpty()
+        return pages.mapIndexedNotNull { i, p ->
+            val page = runCatching { Page.valueOf(p) }.getOrNull() ?: return@mapIndexedNotNull null
+            Entry(page, args.getOrNull(i)?.ifEmpty { null })
+        }.takeWhile { it.page != Page.HOME && (it.page != Page.RUN && it.page != Page.SKILL || it.arg != null) }
+    }
+
+    // Status bar icons follow what sits under them: the sky on Home, paper elsewhere. The navigation bar always sits on paper.
+    @Suppress("DEPRECATION")
+    fun bars(screen: Screen) {
+        val lightTop = screen.lightTop
+        val lightBottom = !Look.dark
+        if (Build.VERSION.SDK_INT >= 30) {
+            val c = window.insetsController ?: return
+            val status = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+            val nav = android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            c.setSystemBarsAppearance((if (lightTop) status else 0) or (if (lightBottom) nav else 0), status or nav)
+            return
+        }
+        var f = window.decorView.systemUiVisibility
+        f = if (lightTop) f or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else f and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+        if (Build.VERSION.SDK_INT >= 27) f = if (lightBottom) f or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else f and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+        window.decorView.systemUiVisibility = f
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        val entry = trusted(intent) ?: return
+        stack.clear()
+        stack.add(Entry(Page.HOME))
+        if (entry.page != Page.HOME) stack.add(entry)
+        show(0)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        shown = WeakReference(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (Look.stale(this)) return recreate()
+        // Insets that changed while another window was on top are only sent again on request.
+        root.requestApplyInsets()
+        Agent.onChange = changed
+        // The guard refuses the agent on these pages; stepping aside first saves it a wasted turn on a run started from here.
+        Agent.sheet = sheet
+        current?.refresh()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (Agent.onChange === changed) Agent.onChange = null
+        if (Agent.sheet === sheet) Agent.sheet = null
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (shown?.get() === this) shown = null
+    }
+
+    fun push(page: Page, arg: Any? = null) {
+        stack.add(Entry(page, arg))
+        show(1)
+    }
+
+    fun back() {
+        val o = overlay
+        when {
+            o != null -> o.dismiss()
+            stack.size <= 1 -> moveTaskToBack(true)
+            else -> {
+                stack.removeAt(stack.lastIndex)
+                show(-1)
+            }
+        }
+    }
+
+    fun ask(permission: String) {
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return current?.refresh() ?: Unit
+        val asked = getSharedPreferences("mitten", MODE_PRIVATE)
+        // Asked before and no rationale means Android won't show its prompt again; App info is the only place left to allow it.
+        if (asked.getBoolean("asked:$permission", false) && !shouldShowRequestPermissionRationale(permission)) return Checks.openAppInfo(this)
+        asked.edit().putBoolean("asked:$permission", true).apply()
+        requestPermissions(arrayOf(permission), REQ_PERMISSION)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (requestCode != REQ_PERMISSION) return
+        if (permissions.firstOrNull() == Agent.RUN_PERMISSION) Engine.probe(this)
+        current?.refresh()
+    }
+
+    var overlay: Dismissable? = null
+    var greeted = false
+    val confirm by lazy { Confirm(this).also { root.addView(it.view) } }
+
+    interface Dismissable {
+        fun dismiss()
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onBackPressed() = back()
+
+    private fun build(e: Entry): Screen = when (e.page) {
+        Page.HOME -> HomeScreen(this)
+        Page.SETTINGS -> SettingsScreen(this)
+        Page.ENGINE -> EngineScreen(this)
+        Page.PRIVACY -> PrivacyScreen(this)
+        Page.ROUTINES -> RoutinesScreen(this)
+        Page.ROUTINE -> RoutineScreen(this, e.arg as RoutineRef)
+        Page.SKILLS -> SkillsScreen(this)
+        Page.SKILL -> SkillScreen(this, e.arg as String)
+        Page.ACTIVITY -> ActivityScreen(this)
+        Page.MEMORY -> MemoryScreen(this)
+        Page.RUN -> RunScreen(this, e.arg as String)
+    }
+
+    private fun show(direction: Int) {
+        val old = current?.view
+        val next = build(stack.last())
+        current = next
+        bars(next)
+        next.inset(barTop, below(next))
+        host.addView(next.view)
+        next.refresh()
+        if (old == null || direction == 0 || !animate()) {
+            old?.let(host::removeView)
+            return
+        }
+        val shift = dp(24f) * direction.toFloat()
+        next.view.alpha = 0f
+        next.view.translationX = shift
+        next.view.animate().alpha(1f).translationX(0f).setDuration(Look.ENTER).setInterpolator(Look.enter())
+        old.animate().alpha(0f).translationX(-shift / 2).setDuration(Look.EXIT).setInterpolator(Look.exit())
+            .withEndAction { host.removeView(old) }
+    }
+
+    private fun animate() = android.animation.ValueAnimator.areAnimatorsEnabled()
+
+    // Deprecated only for apps that target Android 15, which draws edge to edge by itself.
+    @Suppress("DEPRECATION")
+    private fun edgeToEdge() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            return
+        }
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+    }
+
+    // A system bar is never a third of the screen; anything bigger is a bad value, and would push the dock off screen.
+    private fun sane(v: Int): Int {
+        val h = root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        return v.coerceIn(0, h / 3)
+    }
+
+    // Only pages hold text fields; Home keeps its dock on the nav bar even if another window's keyboard reaches it.
+    private fun below(s: Screen) = if (s is PageScreen) maxOf(barBottom, keyboard) else barBottom
+
+    private fun typing(v: Int): Int {
+        val h = root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        return v.coerceIn(0, h * 2 / 3)
+    }
+
+    private fun bars(insets: WindowInsets) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val i = insets.getInsets(WindowInsets.Type.systemBars())
+            barTop = sane(i.top)
+            barBottom = sane(i.bottom)
+            keyboard = typing(insets.getInsets(WindowInsets.Type.ime()).bottom)
+        } else {
+            legacyBars(insets)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyBars(insets: WindowInsets) {
+        barTop = sane(insets.systemWindowInsetTop)
+        barBottom = sane(insets.stableInsetBottom)
+        // adjustResize under the LAYOUT flags reports the keyboard in the window inset instead of shrinking the root.
+        keyboard = typing(insets.systemWindowInsetBottom)
+    }
+
+    // Only our own code knows the key, so another app's intent can open Mitten but never choose its page.
+    private fun trusted(i: Intent?): Entry? {
+        if (i?.getStringExtra(EXTRA_KEY) != KEY) return null
+        return runCatching { Page.valueOf(i.getStringExtra(EXTRA_PAGE).orEmpty()) }.getOrNull()
+            ?.takeIf { it == Page.HOME || it == Page.ROUTINES || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN }
+            ?.let { p -> if (p == Page.RUN) i.getStringExtra(EXTRA_RUN)?.let { Entry(p, it) } else Entry(p) }
+    }
+
+    companion object {
+        val KEY: String = UUID.randomUUID().toString()
+        private const val EXTRA_KEY = "key"
+        private const val EXTRA_PAGE = "page"
+        private const val EXTRA_RUN = "run"
+        private const val REQ_PERMISSION = 1
+        private const val STATE_PAGES = "pages"
+        private const val STATE_ARGS = "args"
+
+        @Volatile
+        private var shown: WeakReference<MittenActivity>? = null
+
+        fun open(ctx: Context, page: Page = Page.HOME): Intent = Intent(ctx, MittenActivity::class.java)
+            .putExtra(EXTRA_KEY, KEY).putExtra(EXTRA_PAGE, page.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        fun openRun(ctx: Context, id: String): Intent = open(ctx, Page.RUN).putExtra(EXTRA_RUN, id)
+
+        // Closing the sheet would otherwise uncover these pages, which the guard refuses, and cost the agent a step to get past.
+        fun away() {
+            shown?.get()?.let { a -> a.runOnUiThread { a.moveTaskToBack(true) } }
+        }
+    }
+}

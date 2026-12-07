@@ -1,5 +1,5 @@
 #!/bin/bash
-# Creates, starts, provisions and stops a stock Android 15 Pixel 7 emulator as a test target for hands.
+# Creates, starts, provisions and stops a stock Android 15 Pixel 7 emulator as a test target for Mitten.
 # Usage: scripts/emulator.sh create|start|provision|key|stop|status
 # Only ever talks to EMU_SERIAL (default emulator-5554); refuses any serial that is not an emulator.
 set -euo pipefail
@@ -14,7 +14,7 @@ TERMUX_TAG="v0.118.3"
 TERMUX_APK="termux-app_${TERMUX_TAG}+github-debug_arm64-v8a.apk"
 TERMUX_SUMS="termux-app_${TERMUX_TAG}+github-debug_sha256sums"
 PI_VERSION="1.8.0"
-PKG=dev.irona.hands
+PKG=com.askmitten.app
 
 case "$SERIAL" in emulator-[0-9]*) ;; *) echo "refusing: EMU_SERIAL=$SERIAL is not an emulator serial" >&2; exit 1 ;; esac
 export ANDROID_SERIAL="$SERIAL"
@@ -98,7 +98,7 @@ stop() {
 }
 
 termux_apk() {
-  local dir="$HOME/.cache/irona-emulator/termux-$TERMUX_TAG"
+  local dir="$HOME/.cache/mitten-emulator/termux-$TERMUX_TAG"
   mkdir -p "$dir"
   if ! (cd "$dir" && [ -f "$TERMUX_APK" ] && grep " $TERMUX_APK\$" "$TERMUX_SUMS" | shasum -a 256 -c - >/dev/null 2>&1); then
     local url="https://github.com/termux/termux-app/releases/download/$TERMUX_TAG"
@@ -150,7 +150,7 @@ EOF
 }
 
 grant_services() {
-  local acc="$PKG/$PKG.HandsService" cur
+  local acc="$PKG/$PKG.MittenService" cur
   cur=$(a shell settings get secure enabled_accessibility_services | tr -d '\r')
   case ":$cur:" in *":$acc:"*) ;; *)
     if [ -z "$cur" ] || [ "$cur" = null ]; then cur="$acc"; else cur="$cur:$acc"; fi
@@ -169,8 +169,8 @@ key() {
   local k
   read -rsp "OpenRouter key (input hidden): " k; echo
   [[ "$k" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "that does not look like an OpenRouter key" >&2; exit 1; }
-  # irona-run sources ~/.bashrc; the key travels over stdin, never in a command line.
-  printf "umask 077; touch ~/.bashrc; sed -i '/^export OPENROUTER_API_KEY=/d' ~/.bashrc; echo 'export OPENROUTER_API_KEY=%s' >> ~/.bashrc; echo key saved\n" "$k" | tsh
+  # mitten-run reads ~/.mitten/key; the key travels over stdin, never in a command line.
+  printf "umask 077; mkdir -p ~/.mitten; echo '%s' > ~/.mitten/key; echo key saved\n" "$k" | tsh
 }
 
 status() {

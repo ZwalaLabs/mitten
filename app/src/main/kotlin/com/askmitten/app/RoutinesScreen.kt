@@ -1,0 +1,378 @@
+package com.askmitten.app
+
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+
+sealed class RoutineRef {
+    data class Timed(val id: String) : RoutineRef()
+    data class Rule(val rule: Triggers.Rule) : RoutineRef()
+}
+
+private fun Context.time(text: String, half: String) = row {
+    gravity = Gravity.TOP
+    addView(text(Look.Type.QUOTE, text).apply {
+        fontFeatureSettings = "tnum"
+        letterSpacing = -0.03f
+    })
+    if (half.isNotEmpty()) addView(text(Look.Type.CAPTION, half, Look.soft, 600), lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(3f) })
+}
+
+fun Context.appIcon(pkg: String, size: Float, radius: Float): View =
+    runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()?.let { d ->
+        ImageView(this).apply {
+            setImageDrawable(d)
+            background = box(Look.well, radius)
+            clipToOutline = true
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+    } ?: android.widget.FrameLayout(this).apply {
+        background = box(Look.well, radius)
+        addView(glyph(R.drawable.ic_bell, Look.ink), android.widget.FrameLayout.LayoutParams(dp(size * 0.6f), dp(size * 0.6f), Gravity.CENTER))
+    }
+
+// TalkBack reads the task as the switch's name and on or off from its checked state.
+private fun Context.toggle(on: Boolean, task: String, change: (Boolean) -> Unit) = Toggle(this).apply {
+    set(on)
+    contentDescription = task
+    onChange = change
+}
+
+private val END = android.text.TextUtils.TruncateAt.END
+
+fun Context.readsNotifications(): Boolean =
+    if (Build.VERSION.SDK_INT >= 27) getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(ComponentName(this, NotifReader::class.java))
+    else NotifReader.connected
+
+class RoutinesScreen(app: MittenActivity) : PageScreen(
+    app,
+    app.round(R.drawable.ic_plus, "add a routine") { app.startActivity(AskActivity.open(app, AskActivity.OPEN_FILL, "every day at 7, ")) },
+) {
+    private val list = c.column()
+    private var drawn = ""
+    private var shownSchedules = emptyList<Schedules.Schedule>()
+    private var shownRules = emptyList<Triggers.Rule>()
+
+    init {
+        title("routines", "things i do on my own.")
+        body.addView(list)
+    }
+
+    private fun key(schedules: List<Schedules.Schedule>, rules: List<Triggers.Rule>) =
+        listOf(schedules.sortedBy { it.id }, rules, Agent.origin, Agent.running, MittenService.running, c.readsNotifications(), java.time.LocalDate.now()).toString()
+
+    // A flipped switch changes only its own card, so the list stays put and the switch keeps focus.
+    // Only that flip is marked as drawn; anything else that changed since still rebuilds the list.
+    private fun flipped(id: String) {
+        val now = Schedules.load(c).firstOrNull { it.id == id } ?: return refresh()
+        shownSchedules = shownSchedules.map { if (it.id == id) it.copy(paused = now.paused, handled = now.handled) else it }
+        drawn = key(shownSchedules, shownRules)
+        refresh()
+    }
+
+    private fun flipped(r: Triggers.Rule, paused: Boolean) {
+        shownRules = shownRules.map { if (it.pkg == r.pkg && it.match == r.match && it.task == r.task) it.copy(paused = paused) else it }
+        drawn = key(shownSchedules, shownRules)
+        refresh()
+    }
+
+    override fun refresh() {
+        val schedules = Schedules.load(c).sortedWith(compareBy<Schedules.Schedule> { it.paused }.thenBy { Schedules.nextOf(it) ?: java.time.LocalDateTime.MAX })
+        val rules = Triggers.load(c)
+        val key = key(schedules, rules)
+        if (key == drawn) return
+        drawn = key
+        shownSchedules = schedules
+        shownRules = rules
+        list.removeAllViews()
+        if (schedules.isEmpty() && rules.isEmpty()) return empty()
+        if (!MittenService.running) {
+            list.addView(c.banner("i can't run anything until setup is fixed.", c.button("open settings", Btn.PRIMARY, small = true) { app.push(MittenActivity.Page.SETTINGS) }), lp { topMargin = c.dp(24f) })
+        }
+        if (schedules.isNotEmpty()) {
+            list.addView(c.section("at a time"))
+            schedules.forEach { list.addView(timed(it), lp { bottomMargin = c.dp(10f) }) }
+        }
+        if (rules.isNotEmpty()) {
+            list.addView(c.section("when something happens"))
+            if (!c.readsNotifications()) {
+                list.addView(c.banner("i can't read notifications, so these are asleep.", c.button("turn on", Btn.PRIMARY, small = true) {
+                    c.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }), lp { bottomMargin = c.dp(10f) })
+            }
+            rules.forEach { list.addView(rule(it), lp { bottomMargin = c.dp(10f) }) }
+        }
+        list.addView(c.note("orders, messages and payments still wait for your ok, every time."))
+    }
+
+    private fun empty() {
+        list.addView(centred(c.column {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(c.dp(20f), c.dp(72f), c.dp(20f), 0)
+            addView(PebbleView(c), lp(c.dp(112f), c.dp(112f)) { bottomMargin = c.dp(20f) })
+            addView(c.text(Look.Type.VOICE, "nothing on repeat yet.").apply { gravity = Gravity.CENTER })
+            addView(c.text(Look.Type.BODY, "say “every day at 7, order milk” or “whenever Mom messages, read it to me”. i'll show you before i save.", Look.soft).apply {
+                gravity = Gravity.CENTER
+                maxWidth = c.dp(272f)
+            }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(8f); bottomMargin = c.dp(24f) })
+            addView(c.button("tell mitten", Btn.PRIMARY, R.drawable.ic_mic) { c.startActivity(AskActivity.open(c, AskActivity.OPEN_LISTEN)) }, lp(WRAP_CONTENT, WRAP_CONTENT))
+        }))
+    }
+
+    // The when-row's words sit in a weighted box, so a long time or app name ellipsizes and the switch always keeps its room.
+    private fun shell(lead: View, status: LinearLayout, task: String, toggle: Toggle, open: () -> Unit) = c.card().apply {
+        setPadding(c.dp(16f), c.dp(14f), c.dp(16f), c.dp(15f))
+        addView(c.row {
+            addView(lead, lp(0, WRAP_CONTENT, 1f))
+            addView(toggle, lp(c.dp(52f), c.dp(48f)))
+        }, lp(h = c.dp(48f)) { topMargin = -c.dp(8f); bottomMargin = -c.dp(8f) })
+        addView(c.text(Look.Type.LABEL, task), lp { topMargin = c.dp(8f) })
+        addView(status, lp { topMargin = c.dp(2f) })
+        setOnClickListener { open() }
+        pressable()
+    }
+
+    private fun fade(card: LinearLayout, lead: View, paused: Boolean) {
+        val a = if (paused) 0.45f else 1f
+        lead.alpha = a
+        for (i in 1 until card.childCount) card.getChildAt(i).alpha = a
+    }
+
+    private fun timed(s: Schedules.Schedule): View {
+        val w = Schedules.parse(s.spec)
+        val (time, half) = w?.let { Routines.clock(c, it.time) } ?: (s.spec to "")
+        val lead = c.row {
+            addView(c.time(time, half).apply { (getChildAt(0) as TextView).apply { maxLines = 1; ellipsize = END } })
+            addView(c.text(Look.Type.CAPTION, w?.let(Routines::repeat).orEmpty(), Look.soft, 600).apply { maxLines = 1; ellipsize = END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(10f) })
+        }
+        val status = c.row()
+        fun paint(s: Schedules.Schedule) {
+            status.removeAllViews()
+            val (line, tone) = Routines.status(s)
+            if (tone == Routines.Tone.GOOD) status.addView(c.glyph(R.drawable.ic_check, Look.good), lp(c.dp(16f), c.dp(16f)) { marginEnd = c.dp(5f) })
+            status.addView(c.text(Look.Type.CAPTION, line, if (tone == Routines.Tone.EMBER) Look.ember else Look.soft))
+        }
+        paint(s)
+        lateinit var card: LinearLayout
+        val toggle = c.toggle(!s.paused, s.task) { on ->
+            Schedules.setPaused(c, s.id, !on)
+            Schedules.load(c).firstOrNull { it.id == s.id }?.let(::paint)
+            fade(card, lead, !on)
+            flipped(s.id)
+        }
+        card = shell(lead, status, s.task, toggle) { app.push(MittenActivity.Page.ROUTINE, RoutineRef.Timed(s.id)) }
+        fade(card, lead, s.paused)
+        return card
+    }
+
+    private fun rule(r: Triggers.Rule): View {
+        val lead = c.row {
+            addView(c.appIcon(r.pkg, 28f, 9f), lp(c.dp(28f), c.dp(28f)) { marginEnd = c.dp(10f) })
+            addView(c.text(Look.Type.HEAD, Routines.appName(r)).apply { maxLines = 1; ellipsize = END; maxWidth = c.dp(150f) })
+            addView(c.text(Look.Type.CAPTION, Routines.match(r), Look.soft, 600).apply { maxLines = 1; ellipsize = END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(10f) })
+        }
+        val line = c.text(Look.Type.CAPTION, "", Look.soft)
+        fun paint(paused: Boolean) { line.text = if (paused) "paused" else "asks before it starts" }
+        paint(r.paused)
+        val status = c.row { addView(line) }
+        lateinit var card: LinearLayout
+        val toggle = c.toggle(!r.paused, r.task) { on ->
+            Triggers.setPaused(c, r, !on)
+            paint(!on)
+            fade(card, lead, !on)
+            flipped(r, !on)
+        }
+        card = shell(lead, status, r.task, toggle) { app.push(MittenActivity.Page.ROUTINE, RoutineRef.Rule(r)) }
+        fade(card, lead, r.paused)
+        return card
+    }
+}
+
+class RoutineScreen(app: MittenActivity, private val ref: RoutineRef) : PageScreen(app) {
+    private var drawn = ""
+    private var shownSchedule: Schedules.Schedule? = null
+    private var shownRule: Triggers.Rule? = null
+    private var pausedBanner: View? = null
+    private var next: TextView? = null
+
+    private fun recent(s: Schedules.Schedule) = Runs.list(c).filter { it.routine == s.id && it.end != null }.take(3)
+
+    private fun timedKey(s: Schedules.Schedule) = listOf(s, Agent.running, java.time.LocalDate.now(), recent(s).map { listOf(it.id, it.outcome, it.end) }).toString()
+
+    private fun ruleKey(r: Triggers.Rule) = listOf(r, Agent.running).toString()
+
+    override fun refresh() {
+        when (ref) {
+            is RoutineRef.Timed -> {
+                val s = Schedules.load(c).firstOrNull { it.id == ref.id } ?: return gone()
+                val key = timedKey(s)
+                if (key == drawn) return
+                drawn = key
+                shownSchedule = s
+                body.removeAllViews()
+                timed(s)
+            }
+            is RoutineRef.Rule -> {
+                val i = Triggers.indexOf(c, ref.rule)
+                if (i < 0) return gone()
+                val r = Triggers.load(c)[i]
+                val key = ruleKey(r)
+                if (key == drawn) return
+                drawn = key
+                shownRule = r
+                body.removeAllViews()
+                rule(r)
+            }
+        }
+    }
+
+    // Flipping the switch changes the banner and the next run in place, so the page doesn't jump and the switch keeps focus.
+    // Only the flip is marked as drawn; anything else that changed since (a run's outcome, say) still rebuilds.
+    private fun flipped(paused: Boolean) {
+        pausedBanner?.visibility = if (paused) View.VISIBLE else View.GONE
+        when (ref) {
+            is RoutineRef.Timed -> {
+                val now = Schedules.load(c).firstOrNull { it.id == ref.id } ?: return refresh()
+                next?.text = nextText(now)
+                shownSchedule = shownSchedule?.copy(paused = now.paused, handled = now.handled)?.also { drawn = timedKey(it) }
+            }
+            is RoutineRef.Rule -> shownRule = shownRule?.copy(paused = paused)?.also { drawn = ruleKey(it) }
+        }
+        refresh()
+    }
+
+    private fun nextText(s: Schedules.Schedule) = Schedules.nextOf(s)?.let { Routines.at(c, it) } ?: if (s.paused) "paused" else "not planned"
+
+    private fun gone() {
+        body.removeAllViews()
+        view.post { app.back() }
+    }
+
+    private fun top(tag: View, task: String, paused: Boolean) {
+        body.addView(tag, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(8f); marginStart = c.dp(4f) })
+        body.addView(c.text(Look.Type.QUOTE, task).apply { setPadding(c.dp(4f), c.dp(14f), c.dp(4f), 0) })
+        pausedBanner = c.banner("paused. i won't run this until you turn it back on.").also {
+            it.visibility = if (paused) View.VISIBLE else View.GONE
+            body.addView(it, lp { topMargin = c.dp(14f) })
+        }
+    }
+
+    private fun facts(rows: List<Pair<String, View>>) {
+        body.addView(c.card().apply {
+            setPadding(c.dp(16f), c.dp(2f), c.dp(16f), c.dp(2f))
+            rows.forEachIndexed { i, (k, v) ->
+                if (i > 0) addView(View(c).apply { setBackgroundColor(Look.line) }, lp(MATCH_PARENT, c.dp(1f)))
+                addView(c.row {
+                    minimumHeight = c.dp(50f)
+                    addView(c.text(Look.Type.BODY, k, Look.soft), lp(0, WRAP_CONTENT, 1f))
+                    addView(v, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(16f) })
+                })
+            }
+        }, lp { topMargin = c.dp(18f) })
+    }
+
+    private fun value(s: CharSequence) = c.text(Look.Type.BODY, s, Look.ink, 600).apply { gravity = Gravity.END }
+
+    private fun switch(on: Boolean, task: String, change: (Boolean) -> Unit) = c.toggle(on, task) { change(it); flipped(!it) }.apply {
+        layoutParams = LinearLayout.LayoutParams(c.dp(52f), c.dp(48f))
+    }
+
+    private fun bottom(note: String) {
+        body.addView(
+            if (Agent.running) c.button("look", Btn.LINE) { c.startActivity(AskActivity.look(c)) }
+            else c.button("run now", Btn.PRIMARY, R.drawable.ic_play) { runNow() },
+            lp { topMargin = c.dp(14f) },
+        )
+        body.addView(c.note(note))
+    }
+
+    private fun end(task: String, delete: () -> Unit) {
+        body.addView(c.note("to change it, tell me. for example “move my milk order to 8”."))
+        body.addView(c.textButton("delete routine", R.drawable.ic_trash) {
+            app.confirm.show("delete this routine?", "“$task” won't run again. you can ask me to set it up again any time.", "yes, delete it") {
+                delete()
+                app.back()
+            }
+        }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(12f) })
+    }
+
+    private fun timed(s: Schedules.Schedule) {
+        top(c.tag(Routines.spoken(c, s), R.drawable.ic_clock), s.task, s.paused)
+        val last: CharSequence = s.last?.let { l ->
+            val word = Routines.outcome(l.title)
+            val color = when (Routines.tone(l.title)) {
+                Routines.Tone.GOOD -> Look.good
+                Routines.Tone.EMBER -> Look.ember
+                Routines.Tone.PLAIN -> Look.soft
+            }
+            SpannableStringBuilder(word).apply {
+                setSpan(ForegroundColorSpan(color), 0, word.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                append(" · ").append(Routines.at(c, l.at))
+            }
+        } ?: "not yet"
+        facts(listOf(
+            "next" to value(nextText(s)).also { next = it },
+            "last time" to value(last),
+            "turned on" to switch(!s.paused, s.task) { Schedules.setPaused(c, s.id, !it) },
+        ))
+        bottom("orders, messages and payments wait for your ok. if your phone is locked, i'll ask you to unlock first.")
+        val log = recent(s)
+        if (log.isNotEmpty()) {
+            body.addView(c.section("last few times"))
+            body.addView(c.group(log.map { RunRows.row(app, it, Routines.day(RunRows.date(it.start))) }))
+        } else s.last?.let { l ->
+            body.addView(c.section("last few times"))
+            val mark = when (l.title) {
+                "Done" -> Mark.GOOD
+                "Didn't finish" -> Mark.WARN
+                "Stopped" -> Mark.STOPPED
+                else -> Mark.QUIET
+            }
+            val line = l.text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()
+            val day = c.text(Look.Type.CAPTION, Routines.day(java.time.Instant.ofEpochMilli(l.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()), Look.soft)
+            val r = c.groupRow(c.mark(mark), Routines.outcome(l.title), line, if (mark == Mark.WARN) Look.ember else Look.soft, day)
+            (r.getChildAt(1) as? LinearLayout)?.getChildAt(1)?.let { (it as TextView).maxLines = 2; it.ellipsize = android.text.TextUtils.TruncateAt.END }
+            day.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.TOP; marginStart = c.dp(12f) }
+            body.addView(c.group(listOf(r)))
+        }
+        end(s.task) { Schedules.remove(c, s.id) }
+    }
+
+    private fun rule(r: Triggers.Rule) {
+        top(c.tag(Routines.spoken(r), R.drawable.ic_bell), r.task, r.paused)
+        facts(listOf(
+            "next" to value("whenever it happens"),
+            "turned on" to switch(!r.paused, r.task) { Triggers.setPaused(c, r, !it) },
+        ))
+        bottom("i'll ask before i start, every time.")
+        end(r.task) { Triggers.remove(c, r) }
+    }
+
+    private fun runNow() {
+        if (Agent.running) return c.startActivity(AskActivity.look(c))
+        // Starting a run clears the stop latch, so a run just stopped gets the same grace the scheduler gives it.
+        if (Agent.halted()) return c.startActivity(AskActivity.open(c, AskActivity.OPEN_FAILED, "i'm still stopping the last task. try again in a minute."))
+        when (ref) {
+            is RoutineRef.Timed -> {
+                // A countdown or unlock wait for this schedule ends here, or it would start a second run once this one is done.
+                Scheduler.cancelPending(c, ref.id)
+                Scheduler.start(c, ref.id, confirmed = true)
+            }
+            is RoutineRef.Rule -> Agent.runOrQueue(c, ref.rule.task, ref.rule.task)
+        }
+        c.startActivity(if (Agent.running) AskActivity.look(c) else AskActivity.open(c, AskActivity.OPEN_FAILED))
+    }
+}

@@ -2,7 +2,7 @@
 : "${ANDROID_SERIAL:?set ANDROID_SERIAL to the target device}"
 adb() { command adb -s "$ANDROID_SERIAL" "$@"; }
 D=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-LOGDIR=${LOGDIR:-${TMPDIR:-/tmp}/irona-race}
+LOGDIR=${LOGDIR:-${TMPDIR:-/tmp}/mitten-race}
 mkdir -p "$LOGDIR"
 focus() { adb shell dumpsys window | grep -m1 mCurrentFocus | sed 's/.*u0 //;s/}//'; }
 awake() { adb shell dumpsys power | grep -q 'mWakefulness=Awake'; }

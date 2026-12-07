@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">Ask agent</string>
-    <string name="ask_label">Ask agent</string>
-    <string name="service_description">Lets the agent running in Termux on this phone read the screen and tap, swipe and type in other apps. It listens only on this phone and needs the shared token.</string>
-</resources>

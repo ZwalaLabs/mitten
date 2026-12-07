@@ -1,0 +1,57 @@
+# Runs one agent task. Mitten sends this body with every RUN_COMMAND (bash -c BODY mitten-run TASK ID RUN_KEY [MODELS_JSON]), so nothing in Termux can rewrite it between runs.
+mkdir -p "$HOME/work/runs" && cd "$HOME/work" || exit 1
+ls -1t runs/*.txt 2>/dev/null | tail -n +50 | while read -r old; do rm -f "$old" "${old%.txt}.stats.json" "${old%.txt}.jsonl"; done
+find runs -name '*.stop' -mmin +60 -delete 2>/dev/null
+base="runs/$(date +%Y%m%d-%H%M%S)"
+log="$base.txt"
+printf 'task: %s\n\n' "$1" > "$log"
+head=$(wc -l < "$log")
+report() { for try in 1 2 3; do RUN_ID="$2" EXIT="$3" phone done "$1" | grep -q '^ok' && break; sleep 5; done; }
+# Moves what an Irona-era install left, file by file, so a ~/.mitten made earlier does not strand the key.
+if [ -d "$HOME/.irona" ]; then mkdir -p "$HOME/.mitten" && chmod 700 "$HOME/.mitten"; for f in key model record; do [ -e "$HOME/.irona/$f" ] || continue; t="$HOME/.mitten/$f"; if [ ! -e "$t" ] || { [ "$f" = key ] && { [ ! -s "$t" ] || [ "$(head -n 1 "$t")" = fake-provider-placeholder ]; }; }; then mv -f "$HOME/.irona/$f" "$t"; fi; done; rm -rf "$HOME/.irona/pi"; rmdir "$HOME/.irona" 2>/dev/null; fi
+# Read as data, never sourced, so the key file cannot run anything.
+key=$(head -n 1 "$HOME/.mitten/key" 2>/dev/null | tr -d '[:space:]')
+if [ -z "$key" ]; then
+  echo "no model key in ~/.mitten/key" >> "$log"
+  report "I have no model key. Put your OpenRouter key in ~/.mitten/key in Termux." "$2" 1
+  exit 1
+fi
+brief=$(phone brief)
+# The brief starts with a heading; anything else is an error from phone, and pi would also read a bare path as a file.
+case "$brief" in
+  "# "*) ;;
+  *) printf '%s\n' "$brief" >> "$log"; report "I couldn't load my instructions from Mitten: ${brief:0:200}" "$2" 1; exit 1 ;;
+esac
+# pi reads SYSTEM.md, models.json, settings.json and more from its config folder whatever the flags, so each run starts from an empty one.
+agent="$HOME/.mitten/pi"
+rm -rf "$agent" && mkdir -p "$agent" || exit 1
+# Only a debuggable Mitten passes this, from its own files, for the fake-provider harness; nothing in Termux can set it.
+[ -n "$4" ] && printf '%s\n' "$4" > "$agent/models.json"
+model=$(head -n 1 "$HOME/.mitten/model" 2>/dev/null)
+[[ "$model" =~ ^[A-Za-z0-9._:/-]+$ ]] || model="deepseek/deepseek-v4.1-flash-1017"
+[ -e "$HOME/.mitten/record" ] && export MITTEN_RECORD=1
+fifo="runs/$2.fifo"
+rm -f "$fifo" && mkfifo "$fifo" || exit 1
+node "$PREFIX/bin/mitten-stats" "$base" < "$fifo" >> "$log" &
+stats=$!
+# pi's "#!/usr/bin/env node" line fails outside a Termux terminal session, so call node directly.
+# phone sends RUN_KEY with each command that asks the user, so an agent outliving its run cannot ask inside the next one.
+RUN_KEY="$3" OPENROUTER_API_KEY="$key" timeout -k 10 900 node "$PREFIX/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js" \
+  --agent-dir "$agent" --provider openrouter --model "$model" --no-session --mode json \
+  --no-context-files --no-skills --no-extensions --no-prompt-templates --no-approve \
+  --append-system-prompt "$brief" -p "Task: $1" < /dev/null > "$fifo" 2>> "$log" &
+echo $! > "runs/$2.pid"
+# A stop that landed before the pid file existed leaves a marker instead.
+[ -e "runs/$2.stop" ] && kill $!
+wait $!
+code=$?
+# An agent killed before it opened the fifo leaves the recorder waiting for a writer; this open gives it end of file.
+( : > "$fifo" ) & unblock=$!
+wait $stats
+kill $unblock 2>/dev/null
+rm -f "runs/$2.pid" "runs/$2.stop" "$fifo"
+answer=$(tail -n +$((head + 1)) "$log" | tail -c 1500)
+[ $code -eq 124 ] && answer="Timed out after 15 minutes. $answer"
+[ $code -eq 143 ] && answer="Stopped. $answer"
+# Mitten kills any agent still alive when a run ends, so ending a run early gains the agent nothing.
+report "$answer" "$2" $code

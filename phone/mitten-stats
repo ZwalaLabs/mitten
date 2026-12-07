@@ -1,0 +1,48 @@
+#!/data/data/com.termux/files/usr/bin/node
+// Reads pi's --mode json events on stdin, prints the final answer and writes run counters to <base>.stats.json.
+const fs = require('fs');
+const base = process.argv[2];
+const t0 = Date.now();
+const s = { turns: 0, tool_calls: 0, model_ms: 0, tool_ms: 0, wall_ms: 0, cold_ms: null };
+const open = {};
+let modelAt = null;
+let answer = '';
+const record = process.env.MITTEN_RECORD === '1' ? fs.createWriteStream(base + '.jsonl') : null;
+// Not readline: it also splits on U+2028/U+2029, which JSON.stringify leaves raw inside strings.
+const onLine = (line) => {
+  if (record) record.write(line + '\n');
+  let e;
+  // A run killed mid-write leaves a truncated last line.
+  try { e = JSON.parse(line); } catch { return; }
+  if (!e || typeof e !== 'object') return;
+  const now = Date.now();
+  const role = e.message && e.message.role;
+  if (e.type === 'agent_start' && s.cold_ms === null) s.cold_ms = now - t0;
+  // Model time runs from turn start, since pi emits the assistant message_start only with the first streamed token.
+  else if (e.type === 'turn_start') { s.turns++; modelAt = now; }
+  else if (e.type === 'message_end' && role === 'assistant') {
+    if (modelAt !== null) s.model_ms += now - modelAt;
+    modelAt = null;
+    const text = (e.message.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('').trim();
+    if (e.message.stopReason === 'error') answer = 'error: ' + (e.message.errorMessage || 'the model request failed');
+    else if (text) answer = text;
+  } else if (e.type === 'tool_execution_start') { s.tool_calls++; open[e.toolCallId] = now; }
+  else if (e.type === 'tool_execution_end' && open[e.toolCallId] !== undefined) {
+    s.tool_ms += now - open[e.toolCallId];
+    delete open[e.toolCallId];
+  }
+};
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let i;
+  while ((i = buf.indexOf('\n')) !== -1) { onLine(buf.slice(0, i)); buf = buf.slice(i + 1); }
+});
+process.stdin.on('end', () => {
+  if (buf) onLine(buf);
+  s.wall_ms = Date.now() - t0;
+  fs.writeFileSync(base + '.stats.json', JSON.stringify(s) + '\n');
+  process.stdout.write((answer || '(no answer)') + '\n');
+  if (record) record.end();
+});

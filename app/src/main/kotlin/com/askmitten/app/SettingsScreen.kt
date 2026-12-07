@@ -1,0 +1,266 @@
+package com.askmitten.app
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Typeface
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.FrameLayout
+
+private fun MittenActivity.lead(icon: Int, fill: Int, tint: Int) = FrameLayout(this).apply {
+    background = box(fill, 20f)
+    addView(glyph(icon, tint), FrameLayout.LayoutParams(dp(20f), dp(20f), Gravity.CENTER))
+}
+
+private fun MittenActivity.lead(k: Checks.Check) = when (k.state) {
+    Checks.State.ON -> lead(R.drawable.ic_check, Look.well, Look.good)
+    Checks.State.OFF -> if (k.required) lead(k.icon, Look.peach, Look.ember) else lead(k.icon, Look.well, Look.ink)
+    Checks.State.UNKNOWN -> lead(k.icon, Look.well, Look.soft)
+}
+
+private fun MittenActivity.chevron() = glyph(R.drawable.ic_chev, Look.soft)
+
+private fun MittenActivity.facts(rows: List<Pair<String, String>>) = card().apply {
+    setPadding(dp(16f), dp(2f), dp(16f), dp(2f))
+    rows.forEachIndexed { i, (k, v) ->
+        if (i > 0) addView(View(context).apply { setBackgroundColor(Look.line) }, lp(MATCH_PARENT, dp(1f)))
+        addView(row {
+            minimumHeight = dp(50f)
+            addView(text(Look.Type.BODY, k, Look.soft), lp(0, WRAP_CONTENT, 1f))
+            addView(text(Look.Type.BODY, v, Look.ink, 600).apply { gravity = Gravity.END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(16f) })
+        })
+    }
+}
+
+class SettingsScreen(app: MittenActivity) : PageScreen(app) {
+    private val summary = c.text(Look.Type.BODY, "", Look.soft).apply { setPadding(c.dp(4f), c.dp(6f), c.dp(4f), 0) }
+    private val segments = c.row()
+    private val rows = c.column()
+    private var drawn = ""
+    // The Android 13+ guide under the first row, opened by "show me how".
+    private var guide = false
+
+    init {
+        title("settings")
+        body.addView(summary)
+        body.addView(segments, lp(h = c.dp(6f)) { topMargin = c.dp(14f); marginStart = c.dp(4f); marginEnd = c.dp(4f) })
+        body.addView(rows)
+    }
+
+    override fun refresh() {
+        Engine.refresh(c)
+        // Off rows grow to the top; a stable sort keeps the rest in the design's order.
+        val need = Checks.required(c).sortedBy { if (it.state == Checks.State.OFF) 0 else if (it.state == Checks.State.UNKNOWN) 1 else 2 }
+        val nice = Checks.recommended(c)
+        val restricted = Checks.mayBeRestricted(c)
+        // The listen switch is left out on purpose, so flipping it doesn't rebuild the page under the user's finger.
+        val key = (need + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide"
+        if (key == drawn) return
+        drawn = key
+
+        val on = need.count { it.state == Checks.State.ON }
+        summary.text = if (on == need.size) "everything i need is on." else "$on of ${need.size} things i need are on."
+        segments.removeAllViews()
+        repeat(need.size) { i ->
+            segments.addView(View(c).apply { background = c.box(if (i < on) Look.ink else Look.line, 3f) }, lp(0, MATCH_PARENT, 1f) { if (i > 0) marginStart = c.dp(6f) })
+        }
+
+        rows.removeAllViews()
+        rows.addView(c.section("what i need"))
+        rows.addView(c.group(need.map { needRow(it, restricted && it.id == Checks.Id.SCREEN) }))
+        rows.addView(c.section("nice to have"))
+        rows.addView(c.group(nice.map(::niceRow)))
+        rows.addView(c.section("how i behave"))
+        rows.addView(c.group(listOf(listenRow(), lookRow())))
+        rows.addView(c.section("about"))
+        rows.addView(c.group(listOf(
+            c.groupRow(null, "what leaves your phone", "", trailing = c.chevron()).apply {
+                setOnClickListener { app.push(MittenActivity.Page.PRIVACY) }
+                pressable()
+            },
+            c.groupRow(null, "version", "", trailing = c.text(Look.Type.BODY, version(), Look.soft)),
+        )))
+    }
+
+    private fun version() = runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull().orEmpty()
+
+    private fun needRow(k: Checks.Check, restricted: Boolean): View = c.row {
+        gravity = Gravity.TOP
+        minimumHeight = c.dp(68f)
+        setPadding(0, c.dp(14f), 0, c.dp(14f))
+        addView(c.lead(k), lp(c.dp(40f), c.dp(40f)) { marginEnd = c.dp(14f) })
+        addView(c.column {
+            addView(c.text(Look.Type.LABEL, k.title))
+            addView(c.text(Look.Type.CAPTION, k.line, if (k.state == Checks.State.OFF) Look.ember else Look.soft))
+            val label = k.button
+            if (label != null && k.state != Checks.State.ON) {
+                val kind = if (k.state == Checks.State.OFF) Btn.PRIMARY else Btn.QUIET
+                addView(c.row {
+                    addView(c.button(label, kind, small = true) { k.fix?.invoke(app) }, lp(WRAP_CONTENT, WRAP_CONTENT))
+                    // Beside "turn on", not instead of it: the app can't always tell whether the restriction is already lifted.
+                    if (restricted) addView(c.button("show me how", Btn.QUIET, small = true) {
+                        guide = !guide
+                        refresh()
+                    }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(8f) })
+                }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(4f); bottomMargin = -c.dp(6f) })
+            }
+            if (restricted && guide) addView(steps(), lp { topMargin = c.dp(14f) })
+        }, lp(0, WRAP_CONTENT, 1f))
+        if (k.id == Checks.Id.ENGINE) {
+            addView(c.chevron(), lp(c.dp(18f), c.dp(18f)) { marginStart = c.dp(8f); topMargin = c.dp(11f) })
+            contentDescription = "my engine, ${k.line}"
+            setOnClickListener { app.push(MittenActivity.Page.ENGINE) }
+            pressable()
+        }
+    }
+
+    private fun steps() = c.column {
+        listOf(
+            "tap “open app info” below.",
+            "tap ⋮ at the top right, then “allow restricted settings”, and confirm.",
+            "come back here and tap “turn on”.",
+        ).forEachIndexed { i, s ->
+            addView(c.row {
+                gravity = Gravity.TOP
+                addView(FrameLayout(c).apply {
+                    background = c.box(Look.well, 11f)
+                    addView(c.text(Look.Type.MICRO, "${i + 1}"), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+                }, lp(c.dp(22f), c.dp(22f)) { marginEnd = c.dp(10f) })
+                addView(c.text(Look.Type.SMALL, s), lp(0, WRAP_CONTENT, 1f))
+            }, lp { bottomMargin = c.dp(10f) })
+        }
+        addView(c.button("open app info", Btn.PRIMARY, small = true) { Checks.openAppInfo(app) }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = -c.dp(2f); bottomMargin = -c.dp(6f) })
+    }
+
+    private fun niceRow(k: Checks.Check): View {
+        val button = k.button
+        val trailing = if (k.state == Checks.State.ON || button == null) null else c.button(button, Btn.QUIET, small = true) { k.fix?.invoke(app) }
+        return c.groupRow(c.lead(k), k.title, k.line, Look.soft, trailing)
+    }
+
+    // A three-part pill. Choosing recreates the activity, which rebuilds every view with the new tokens and comes back here.
+    private fun lookRow(): View {
+        val now = Look.mode(c)
+        val pill = c.row {
+            background = c.box(Look.well, 24f)
+            setPadding(c.dp(4f), c.dp(4f), c.dp(4f), c.dp(4f))
+            listOf(Look.SYSTEM to "same as phone", Look.LIGHT to "light", Look.DARK to "dark").forEach { (m, label) ->
+                val on = m == now
+                addView(c.text(Look.Type.SMALL, label, if (on) Look.ink else Look.soft, if (on) 700 else 500).apply {
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    minHeight = c.dp(40f)
+                    if (on) background = c.box(Look.card, 20f)
+                    isSelected = on
+                    contentDescription = "look: $label" + if (on) ", selected" else ""
+                    setOnClickListener {
+                        if (m == Look.mode(c)) return@setOnClickListener
+                        Look.setMode(c, m)
+                        app.recreate()
+                    }
+                    pressable()
+                }, lp(0, c.dp(40f), if (m == Look.SYSTEM) 1.4f else 1f))
+            }
+        }
+        return c.column {
+            setPadding(0, c.dp(14f), 0, c.dp(14f))
+            addView(c.text(Look.Type.LABEL, "look"))
+            addView(pill, lp { topMargin = c.dp(10f) })
+        }
+    }
+
+    private fun listenRow(): View {
+        val toggle = Toggle(c).apply {
+            set(Prefs.listenOnOpen(c))
+            contentDescription = "start listening when i open"
+            onChange = { Prefs.setListenOnOpen(c, it) }
+        }
+        return c.groupRow(null, "start listening when i open", "when you hold the power button", Look.soft, toggle)
+    }
+}
+
+class EngineScreen(app: MittenActivity) : PageScreen(app) {
+    private var drawn = ""
+
+    override fun refresh() {
+        Engine.refresh(c)
+        val k = Checks.required(c).first { it.id == Checks.Id.ENGINE }
+        val r = Engine.last
+        val key = "${k.state}|${k.line}|${r?.at}|${Engine.checking}"
+        if (key == drawn) return
+        drawn = key
+        body.removeAllViews()
+        title("my engine", k.line)
+        val state = when {
+            !Engine.installed(c) -> Engine.State.NOT_INSTALLED
+            !Engine.granted(c) -> Engine.State.NOT_GRANTED
+            else -> r?.state
+        }
+        // Versions are known only when the probe got as far as running its script.
+        val ran = r != null && r.state !in setOf(Engine.State.FAILED, Engine.State.NO_ANSWER, Engine.State.EXTERNAL_OFF, Engine.State.NEVER_OPENED)
+        fun yes(b: Boolean?, on: String, off: String) = if (!ran) "—" else when (b) { true -> on; false -> off; null -> "—" }
+        body.addView(c.facts(listOf(
+            "Termux" to Engine.termuxVersion(c).ifEmpty { if (Engine.installed(c)) "installed" else "not installed" },
+            "node" to (r?.node?.ifEmpty { "missing" }?.takeIf { ran } ?: "—"),
+            "pi" to (r?.pi?.ifEmpty { "missing" }?.takeIf { ran } ?: "—"),
+            "AI key" to yes(r?.key, "set", "not set"),
+            "paired" to yes(r?.paired, "yes", "no"),
+            "checked" to (if (Engine.checking) "checking…" else r?.let { Routines.at(c, it.at) } ?: "not yet"),
+        )), lp { topMargin = c.dp(18f) })
+        when (state) {
+            Engine.State.EXTERNAL_OFF -> step("open Termux, paste this line and press enter. it lets me start tasks there.", Engine.ALLOW_LINE)
+            Engine.State.NEVER_OPENED -> step("open Termux once and wait until it finishes setting up.", null)
+            Engine.State.NO_KEY -> step("open Termux, paste this line, press enter, then paste your OpenRouter key when it asks. the key stays hidden and is saved only in Termux.", Engine.KEY_LINE)
+            Engine.State.NO_TOOLS -> body.addView(c.note("missing in Termux: ${r?.missing?.joinToString(", ").orEmpty()}. for now they are installed from a computer: run scripts/install.sh again."))
+            Engine.State.NOT_PAIRED -> body.addView(c.note("this app and Termux don't share the same pairing token. run scripts/install.sh again from the computer that set up this phone."))
+            Engine.State.NO_ANSWER -> body.addView(c.note("Termux didn't answer. open it once, then check again."))
+            else -> Unit
+        }
+        r?.detail?.takeIf { it.isNotBlank() && state != Engine.State.READY }?.let { body.addView(c.note(it)) }
+        val fix = k.fix
+        val button = k.button
+        if (k.state == Checks.State.OFF && button != null && button != "show me" && fix != null) {
+            body.addView(c.button(button, Btn.PRIMARY) { fix(app) }, lp { topMargin = c.dp(18f) })
+        }
+        body.addView(c.button("check again", Btn.LINE) { Engine.probe(c) }, lp { topMargin = c.dp(14f) })
+    }
+
+    private fun step(line: String, code: String?) {
+        body.addView(c.section("one more step"))
+        body.addView(c.text(Look.Type.BODY, line).apply { setPadding(c.dp(4f), 0, c.dp(4f), 0) })
+        if (code != null) {
+            body.addView(c.text(Look.Type.SMALL, code).apply {
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+                background = c.box(Look.well, 16f)
+                setPadding(c.dp(14f), c.dp(12f), c.dp(14f), c.dp(12f))
+            }, lp { topMargin = c.dp(12f) })
+        }
+        body.addView(c.row {
+            if (code != null) addView(c.button("copy", Btn.QUIET) {
+                c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Termux", code))
+            }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginEnd = c.dp(10f) })
+            addView(c.button("open Termux", Btn.PRIMARY) {
+                c.packageManager.getLaunchIntentForPackage(Engine.TERMUX)?.let { runCatching { c.startActivity(it) } }
+            }, lp(WRAP_CONTENT, WRAP_CONTENT))
+        }, lp { topMargin = c.dp(14f) })
+    }
+}
+
+class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
+    init {
+        title("what leaves your phone")
+        listOf(
+            "when you ask" to "your words go to the AI model, through OpenRouter, with your own key. while i work i read the screens of the apps i open for you and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
+            "when you talk" to "your phone's voice typing turns your voice into words. on most phones that is Google's.",
+            "“whenever…” routines" to "i read notifications from the app you chose. a matching one is sent to the model only after you say yes.",
+            "what stays here" to "your routines, your settings and the pairing with my engine stay on this phone. so do the things you asked me to remember, and activity: what you asked, what i did and how it ended, for your last 50 tasks. clear it from the activity page. my engine keeps short notes of the same tasks. none of it is backed up or copied to a new phone.",
+            "turning it off" to "turn off “see and tap the screen” and i can't read or touch anything. stop any task with stop. delete a routine from its page.",
+        ).forEach { (head, text) ->
+            body.addView(c.section(head))
+            body.addView(c.text(Look.Type.BODY, text).apply { setPadding(c.dp(4f), 0, c.dp(4f), 0) })
+        }
+    }
+}

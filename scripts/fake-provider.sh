@@ -1,0 +1,37 @@
+#!/bin/bash
+# Points Mitten's runs at a local fake OpenRouter in Termux that records each request, so the system prompt and runner can be checked without a model key.
+# The redirect is a models.json in Mitten's own files (adb run-as, debuggable builds only), which the runner copies into pi's fresh config folder.
+# Usage: scripts/fake-provider.sh start|stop|plan JSON|clear|requests|check [ABSENT_TEXT ...]
+set -euo pipefail
+: "${ANDROID_SERIAL:?set ANDROID_SERIAL to the target device (see adb devices)}"
+cd "$(dirname "$0")/.."
+F='$HOME/.mitten-fake'
+case "${1:-}" in
+  start)
+    {
+      echo "mkdir -p $F ~/.mitten && chmod 700 ~/.mitten"
+      echo "cat > $F/server.js <<'JS_EOF'"; cat scripts/fake-provider.js; echo "JS_EOF"
+      echo "[ -f $F/pid ] && kill \$(cat $F/pid) 2>/dev/null; true"
+      # Only a missing key is replaced, and the marker makes stop remove only the placeholder it wrote.
+      echo "[ -e ~/.mitten/key ] || { (umask 077; echo fake-provider-placeholder > ~/.mitten/key); touch $F/placeholder-key; }"
+      echo "nohup setsid node $F/server.js $F 8799 > $F/server.log 2>&1 < /dev/null & echo \$! > $F/pid"
+      echo "sleep 1; curl -s -o /dev/null -w 'fake provider: http %{http_code}\n' http://127.0.0.1:8799/v1/models"
+    } | scripts/tmx.sh
+    echo '{"providers":{"openrouter":{"baseUrl":"http://127.0.0.1:8799/v1"}}}' | adb -s "$ANDROID_SERIAL" shell "run-as com.askmitten.app sh -c 'cat > files/test-models.json'"
+    echo "Mitten's runs now go to the fake provider" ;;
+  stop)
+    adb -s "$ANDROID_SERIAL" shell "run-as com.askmitten.app rm -f files/test-models.json"
+    scripts/tmx.sh <<EOF
+[ -f $F/pid ] && kill \$(cat $F/pid) 2>/dev/null
+# A real key saved while the fake ran replaced the placeholder; keep it.
+[ -f $F/placeholder-key ] && [ "\$(cat ~/.mitten/key 2>/dev/null)" = fake-provider-placeholder ] && rm -f ~/.mitten/key
+rm -rf $F
+echo "fake provider stopped; runs go to OpenRouter again"
+EOF
+    ;;
+  plan) printf "cat > $F/plan.json <<'PLAN_EOF'\n%s\nPLAN_EOF\n" "${2:?give the plan as a JSON list of turns}" | scripts/tmx.sh ;;
+  clear) echo ": > $F/requests.jsonl" | scripts/tmx.sh ;;
+  requests) echo "cat $F/requests.jsonl" | scripts/tmx.sh ;;
+  check) echo "tail -n 1 $F/requests.jsonl" | scripts/tmx.sh | node scripts/check-prompt.js app/src/main/assets "${@:2}" ;;
+  *) echo "usage: scripts/fake-provider.sh start|stop|plan JSON|clear|requests|check [ABSENT_TEXT ...]" >&2; exit 1 ;;
+esac
