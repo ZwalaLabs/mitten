@@ -17,7 +17,7 @@ import android.service.voice.VoiceInteractionService
 
 // What Mitten needs on this phone, each read the moment it is asked. Settings lists them; Home and the sheet name the first one off.
 object Checks {
-    enum class Id { SCREEN, POWER, MIC, ENGINE, READ_NOTIFS, BACKGROUND, NOTIFS, SHORTCUT }
+    enum class Id { SCREEN, POWER, MIC, ENGINE, READ_NOTIFS, BACKGROUND, EXACT, NOTIFS, SHORTCUT }
     enum class State { ON, OFF, UNKNOWN }
 
     class Check(
@@ -35,17 +35,19 @@ object Checks {
         val tag: String = "",
     )
 
+    // ColorOS spells both with three s's; the corrected spelling matches nothing.
     private const val COLOROS_GUIDE = "oppo.intent.action.ASSSIST_GUIDE"
     private const val COLOROS_KEY = "disable_google_asssist_power_wakeup"
     private const val PLAY = "com.android.vending"
 
     fun all(ctx: Context): List<Check> = listOfNotNull(
         screen(ctx), power(ctx), mic(ctx), engine(ctx),
-        readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx),
+        readNotifs(ctx), background(ctx), exact(ctx), notifs(ctx), shortcut(ctx),
     )
 
     // The power button and the microphone are optional: the dock opens the sheet, and typing always works.
-    fun required(ctx: Context) = listOf(screen(ctx), engine(ctx))
+    // Exact timing is needed only for one-time tasks and routines, which can't be saved without it, so it is listed here.
+    fun required(ctx: Context) = listOfNotNull(screen(ctx), engine(ctx), exact(ctx))
 
     fun recommended(ctx: Context) = listOfNotNull(power(ctx), mic(ctx), readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx))
 
@@ -56,12 +58,14 @@ object Checks {
         Id.ENGINE -> engine(ctx)
         Id.READ_NOTIFS -> readNotifs(ctx)
         Id.BACKGROUND -> background(ctx)
+        Id.EXACT -> exact(ctx)
         Id.NOTIFS -> notifs(ctx)
         Id.SHORTCUT -> shortcut(ctx)
     }
 
     // The first required check that is surely off; a check that can't tell doesn't count.
-    fun firstOff(ctx: Context) = required(ctx).firstOrNull { it.state == State.OFF }
+    // Exact timing only matters when saving a one-time task or routine, and Scheduler.blocker says so then.
+    fun firstOff(ctx: Context) = required(ctx).firstOrNull { it.state == State.OFF && it.id != Id.EXACT }
 
     fun toFix(ctx: Context) = all(ctx).filter { it.state == State.OFF }.sortedBy { !it.required }
 
@@ -200,6 +204,21 @@ object Checks {
                 val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${a.packageName}"))
                 open(a, ask, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             },
+        )
+    }
+
+    // Android 12+ asks for "alarms & reminders"; from Android 14 it is off for new installs until the user allows it, or until
+    // Mitten may run in the background. Without it Scheduler.blocker refuses to save a one-time task or routine.
+    private fun exact(ctx: Context): Check? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        val on = Scheduler.exact(ctx)
+        return Check(
+            Id.EXACT, true, if (on) State.ON else State.OFF, "start on the minute",
+            if (on) "on" else "off. i can't save one-time tasks or routines without it.", R.drawable.ic_clock,
+            short = "i can't keep time for one-time tasks and routines yet.",
+            button = "turn on",
+            tag = "exact timing is off",
+            fix = { a -> open(a, Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${a.packageName}")), appInfo(a)) },
         )
     }
 

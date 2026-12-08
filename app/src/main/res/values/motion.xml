@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Motion tokens in Scale.kt, for window animations; both come from docs/design/scale.md. -->
+<resources>
+    <integer name="motion_base">250</integer>
+    <integer name="motion_slow">400</integer>
+</resources>

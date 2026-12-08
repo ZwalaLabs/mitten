@@ -51,14 +51,14 @@ object RunRows {
     fun row(app: MittenActivity, e: RunEntry, trailing: String): View {
         val c = app
         val warn = e.outcome == RunOutcome.DIDNT_FINISH
-        val time = c.text(Look.Type.CAPTION, trailing, Look.soft)
+        val time = c.text(Type.text14, trailing, Look.soft)
         return c.groupRow(c.mark(mark(e.outcome)), e.task, line(e), if (warn) Look.ember else Look.soft, time).apply {
             gravity = Gravity.TOP
             (getChildAt(1) as? LinearLayout)?.let { words ->
                 (words.getChildAt(0) as? TextView)?.apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
                 (words.getChildAt(1) as? TextView)?.apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
             }
-            time.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = c.dp(12f); topMargin = c.dp(2f) }
+            time.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = c.dp(Space.s12); topMargin = c.dp(Space.s4) }
             contentDescription = "${e.task}. ${line(e)}. $trailing"
             setOnClickListener { app.push(MittenActivity.Page.RUN, e.id) }
             pressable()
@@ -83,7 +83,7 @@ class ActivityScreen(app: MittenActivity) : PageScreen(app) {
         if (key == drawn) return
         drawn = key
         list.removeAllViews()
-        attention(proposal, minute)?.let { list.addView(it, lp { topMargin = c.dp(20f) }) }
+        attention(proposal, minute)?.let { list.addView(it, lp { topMargin = c.dp(Space.s24) }) }
         if (runs.isEmpty()) {
             if (list.childCount == 0) empty()
             return
@@ -99,7 +99,7 @@ class ActivityScreen(app: MittenActivity) : PageScreen(app) {
                 "clear activity?", if (n == 1) "this run will be gone from this list. everything i do on my own stays." else "all $n runs will be gone from this list. everything i do on my own stays.",
                 "slide to clear", if (n == 1) "keep it" else "keep them", slideToConfirm = true,
             ) { Runs.clear(c) }
-        }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(12f) })
+        }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s12) })
     }
 
     // A waiting question or rule comes first, in peach; a run in progress gets the plain card.
@@ -117,26 +117,27 @@ class ActivityScreen(app: MittenActivity) : PageScreen(app) {
             else -> Agent.step.ifBlank { "getting started" }
         }
         return c.row {
-            background = c.box(if (waiting) Look.peach else Look.card, 24f)
-            setPadding(c.dp(18f), c.dp(14f), c.dp(14f), c.dp(14f))
+            background = c.box(if (waiting) Look.peach else Look.card, Radius.card)
+            setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
             addView(c.column {
-                addView(c.text(Look.Type.LABEL, title, Look.ink, 700).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
-                addView(c.ellipsized(Look.Type.CAPTION, if (waiting) Look.ember else Look.soft).apply { text = line })
-            }, lp(0, WRAP_CONTENT, 1f) { marginEnd = c.dp(12f) })
-            addView(c.button("look", Btn.PRIMARY, small = true) { c.startActivity(AskActivity.look(c)) }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = -c.dp(6f); bottomMargin = -c.dp(6f) })
+                addView(c.text(Type.text16, title, Look.ink, Weight.strong).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+                addView(c.ellipsized(Type.text14, if (waiting) Look.ember else Look.soft).apply { text = line })
+            }, lp(0, WRAP_CONTENT, 1f) { marginEnd = c.dp(Space.s12) })
+            val bleed = -c.dp((Size.touch - Size.buttonSmall) / 2f)
+            addView(c.button("look", Btn.PRIMARY, small = true) { c.startActivity(AskActivity.look(c)) }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = bleed; bottomMargin = bleed })
         }
     }
 
     private fun empty() {
         list.addView(centred(c.column {
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(c.dp(20f), c.dp(72f), c.dp(20f), 0)
-            addView(PebbleView(c), lp(c.dp(112f), c.dp(112f)) { bottomMargin = c.dp(20f) })
-            addView(c.text(Look.Type.VOICE, "nothing yet.").apply { gravity = Gravity.CENTER })
-            addView(c.text(Look.Type.BODY, "hold the power button and ask me something.", Look.soft).apply {
+            setPadding(c.dp(Space.s16), c.dp(Space.s64), c.dp(Space.s16), 0)
+            addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
+            addView(c.text(Type.text24, "nothing yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
+            addView(c.text(Type.text16, "hold the power button and ask me something.", Look.soft).apply {
                 gravity = Gravity.CENTER
-                maxWidth = c.dp(272f)
-            }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(8f); bottomMargin = c.dp(24f) })
+                maxWidth = c.dp(Space.s256)
+            }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8); bottomMargin = c.dp(Space.s24) })
             addView(c.button("ask mitten", Btn.PRIMARY, R.drawable.ic_mic) { c.startActivity(AskActivity.open(c, AskActivity.OPEN_LISTEN)) }, lp(WRAP_CONTENT, WRAP_CONTENT))
         }))
     }
@@ -151,15 +152,16 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
         if (key == drawn) return
         drawn = key
         body.removeAllViews()
+        // One touch target tall, so a tappable source tag fits without moving the tags.
         body.addView(c.row {
-            addView(outcomeTag(e), lp(WRAP_CONTENT, WRAP_CONTENT) { marginEnd = c.dp(8f) })
+            addView(outcomeTag(e), lp(WRAP_CONTENT, WRAP_CONTENT) { marginEnd = c.dp(Space.s8) })
             addView(sourceTag(e), lp(WRAP_CONTENT, WRAP_CONTENT))
-        }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(8f); marginStart = c.dp(4f) })
-        body.addView(c.text(Look.Type.QUOTE, e.task).apply { setPadding(c.dp(4f), c.dp(14f), c.dp(4f), 0) })
+        }, lp(WRAP_CONTENT, c.dp(Size.touch)) { marginStart = c.dp(Space.s4) })
+        body.addView(c.text(Type.text30, e.task, Look.ink, Weight.strong).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
         val end = e.end
         val took = if (end != null && e.outcome != RunOutcome.MISSED) " · took " + RunRows.took(end - e.start) else ""
-        body.addView(c.text(Look.Type.CAPTION, Wording.at(c, e.start) + took, Look.soft).apply { setPadding(c.dp(4f), c.dp(6f), c.dp(4f), 0) })
-        if (e.result.isNotBlank()) body.addView(c.text(Look.Type.LEAD, e.result).apply { setPadding(c.dp(4f), c.dp(16f), c.dp(4f), 0) })
+        body.addView(c.text(Type.text14, Wording.at(c, e.start) + took, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
+        if (e.result.isNotBlank()) body.addView(c.text(Type.text18, e.result).apply { setPadding(c.dp(Space.s4), c.dp(Space.s16), c.dp(Space.s4), 0) })
         val steps = e.steps.orEmpty()
         if (steps.isEmpty() && end != null) {
             body.addView(c.note("i didn't keep the steps for this one."))
@@ -168,10 +170,15 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
             body.addView(timeline(steps.ifEmpty { listOf(RunStep("getting started")) }, e.outcome == RunOutcome.DONE))
         }
         val live = end == null && Agent.running && Agent.logId == e.id
+        // Try again reruns it as it ran, a rule's with its notifications and trust; that is kept only until Mitten restarts.
+        val again = if (e.outcome == RunOutcome.DIDNT_FINISH) Agent.retryFor(e.id) else null
         body.addView(
-            if (live) c.button("look", Btn.LINE) { c.startActivity(AskActivity.look(c)) }
-            else c.button("ask this again", Btn.LINE) { c.startActivity(AskActivity.open(c, AskActivity.OPEN_FILL, e.task)) },
-            lp { topMargin = c.dp(14f) },
+            when {
+                live -> c.button("look", Btn.LINE) { c.startActivity(AskActivity.look(c)) }
+                again != null -> c.button("try again", Btn.PRIMARY) { c.startActivity(AskActivity.retry(c, again)) }
+                else -> c.button("ask this again", Btn.LINE) { c.startActivity(AskActivity.open(c, AskActivity.OPEN_FILL, e.task)) }
+            },
+            lp { topMargin = c.dp(Space.s16) },
         )
     }
 
@@ -182,7 +189,7 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
 
     private fun outcomeTag(e: RunEntry) = when (e.outcome) {
         RunOutcome.DONE -> c.tag("done", R.drawable.ic_check)
-        RunOutcome.DIDNT_FINISH -> c.tag("didn't finish", R.drawable.ic_alert, warn = true)
+        RunOutcome.DIDNT_FINISH -> c.tag("couldn't do it", R.drawable.ic_alert, warn = true)
         RunOutcome.STOPPED -> c.tag("stopped", R.drawable.ic_stop)
         RunOutcome.MISSED -> c.tag("missed", R.drawable.ic_clock)
         null -> c.tag("on it", R.drawable.ic_play)
@@ -202,7 +209,12 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
         }
         return c.tag(label, icon).apply {
             if (ref != null) {
-                minimumHeight = c.dp(36f)
+                val inset = c.dp((Size.touch - Size.tag) / 2f)
+                val (l, r) = paddingLeft to paddingRight
+                background = android.graphics.drawable.InsetDrawable(background, 0, inset, 0, inset)
+                // A new background resets the padding to the drawable's own.
+                setPadding(l, 0, r, 0)
+                minimumHeight = c.dp(Size.touch)
                 contentDescription = "$label, open it"
                 setOnClickListener { app.push(MittenActivity.Page.SAVED_TASK, ref) }
                 pressable()
@@ -211,7 +223,7 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
     }
 
     private fun timeline(steps: List<RunStep>, done: Boolean) = c.card().apply {
-        setPadding(c.dp(16f), c.dp(12f), c.dp(16f), c.dp(12f))
+        setPadding(c.dp(Space.s16), c.dp(Space.s12), c.dp(Space.s16), c.dp(Space.s12))
         steps.forEachIndexed { i, s ->
             val last = i == steps.lastIndex
             val color = when {
@@ -221,10 +233,10 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
             }
             addView(c.row {
                 gravity = Gravity.TOP
-                addView(Tick(c, color, above = i > 0, below = !last), lp(c.dp(19f), MATCH_PARENT) { marginEnd = c.dp(12f) })
+                addView(Tick(c, color, above = i > 0, below = !last), lp(c.dp(Space.s24), MATCH_PARENT) { marginEnd = c.dp(Space.s12) })
                 addView(
-                    (if (s.asked) c.text(Look.Type.BODY, s.text, Look.ink, 700) else c.text(Look.Type.BODY, s.text)).apply {
-                        setPadding(0, c.dp(5f), 0, c.dp(5f))
+                    c.text(Type.text16, s.text, Look.ink, if (s.asked) Weight.strong else Weight.text).apply {
+                        setPadding(0, c.dp(Space.s4), 0, c.dp(Space.s4))
                     },
                     lp(0, WRAP_CONTENT, 1f),
                 )
@@ -239,13 +251,13 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
         override fun onDraw(c: Canvas) {
             val d = resources.displayMetrics.density
             val x = width / 2f
-            val y = 16 * d
+            val y = Space.s16 * d
             paint.color = Look.line
-            paint.strokeWidth = 2 * d
+            paint.strokeWidth = Border.strong * d
             if (above) c.drawLine(x, 0f, x, y, paint)
             if (below) c.drawLine(x, y, x, height.toFloat(), paint)
             paint.color = color
-            c.drawCircle(x, y, 5f * d, paint)
+            c.drawCircle(x, y, Space.s8 / 2f * d, paint)
         }
     }
 }

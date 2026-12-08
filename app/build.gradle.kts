@@ -40,6 +40,14 @@ val versionParts = Regex("""^(\d+)\.(\d+)\.(\d+)$""").matchEntire(mittenVersion)
     ?: throw GradleException("mitten.version must be MAJOR.MINOR.PATCH, got \"$mittenVersion\"")
 if (versionParts[1] >= 1000 || versionParts[2] >= 1000) throw GradleException("mitten.version: minor and patch must be below 1000")
 
+// Spoken answers (Features.SPEECH) are on in the dev build and off in release until they ship: flip the release default here.
+// -Pmitten.speech=true|false overrides both, for testing either state.
+fun speech(default: Boolean): String {
+    val v = (findProperty("mitten.speech") as String?)?.trim() ?: return default.toString()
+    if (v != "true" && v != "false") throw GradleException("mitten.speech must be true or false, got \"$v\"")
+    return v
+}
+
 android {
     namespace = "com.askmitten.app"
     compileSdk = 35
@@ -63,8 +71,15 @@ android {
             keyPassword = releaseSigning.getValue("keyPassword")
         }
     }
+    buildFeatures {
+        buildConfig = true
+    }
     buildTypes {
+        debug {
+            buildConfigField("boolean", "SPEECH", speech(true))
+        }
         release {
+            buildConfigField("boolean", "SPEECH", speech(false))
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

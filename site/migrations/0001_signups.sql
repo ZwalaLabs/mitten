@@ -1,0 +1,20 @@
+CREATE TABLE signups (
+  id INTEGER PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  edit_hash TEXT NOT NULL,
+  name TEXT,
+  link TEXT,
+  phone TEXT,
+  android TEXT,
+  use_case TEXT,
+  country TEXT,
+  source TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  details_at TEXT,
+  confirmed_at TEXT,
+  cohort INTEGER,
+  invited_at TEXT,
+  token_hash TEXT,
+  downloaded_at TEXT,
+  deleted_at TEXT
+);

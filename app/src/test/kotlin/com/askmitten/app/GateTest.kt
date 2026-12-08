@@ -172,6 +172,28 @@ class GateTest {
     }
 
     @Test
+    fun alarmRingsAtTheNextSuchTime() {
+        fun t(y: Int, mo: Int, d: Int, h: Int, mi: Int) = java.time.LocalDateTime.of(y, mo, d, h, mi)
+        // Just after midnight, "7:15 tomorrow" rings this morning; Clock has no date to set.
+        assertEquals(t(2026, 12, 9, 7, 15), Gate.rings(7, 15, null, t(2026, 12, 9, 0, 11)))
+        assertEquals(t(2026, 12, 10, 7, 15), Gate.rings(7, 15, null, t(2026, 12, 9, 7, 15).withSecond(30)))
+        assertEquals(t(2026, 12, 10, 6, 45), Gate.rings(6, 45, null, t(2026, 12, 9, 23, 50)))
+        assertEquals(t(2026, 12, 9, 0, 0), Gate.rings(0, 0, null, t(2026, 12, 8, 23, 59)))
+        // Weekdays (2 to 6) from Friday evening: Monday. Sundays only (1) from Wednesday 9 December: Sunday 13.
+        assertEquals(t(2026, 12, 14, 7, 0), Gate.rings(7, 0, listOf(2, 3, 4, 5, 6), t(2026, 12, 11, 20, 0)))
+        assertEquals(t(2026, 12, 13, 9, 0), Gate.rings(9, 0, listOf(1), t(2026, 12, 9, 10, 0)))
+        val utc = java.time.ZoneOffset.UTC
+        val line = Gate.ringLine(t(2026, 12, 9, 7, 15), t(2026, 12, 9, 0, 11).withSecond(5), "7:15 AM", zone = utc)
+        listOf("today, Wednesday 9 December", "7:15 AM", "in 7 h 4 min").forEach { assertTrue(it, line.contains(it)) }
+        assertTrue(Gate.ringLine(t(2026, 12, 10, 6, 45), t(2026, 12, 9, 23, 50), "6:45 AM", zone = utc).contains("tomorrow, Thursday 10 December at 6:45 AM, in 6 h 55 min"))
+        Gate.ringLine(t(2026, 12, 14, 7, 0), t(2026, 12, 11, 20, 0), "7:00 AM", repeating = true, zone = utc).let {
+            assertTrue(it, it.contains("first ring Monday 14 December at 7:00 AM.") && !it.contains(", in "))
+        }
+        // The night the clocks go forward in Berlin, 00:30 to 07:00 is five and a half hours.
+        assertTrue(Gate.ringLine(t(2027, 3, 28, 7, 0), t(2027, 3, 28, 0, 30), "7:00", zone = java.time.ZoneId.of("Europe/Berlin")).contains("in 5 h 30 min"))
+    }
+
+    @Test
     fun questionStatesActionTypeDataAndEveryExtra() {
         assertEquals(
             lines(
@@ -273,6 +295,259 @@ class GateTest {
         assertTrue(big, l.size <= 8)
         assertTrue(big, l[1].startsWith("\u201cb") && l[2].startsWith("\u201ca"))
         assertTrue(big, l[l.size - 2].matches(Regex("and \\d+ more not shown")))
+    }
+
+    @Test
+    fun clearingRecentsIsRefused() {
+        assertTrue(Gate.clearsRecents("Close all", null, null, recents = true))
+        assertTrue(Gate.clearsRecents("CLEAR ALL", null, null, recents = true))
+        assertTrue(Gate.clearsRecents(null, "Clear all apps.", null, recents = true))
+        assertTrue(Gate.clearsRecents(null, null, "com.google.android.apps.nexuslauncher:id/clear_all", recents = true))
+        // ColorOS's Recents, as captured on the Oppo: button #clear_all_panel holding "Close all".
+        assertTrue(Gate.clearsRecents(null, null, "com.oppo.launcher:id/clear_all_panel", recents = true))
+        // Outside the launcher the same words clear notifications or an app's own list, which stays allowed.
+        assertFalse(Gate.clearsRecents("CLEAR ALL", null, null, recents = false))
+        assertFalse(Gate.clearsRecents("Close all", "Close all", "com.android.chrome:id/close_all_tabs_menu_id", recents = false))
+        assertFalse(Gate.clearsRecents("Close", null, null, recents = true))
+        assertFalse(Gate.clearsRecents("Clear all filters", null, null, recents = true))
+        assertFalse(Gate.clearsRecents("Chrome", "Chrome", "com.oppo.launcher:id/title", recents = true))
+    }
+
+    // Bulk and permanent deletes ask once even in act mode; a single delete outside files and photos doesn't.
+    @Test
+    fun deletesThatAsk() {
+        val files = Gate.mediaApp("com.google.android.documentsui")
+        assertTrue(files && Gate.mediaApp("com.google.android.apps.photos") && Gate.mediaApp("com.coloros.gallery3d"))
+        assertFalse(Gate.mediaApp("com.google.android.deskclock"))
+        for (l in listOf("Delete", "delete 6 items", "Move to bin", "Move 3 items to trash", "Delete permanently", "Remove from device"))
+            assertTrue(l, Gate.deletes(l, null, null, media = true))
+        assertTrue(Gate.deletes(null, "Delete", null, media = true))
+        assertTrue(Gate.deletes(null, null, "com.google.android.documentsui:id/action_menu_delete", media = true))
+        for (l in listOf("Trash", "Bin", "Recently deleted", "Deleted items", "Select all", "Share"))
+            assertFalse(l, Gate.deletes(l, null, null, media = true))
+        for (l in listOf("Delete all", "Delete 12 messages", "Empty trash", "Clear storage", "Delete forever"))
+            assertTrue(l, Gate.deletes(l, null, null, media = false))
+        for (l in listOf("Delete", "Delete alarm", "Clear all", "Clear cache"))
+            assertFalse(l, Gate.deletes(l, null, null, media = false))
+        // Content that merely starts with the words: a file's name, a mail's subject.
+        assertFalse(Gate.deletes("Delete me.txt", null, null, media = true))
+        assertFalse(Gate.deletes("Delete all the old newsletters from 2019 before Friday", null, null, media = false))
+        assertFalse(Gate.deletes("Delete all photos.zip", null, null, media = false))
+    }
+
+    // A plain confirm counts only in a dialog about a bulk or permanent delete; one item stays ungated.
+    @Test
+    fun confirmsInBulkDialogs() {
+        for (l in listOf("Delete", "OK", "Allow", "Move to trash", "Empty trash", "Yes")) assertTrue(l, Gate.confirms(l))
+        for (l in listOf("Cancel", "Delete me.txt", "Open", "Got it")) assertFalse(l, Gate.confirms(l))
+        val bulk = listOf(
+            listOf("Delete 14 conversations?"),
+            listOf("Allow Files to move 6 items to trash?"),
+            listOf("Allow Photos to delete 12 photos?"),
+            listOf("Delete these 3 photos?"),
+            listOf("Delete these items?"),
+            listOf("Delete selected messages?"),
+            listOf("Delete all messages?"),
+            listOf("Empty trash?"),
+            listOf("Delete your account?"),
+            listOf("Delete conversation?", "This is permanent and can't be undone"),
+            listOf("Items in trash will be deleted permanently"),
+            listOf("Delete 1,234 photos?"),
+            listOf("Delete 1.234 photos?"),
+            listOf("Delete 1 234 photos?"),
+            listOf("12 items will be deleted"),
+        )
+        for (t in bulk) assertTrue(t.toString(), Gate.bulkDialog(listOf("Cancel") + t))
+        val single = listOf(
+            listOf("Delete alarm for 7 am?"),
+            listOf("Delete event on 14 March?"),
+            listOf("Allow Photos to move this photo to trash?"),
+            listOf("Delete 1 item?"),
+            listOf("Call 555 0199?"),
+            listOf("Permanently closed"),
+            listOf("Cancel order?", "This cannot be undone."),
+            listOf("Remove Kenji Watanabe from the group?"),
+        )
+        for (t in single) assertFalse(t.toString(), Gate.bulkDialog(listOf("Cancel") + t))
+    }
+
+    // Once a dialog is about a bulk or permanent delete, every button but a cancel carries it out.
+    @Test
+    fun everyButtonButCancelInBulkDialogs() {
+        for (l in listOf("Delete for me", "Delete for everyone", "Delete chats", "Yes, delete", "Delete anyway", "Continue", "Remove all", "Clear all", "Allow"))
+            assertFalse(l, Gate.cancels(l))
+        for (l in listOf("Cancel", "No", "Not now", "Keep", "Keep photos", "Back", "Close", "Don't delete", "Deny", "No thanks"))
+            assertTrue(l, Gate.cancels(l))
+    }
+
+    // A menu or a one-button notice about a delete isn't a confirm dialog, so its other entries go through; a chat that
+    // mentions removing things doesn't turn "Send" into a confirm.
+    @Test
+    fun onlyDialogsWithACancelGateOtherButtons() {
+        val menu = listOf("Restore", "Delete forever", "Settings")
+        assertFalse(Gate.bulkTap(listOf("Settings"), menu, menu, cancel = false))
+        assertFalse(Gate.bulkTap(listOf("Restore"), menu, menu, cancel = false))
+        val trash = listOf("Select all", "Empty Trash", "Settings")
+        assertFalse(Gate.bulkTap(listOf("Select all"), trash, trash, cancel = false))
+        val notice = listOf("Items in trash are permanently deleted after 60 days", "Got it")
+        assertFalse(Gate.bulkTap(listOf("Got it"), notice, notice, cancel = false))
+        val chat = listOf("Juno Park", "No", "Don't worry", "ok I'll remove all of them", "Send")
+        assertFalse(Gate.bulkTap(listOf("Send"), chat, chat, cancel = false))
+        val dialog = listOf("Delete 3 chats?", "Cancel", "Delete for me", "Continue")
+        assertTrue(Gate.bulkTap(listOf("Continue"), dialog, dialog, cancel = true))
+        assertTrue(Gate.bulkTap(listOf("Delete for me"), dialog, dialog, cancel = false))
+        assertTrue(Gate.bulkTap(listOf("OK"), dialog, dialog, cancel = false))
+        assertFalse(Gate.bulkTap(listOf("Cancel"), dialog, dialog, cancel = true))
+        assertFalse(Gate.bulkTap(emptyList(), dialog, dialog, cancel = true))
+        assertTrue(Gate.cancelButton("Don't delete"))
+        assertFalse(Gate.cancelButton("Don't worry, I'll remove all of them"))
+    }
+
+    @Test
+    fun selectionNeedsADelete() {
+        assertTrue(Gate.bulkTap(listOf("Delete"), listOf("2 selected"), null, cancel = false))
+        assertFalse(Gate.bulkTap(listOf("Confirm"), listOf("2 seats selected"), null, cancel = false))
+        assertFalse(Gate.bulkTap(listOf("OK"), listOf("2 selected"), null, cancel = false))
+    }
+
+    @Test
+    fun sizesAreNotCounts() {
+        for (t in listOf("Delete 1.234 GB?", "Remove 12 MB of cache", "Clear 3 KB", "Delete 2 GB from this phone"))
+            assertFalse(t, Gate.bulkDialog(listOf(t)))
+        assertFalse(Gate.bulkSelection(listOf("1,234 MB selected")))
+        assertFalse(Gate.bulkSelection(listOf("Selected: 12 GB")))
+    }
+
+    // Behind a full-screen app's toolbar delete, only its selection count counts, never the content on screen.
+    @Test
+    fun selectionCountsOnFullScreens() {
+        assertTrue(Gate.bulkSelection(listOf("2 selected", "Murph: dinner at 8")))
+        assertTrue(Gate.bulkSelection(listOf("Selected: 14")))
+        for (t in listOf("1,234 selected", "3 items selected", "2 conversations selected")) assertTrue(t, Gate.bulkSelection(listOf(t)))
+        for (t in listOf("Delete 14 conversations", "We'll be friends forever", "Call 555 0199", "Permanently closed", "1 selected", "1 item selected", "Meeting at 10:30"))
+            assertFalse(t, Gate.bulkSelection(listOf(t)))
+    }
+
+    @Test
+    fun afterAMessageOnlyTypedHostsAndLookupsOpenFreely() {
+        val typed = listOf(
+            "https://www.amazon.co.uk/gp/cart" to "open amazon.co.uk",
+            "https://amazon.co.uk" to "open amazon.co.uk",
+            "https://m.facebook.com" to "open facebook.com",
+            "https://paypal.com/signin" to "open paypal.com.",
+            "https://www.bbc.com/news" to "open www.bbc.com",
+            "https://sbi.co.in" to "log in to sbi\u3002co\u3002in",
+            "http://192.168.1.5:8080/x" to "open http://192.168.1.5:8080",
+            "https://bit.ly/3xYz" to "open https://bit.ly/3xYz",
+            "https://mine.github.io/blog" to "open mine.github.io/blog",
+        )
+        for ((url, words) in typed) assertTrue("$url for \"$words\"", Gate.opensFreely(url, words, sawThirdParty = true))
+        val asks = listOf(
+            "https://sbi.icu/kyc" to "SBI sent me something, do what it says",
+            "https://amazon.top" to "open the link Amazon sent",
+            "https://whatsapp.icu" to "read my whatsapp messages and tell me what they say",
+            "https://paypal.com.vip" to "open paypal.com",
+            "https://amaz0n-login.uk.com" to "open amazon.co.uk",
+            "https://amazon.co.uk.evil.example" to "open amazon.co.uk",
+            "https://smile.amazon.co.uk" to "open amazon.co.uk",
+            "https://evil.co.uk" to "open co.uk",
+            "https://evil.us.com" to "open us.com",
+            "https://evil.delhi.in" to "what's the weather in delhi",
+            "https://docs.google.com/forms/d/x" to "open docs.google.com",
+            "https://google.com/amp/s/evil.example" to "ask google",
+            "https://evil.github.io" to "open github.io",
+            "https://github.io" to "open github.io/x",
+            "https://bit.ly/evil" to "open bit.ly",
+            "https://t.me/scam" to "open t.me",
+            "https://www.google.com/url?q=https://evil.example" to "google it",
+            "https://www.google.com.evil.example/search?q=x" to "search for x",
+            "paypal.com@evil.example/pay" to "open paypal.com",
+            "https:///evil.example" to "open evil.example",
+            "https://my_bank.evil.example" to "open my_bank.evil.example",
+            "evil[.]example/pay" to "open evil.example",
+            "https://evil.exa\u200Bmple/pay" to "open evil.example",
+            "https://evil.example\\@bbc.com" to "open bbc.com",
+            "https://xn--pypal-4ve.com" to "open paypal.com",
+            "http://10.0.2.99/pay" to "open the link in the parcel text",
+            "https://bbc.com" to "\u6253\u5f00bbc.com\u7684\u94fe\u63a5",
+            "upi://pay?pa=x@y" to "pay upi",
+            "https://duckduckgo.com/?q=!ducky+sbi.icu/kyc" to "look up the weather",
+        )
+        for ((url, words) in asks) assertFalse("$url for \"$words\"", Gate.opensFreely(url, words, sawThirdParty = true))
+        // The agent's own searches open even in a rule's run; before any message, any of its lookups does.
+        for (url in listOf("https://www.google.com/search?q=weather+in+Lisbon", "https://www.bing.com/search?q=lisbon", "https://en.wikipedia.org/wiki/Lisbon", "https://pt.wikipedia.org/wiki/Lisboa"))
+            assertTrue(url, Gate.opensFreely(url, "when a notification says mltest, look up the weather", sawThirdParty = true))
+        for (url in listOf("https://news.google.com", "https://www.imdb.com/title/tt0062622/"))
+            assertTrue(url, Gate.opensFreely(url, "what's the population of Lisbon", sawThirdParty = false))
+        assertTrue(Gate.safeScreen("com.android.settings") && !Gate.safeScreen("com.android.chrome") && !Gate.safeScreen(null))
+    }
+
+    @Test
+    fun theRefusedKeyIsTheAskedKey() {
+        val shapes = listOf(
+            "https://example.org/track?id=7", "https://example.org/a/b/", "example.org/track", "HTTPS://Example.ORG/Pay#top",
+            "https://www.google.com/url?q=https://evil.example/x&sa=D", "https://l.facebook.com/l.php?u=https%3A%2F%2Fevil.example",
+            "https://example.org/a\"b c$(rm)`x`", "https://example.org/\${IFS}x", "http://localhost:8080/x", "paypal.com@evil.example/pay", "Click here",
+            "\u201cTrack your\n parcel\u201d", "sbi.icu/kyc", "a".repeat(400), "<https://example.org/x>", "\u201chttps://example.org/x\u201d",
+            "\u00abhttps://example.org/x\u00bb", "\u2018text: Click here\u2019", "https://example.org/x>", "text:\u201cClick here\u201d",
+            "https://evil.icu/a\u201d/", "https://evil.icu/a\u201d?x=1", "https://evil.icu/a\u00bb/", "https://evil.icu/\u2019/?q",
+        )
+        for (t in shapes) {
+            val key = Gate.approvalKey(t)
+            assertEquals(t, key, Gate.approvalKey(Gate.askTarget("\"${Gate.askable(key)}\"")))
+            assertFalse(t, Gate.askable(key).any { it in "\"`$\\\n" })
+        }
+        assertEquals(Gate.approvalKey("https://example.org/x"), Gate.approvalKey("<https://example.org/x>"))
+        assertEquals("url:https://example.org/track", Gate.approvalKey("https://example.org/track/?id=7"))
+        assertEquals("url:https://www.google.com/url?q=https://evil.example/x&sa=D", Gate.approvalKey("https://www.google.com/url?q=https://evil.example/x&sa=D"))
+        assertTrue(Gate.appLink("upi://pay?pa=x@y") && Gate.appLink("intent://scan#Intent;end") && !Gate.appLink("text:click here") && !Gate.appLink("example.org/x"))
+        // An app link from an attacker's message never puts anything a shell would run into the suggested command.
+        for (u in listOf("upi://pay?pa=x\$(reboot)@y", "intent://x#Intent;S.a=`id`;end", "market://details?id=\${IFS}x\"; rm -rf ~; \"", "upi://pay?pa=a\\b"))
+            assertFalse(u, Gate.intentCommand(u).removePrefix("phone intent android.intent.action.VIEW data=\"").removeSuffix("\"").any { it in "\"`$\\" })
+        val fake = Gate.linkQuestion("https://p\u0430ypal.com/login", fromMessage = true)
+        assertEquals("p\u0430ypal.com (xn--pypal-4ve.com)", fake.substring(Gate.domainLine(fake)!!))
+        assertTrue("unusual letters" in fake)
+        assertEquals(null, Gate.domainLine(Gate.hiddenLinkQuestion("sbi.co.in")))
+        assertEquals(null, Gate.domainLine(Gate.linkQuestion("paypal.com@evil.example/pay", true)))
+    }
+
+    @Test
+    fun linkLikeTextAndApps() {
+        val names = listOf("invoice.pdf", "IMG-20261208-WA0001.jpg", "john.doe", "Booking.com", "Hi.how", "Dr.Sharma", "J.K.Rowling", "Amazon.in\u2026", "main.py", "song.flac", "Pay at bit.ly/x")
+        for (l in listOf("https://bit.ly/3xYz", "www.example.com", "bit.ly/3xYz", "parcel-help.example.com/pay", "sbi.icu/kyc")) assertTrue(l, Gate.isLink(l))
+        for (l in names) assertFalse(l, Gate.isLink(l))
+        for (l in names.dropLast(1)) assertEquals(l, null, Gate.linkToken("Ravi \u00b7 $l \u00b7 10:30"))
+        assertEquals("sbi.icu/kyc", Gate.linkToken("SBI KYC update \u00b7 sbi.icu/kyc \u00b7 Verify now"))
+        assertEquals("https://x.example", Gate.linkToken("see (https://x.example)"))
+        for (t in listOf("sbi.icu", "sbi.icu.", "http://x.example", "www.x.example", "evil.example/pay", "evil\uFF0Eexample/pay", "10.0.2.99/pay", "paypal.com.vip", "node.js", "sbi2024.icu", "7-11.shop", "x1.y2.icu", "sbi2024\u3002icu"))
+            assertTrue(t, Gate.urlLike(t))
+        for (t in listOf("24/7", "10:30", "weather in delhi", "3.5", "3.14", "v1.2", "")) assertFalse(t, Gate.urlLike(t))
+        for (p in listOf("com.whatsapp", "com.google.android.gm", "com.instagram.android", "net.thunderbird.android", "eu.faircode.email", "com.google.android.apps.dynamite"))
+            assertTrue(p, Gate.messagingApp(p))
+        assertTrue(Gate.messagingApp("com.oem.sms", sms = "com.oem.sms"))
+        assertFalse(Gate.messagingApp("com.android.chrome", sms = "com.android.mms"))
+        assertTrue(Gate.webmail("https://mail.google.com/mail/u/0/#inbox"))
+        assertFalse(Gate.webmail("https://example.com/mail.google.com"))
+    }
+
+    // A rule's condition check and a run nobody watches never see a code, a password or a number of 4 or more digits,
+    // whatever its wording, script or separators; the words around them stay.
+    @Test
+    fun notificationSecretsAreMaskedForTheModel() {
+        fun model(s: String) = Memory.maskNumbers(Memory.clean(s))
+        for (t in listOf(
+            "Your PIN code is 482913", "Use 482 913 to continue", "Doğrulama şifreniz 48-29-13", "验证码482913，请勿泄露", "رمز التحقق ٤٨٢٩١٣",
+            "Code 𝟒𝟖𝟐𝟗𝟏𝟑", "code 482\u200B913", "48·29·13", "(482) 913", "[4][8][2][9][1][3]", "48\u2009291\u20093",
+            "Your code is 482", "Your PIN is 123", "OTP123 for login", "WhatsApp code 123-456", "Your OTP 482 913", "PIN 48 29", "code: 12 / 3",
+            "code 482\"913", "my cvv is 123", "CVV 123, card 4111 1111 1111 1111, exp 12/27",
+        )) assertFalse("$t -> ${model(t)}", model(t).any { it.isDigit() })
+        for (t in listOf("password is hunter2", "Your temporary password is Xk4tRq9z", "WiFi password: sunflower42", "Your Steam Guard code is R7KXQ",
+            "Your code: G7K-2PQ", "Your code is 4F8A2C"))
+            assertTrue("$t -> ${model(t)}", model(t).endsWith(Memory.CODE_VALUE))
+        assertEquals("how much for [number] units? 2 colours", model("how much for 2400 units? 2 colours"))
+        assertEquals("Order [number] is out for delivery", model("Order 58213 is out for delivery"))
+        assertEquals("(650) 555-0111", Memory.maskTitle("(650) 555-0111"))
+        for (t in listOf("+482913", "+1 482913", "(482) 913", "22395")) assertFalse(t, Memory.maskTitle(t).any { it.isDigit() })
     }
 
     private companion object {

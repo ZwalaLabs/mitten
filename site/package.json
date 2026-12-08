@@ -3,12 +3,23 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "astro dev",
+    "dev": "pnpm db:migrate:local && (pnpm dev:api & astro dev)",
     "build": "astro build",
-    "preview": "astro preview"
+    "preview": "astro preview",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:signups": "wrangler d1 execute DB --local --command \"SELECT id, email, use_case, phone, link, country, source, created_at FROM signups ORDER BY created_at DESC\"",
+    "dev:api": "astro build && wrangler dev --port 4326 --ip 127.0.0.1",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "deploy": "astro build && wrangler deploy"
   },
   "dependencies": {
+    "@astrojs/sitemap": "^3.7.7",
     "@fontsource-variable/figtree": "^5.3.1",
-    "astro": "^7.4.14"
+    "astro": "^7.4.14",
+    "canvas-confetti": "^1.9.4"
+  },
+  "devDependencies": {
+    "@types/canvas-confetti": "^1.9.0",
+    "wrangler": "^4.171.1"
   }
 }

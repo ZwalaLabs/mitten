@@ -1,6 +1,6 @@
 # Cast
 
-Names we use for test contacts, bots, demos and the landing page, and where they come from. The mix is deliberate: sci-fi from many countries, alongside the everyday international names in docs/design/app.md › Copy rules.
+Names we use for test contacts, bots, demos and the landing page, and where they come from. The mix is deliberate: sci-fi from many countries, alongside the everyday international names in AGENTS.md › Names and copy.
 
 **★ start here** marks a story that's easy to get into and widely loved, if you're new to the genre.
 
@@ -10,6 +10,24 @@ Names we use for test contacts, bots, demos and the landing page, and where they
 |---|---|---|---|---|
 | Dave Bowman | *2001: A Space Odyssey* (Stanley Kubrick; Arthur C. Clarke wrote the novel alongside it) | Film, 1968 | Telegram test bot `@mitten_dave_bowman_bot`; avatar `docs/cast-avatars/dave-bowman.png` | ★ The film every space movie answers to. Dave versus HAL is the original story of an assistant that won't do what it's told. |
 | TARS | *Interstellar* (Christopher Nolan) | Film, 2014 | Telegram test bot `@mitten_tars_bot`; avatar `docs/cast-avatars/tars.png` | ★ TARS is the best robot sidekick on film: honest, funny, with a humour setting. |
+
+### On the landing page
+
+Everyday names on askmitten.com (`site/src/pages/index.astro` and the hero flows in `site/src/components/Flows.astro`). Four hero flows belong to the eval personas in `evals/README.md` (on the `evals/personas` branch), shown under each tab label. All are made up, and so is the shop "Taquería Luna".
+
+| Name | Who | Where on the page |
+|---|---|---|
+| Aisha | Eval persona `shop`: home baker, Nairobi | Hero flow "hands full" (her persona line) |
+| Mei | Aisha's customer | Hero flow "hands full" ("text Mei her cake is ready at 4") |
+| Wei Ling | Eval persona `professional`: product lead, Singapore | Hero flow "every morning" (Spotify routine) |
+| Tomás | Eval persona `sales`: sales, Mexico City | Hero flow "running late" |
+| Kenji | Tomás's client | Hero flow "running late" (the Telegram rule) |
+| Ngozi | Eval persona `parent`: shift nurse, Lagos, Binti's mum | Hero flow "nearly forgot" (one-time task on a locked phone) |
+| Binti | Ngozi's daughter, 12, in the eval persona; the name also nods to *Binti* (see Planned) | Hero flow "nearly forgot" ("text Binti to message me when she's home") |
+| Halina | Eval persona `older`: 71, Kraków | "stop hunting through menus" tile in "stop fiddling with your phone" |
+| Arjun | Contact | The "keep your hands where they are" tile ("text Arjun i'm downstairs") and the rule that forwards Inés's rent message to him (rules tile) |
+| Inés | Contact, the landlord | Sender of the rent messages in the rules tile of "set it up once" |
+| Kofi | Contact, a flatmate | The Flat 4B group chat notification in the rules tile of "set it up once" |
 
 ## Planned
 

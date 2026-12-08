@@ -1,0 +1,218 @@
+package com.askmitten.app
+
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.util.Log
+
+// Reads a finished run's answer aloud. The engine starts only for an answer and is released as soon as it ends.
+object Speaker {
+    private const val TAG = "mitten-speak"
+    private const val MAX_CHARS = 600
+    private const val REST = " The rest is on screen."
+    private const val INIT_MS = 30_000L
+    private val EARS = setOf(
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID,
+    )
+    private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    private val main = Handler(Looper.getMainLooper())
+
+    private var tts: TextToSpeech? = null
+    private var focus: AudioFocusRequest? = null
+    private var onEnd: (() -> Unit)? = null
+    private var voiced: TextToSpeech? = null
+
+    // A Stop that lands before the engine starts cancels the answer still on its way.
+    private var gen = 0
+
+    @Volatile
+    var speaking = false
+        private set
+
+    // Why this answer stays quiet, or null to speak it. asked: the run's own rules call for speech; alone: nobody watched
+    // the run; woken: it started by waking a dark phone, which nobody may be near.
+    fun quiet(ctx: Context, asked: Boolean, alone: Boolean, woken: Boolean): String? {
+        if (!asked) return "not asked"
+        muted(ctx)?.let { return it }
+        return if (alone && woken && !ears(ctx)) "it woke the phone" else null
+    }
+
+    private fun muted(ctx: Context): String? {
+        val am = ctx.getSystemService(AudioManager::class.java)
+        val ears = ears(ctx)
+        return when {
+            am.mode != AudioManager.MODE_NORMAL || NotifReader.inCall() -> "in a call"
+            ctx.getSystemService(NotificationManager::class.java).currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL && !ears -> "do not disturb"
+            am.ringerMode != AudioManager.RINGER_MODE_NORMAL && !ears -> "ringer is silent or vibrate"
+            else -> null
+        }
+    }
+
+    // Only something worn overrides the checks. Bluetooth audio (A2DP) never does: it may be a car or a speaker in the room,
+    // though speech that is allowed anyway plays through it.
+    private fun ears(ctx: Context): Boolean {
+        val am = ctx.getSystemService(AudioManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return am.getAudioDevicesForAttributes(attrs).any { it.type in EARS }
+        return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in EARS }
+    }
+
+    // Headphones pulled out mid-answer would carry on out loud.
+    private val noisy = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            Log.i(TAG, "audio becoming noisy")
+            stop(c)
+        }
+    }
+    private var listening = false
+
+    // onEnd runs on the main thread once speech is over, however it ends.
+    @Synchronized
+    fun say(context: Context, text: String, onEnd: () -> Unit = {}) {
+        val ctx = context.applicationContext
+        speaking = true
+        val g = ++gen
+        main.post { start(ctx, clip(text), g, onEnd) }
+    }
+
+    // Exactly the written answer, so nothing it masks is ever said; only the masks themselves are put into words.
+    private fun clip(written: String): String {
+        val text = written.replace(Memory.NUMBER, "a hidden number").replace(Memory.CODE_VALUE, "a hidden code")
+        if (text.length <= MAX_CHARS) return text
+        val cut = text.take(MAX_CHARS)
+        val end = cut.lastIndexOfAny(charArrayOf('.', '!', '?')).takeIf { it > MAX_CHARS / 2 } ?: cut.lastIndexOf(' ')
+        return cut.take(if (end > 0) end + 1 else MAX_CHARS).trimEnd() + REST
+    }
+
+    @Synchronized
+    private fun start(ctx: Context, text: String, g: Int, end: () -> Unit) {
+        if (g != gen) return end()
+        tts?.let {
+            runCatching { it.stop() }
+            release(ctx, it)
+        }
+        speaking = true
+        onEnd = end
+        val id = "answer-${System.currentTimeMillis()}"
+        // With no engine installed onInit runs inside the constructor, before tts is set, so it is handled on the next turn.
+        lateinit var engine: TextToSpeech
+        engine = TextToSpeech(ctx) { status -> main.post { ready(ctx, engine, status, text, id) } }
+        tts = engine
+        // A stuck engine must not hold audio focus or keep Stop on screen. A busy phone can take many seconds to start one.
+        expire(ctx, engine, INIT_MS)
+        changed()
+    }
+
+    @Synchronized
+    private fun ready(ctx: Context, e: TextToSpeech, status: Int, text: String, id: String) {
+        if (e !== tts) return
+        if (status != TextToSpeech.SUCCESS) {
+            Log.w(TAG, "engine failed to start ($status)")
+            return release(ctx, e)
+        }
+        // The engine can take seconds to start; a call or Do Not Disturb that began meanwhile wins.
+        muted(ctx)?.let {
+            Log.i(TAG, "not spoken, $it")
+            return release(ctx, e)
+        }
+        e.setAudioAttributes(attrs)
+        e.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(u: String?) {
+                Log.i(TAG, "start $u")
+            }
+            override fun onDone(u: String?) {
+                Log.i(TAG, "done $u")
+                release(ctx, e)
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onError(u: String?) {
+                Log.w(TAG, "error $u")
+                release(ctx, e)
+            }
+            override fun onStop(u: String?, interrupted: Boolean) {
+                Log.i(TAG, "stopped $u")
+                release(ctx, e)
+            }
+        })
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener({ change ->
+                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                    Log.i(TAG, "lost audio focus")
+                    stop(ctx)
+                }
+            }, main).build()
+        focus = req
+        ctx.getSystemService(AudioManager::class.java).requestAudioFocus(req)
+        if (!listening) ctx.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        listening = true
+        voiced = e
+        expire(ctx, e, 10_000L + text.length * 100L)
+        if (e.speak(text.take(TextToSpeech.getMaxSpeechInputLength() - 1), TextToSpeech.QUEUE_FLUSH, Bundle(), id) != TextToSpeech.SUCCESS) {
+            Log.w(TAG, "engine refused the answer")
+            release(ctx, e)
+        }
+    }
+
+    @Synchronized
+    fun stop(ctx: Context) {
+        gen++
+        val e = tts
+        if (e == null) {
+            if (speaking) {
+                speaking = false
+                changed()
+            }
+            return
+        }
+        Log.i(TAG, "stop")
+        runCatching { e.stop() }
+        release(ctx.applicationContext, e)
+    }
+
+    // Ends the engine if it is still the current one, and still starting (or speaking, once it speaks), after ms.
+    private fun expire(ctx: Context, e: TextToSpeech, ms: Long) {
+        val began = voiced === e
+        main.postDelayed({
+            synchronized(this) {
+                if (tts === e && (voiced === e) == began) {
+                    Log.w(TAG, "timed out")
+                    stop(ctx)
+                }
+            }
+        }, ms)
+    }
+
+    // Posted, never run under this lock: the sheet's render takes Agent's lock, which a finishing run holds while it calls in here.
+    private fun changed() {
+        main.post { Agent.onChange?.invoke() }
+    }
+
+    @Synchronized
+    private fun release(ctx: Context, e: TextToSpeech) {
+        if (e !== tts) return
+        tts = null
+        voiced = null
+        speaking = false
+        if (listening) runCatching { ctx.unregisterReceiver(noisy) }
+        listening = false
+        focus?.let { ctx.getSystemService(AudioManager::class.java).abandonAudioFocusRequest(it) }
+        focus = null
+        runCatching { e.shutdown() }
+        val end = onEnd
+        onEnd = null
+        main.post { end?.invoke() }
+        changed()
+    }
+}

@@ -9,7 +9,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 // First-run setup: only what this phone must allow, one step at a time. It remembers the step reached, so leaving and
 // coming back resumes there. The engine is never a step: the built-in one needs nothing from the user.
 object Setup {
-    class Step(val id: Checks.Id, val optional: Boolean, val title: String, val line: String, val hint: String? = null)
+    class Step(val id: Checks.Id, val optional: Boolean, val title: String, val line: String, val hint: String? = null, val skipWhenOn: Boolean = false, val notNow: Boolean = optional)
 
     val STEPS = listOfNotNull(
         Step(Checks.Id.SCREEN, false, "let me see and tap the screen.", "i read what's on screen and tap for you, so i can use your apps the way you do.",
@@ -22,6 +22,10 @@ object Setup {
         Step(Checks.Id.READ_NOTIFS, true, "let me read notifications.", "then a rule like “when Kenji texts, read it to me” can start on its own.",
             "turn on Mitten, then come back."),
         Step(Checks.Id.BACKGROUND, true, "let me work in the background.", "then battery saver won't hold back things i do at a set time."),
+        // Android 12+ only: before that, exact timing needs no permission. Running in the background allows it too, so after
+        // the step before, it is usually on already and not shown.
+        if (Build.VERSION.SDK_INT >= 31) Step(Checks.Id.EXACT, false, "let me start on the minute.", "one-time tasks and routines need it: without it i can't save them.",
+            "turn on “allow setting alarms and reminders”, then come back.", skipWhenOn = true, notNow = true) else null,
     )
 
     private const val DONE = "setup_done"
@@ -63,7 +67,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
     // The step on screen was off when shown, so turning it on in system settings moves on by itself.
     private var wasOff = false
     private var drawn = ""
-    private val count = c.text(Look.Type.CAPTION, "", Look.soft, 600)
+    private val count = c.text(Type.text14, "", Look.soft, Weight.strong)
     private val segments = c.row { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
     private val holder = c.column()
     private var block: View? = null
@@ -72,8 +76,8 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
 
     init {
         Setup.begin(c)
-        body.addView(segments, lp(h = c.dp(8f)) { topMargin = c.dp(4f); marginStart = c.dp(4f); marginEnd = c.dp(4f) })
-        body.addView(count.apply { setPadding(c.dp(4f), c.dp(10f), c.dp(4f), 0) })
+        body.addView(segments, lp(h = c.dp(Space.s8)) { topMargin = c.dp(Space.s4); marginStart = c.dp(Space.s4); marginEnd = c.dp(Space.s4) })
+        body.addView(count.apply { setPadding(c.dp(Space.s4), c.dp(Space.s12), c.dp(Space.s4), 0) })
         body.addView(holder)
     }
 
@@ -81,7 +85,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         if (at > 0 && !MittenService.running) return go(0)
         val step = Setup.STEPS.getOrNull(at)
         val state = step?.let { Setup.state(c, it) }
-        if (step != null && state == Checks.State.ON && wasOff) return go(at + 1)
+        if (step != null && state == Checks.State.ON && (wasOff || step.skipWhenOn)) return go(at + 1)
         val restricted = step?.id == Checks.Id.SCREEN && Checks.mayBeRestricted(c)
         val key = "$at|$state|$restricted"
         if (key == drawn) return
@@ -103,25 +107,29 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
 
     private fun paintProgress(step: Setup.Step?) {
         segments.removeAllViews()
+        // A step that skips itself when on counts only once the steps before it are done (the battery step usually turns it
+        // on), so the total never promises a step and then drops it.
+        val shown = Setup.STEPS.indices.filter { i -> !Setup.STEPS[i].skipWhenOn || i <= at && Setup.state(c, Setup.STEPS[i]) != Checks.State.ON || i == at }
+        val n = if (step == null) shown.size else shown.indexOf(at) + 1
         // Filled up to the step on screen, so the bar reads as how far along setup is.
-        repeat(Setup.STEPS.size) { i ->
-            segments.addView(View(c).apply { background = c.box(if (i <= at) Look.ink else Look.line, 4f) }, lp(0, MATCH_PARENT, 1f) { if (i > 0) marginStart = c.dp(4f) })
+        repeat(shown.size) { i ->
+            segments.addView(View(c).apply { background = c.box(if (i < n) Look.ink else Look.line, Radius.pill(Space.s8)) }, lp(0, MATCH_PARENT, 1f) { if (i > 0) marginStart = c.dp(Space.s4) })
         }
         count.visibility = if (step == null) View.GONE else View.VISIBLE
         count.text = when {
             step == null -> ""
-            step.optional -> "step ${at + 1} of ${Setup.STEPS.size} · optional"
-            else -> "step ${at + 1} of ${Setup.STEPS.size}"
+            step.optional -> "step $n of ${shown.size} · optional"
+            else -> "step $n of ${shown.size}"
         }
     }
 
     private fun head(mood: PebbleView.Mood, title: String, line: String) = c.column {
-        addView(PebbleView(c).apply { this.mood = mood }, lp(c.dp(112f), c.dp(112f)) { topMargin = c.dp(20f); bottomMargin = c.dp(16f); marginStart = -c.dp(8f) })
-        addView(c.text(Look.Type.PAGE, title).apply {
-            setPadding(c.dp(4f), 0, c.dp(4f), 0)
+        addView(PebbleView(c).apply { this.mood = mood }, lp(c.dp(Space.s96), c.dp(Space.s96)) { topMargin = c.dp(Space.s24); bottomMargin = c.dp(Space.s16); marginStart = -c.dp(Space.s8) })
+        addView(c.text(Type.text30, title, Look.ink, Weight.strong).apply {
+            setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0)
             heading()
         })
-        addView(c.text(Look.Type.LEAD, line, Look.soft).apply { setPadding(c.dp(4f), c.dp(10f), c.dp(4f), 0) })
+        addView(c.text(Type.text18, line, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s12), c.dp(Space.s4), 0) })
     }
 
     private fun stepView(step: Setup.Step, state: Checks.State, restricted: Boolean): View {
@@ -132,26 +140,26 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
             addView(head(if (on) PebbleView.Mood.HAPPY else PebbleView.Mood.ASKING, step.title, step.line))
             if (on) {
                 addView(c.row {
-                    addView(c.glyph(R.drawable.ic_check, Look.good), lp(c.dp(18f), c.dp(18f)) { marginEnd = c.dp(8f) })
-                    addView(c.text(Look.Type.LABEL, "it's on."))
-                }, lp { topMargin = c.dp(20f); marginStart = c.dp(4f) })
+                    addView(c.glyph(R.drawable.ic_check, Look.good), lp(c.dp(Size.iconSmall), c.dp(Size.iconSmall)) { marginEnd = c.dp(Space.s8) })
+                    addView(c.text(Type.text16, "it's on.", Look.ink, Weight.strong))
+                }, lp { topMargin = c.dp(Space.s24); marginStart = c.dp(Space.s4) })
             } else {
                 step.hint?.let { addView(c.note(it)) }
-                if (restricted) addView(guide(), lp { topMargin = c.dp(20f) })
+                if (restricted) addView(guide(), lp { topMargin = c.dp(Space.s24) })
             }
             addView(c.column {
                 if (on) addView(c.button("next", Btn.PRIMARY) { go(at + 1) })
                 else check?.button?.let { label -> addView(c.button(label, Btn.PRIMARY) { check.fix?.invoke(app) }) }
-                if (!on && step.optional) addView(c.button("not now", Btn.LINE) { go(at + 1) }, lp { topMargin = c.dp(12f) })
-            }, lp { topMargin = c.dp(32f) })
+                if (!on && step.notNow) addView(c.button("not now", Btn.LINE) { go(at + 1) }, lp { topMargin = c.dp(Space.s12) })
+            }, lp { topMargin = c.dp(Space.s32) })
         }
     }
 
     // Shown beside the step rather than behind "show me how": an APK from the website is the normal way in, and on
     // Android 13+ its switch stays grey until this is done.
-    private fun guide() = c.card(22f).apply {
-        setPadding(c.dp(16f), c.dp(14f), c.dp(16f), c.dp(16f))
-        addView(c.text(Look.Type.SMALL, "is the switch greyed out? android does that for apps from outside the Play Store.", Look.ink, 600), lp { bottomMargin = c.dp(12f) })
+    private fun guide() = c.card().apply {
+        setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
+        addView(c.text(Type.text14, "is the switch greyed out? android does that for apps from outside the Play Store.", Look.ink, Weight.strong), lp { bottomMargin = c.dp(Space.s12) })
         addView(c.restrictedSteps())
     }
 
@@ -163,7 +171,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
             addView(head(PebbleView.Mood.HAPPY, "all set.",
                 if (power) "hold the power button and ask me anything." else "tap the bar at the bottom of home and ask me anything."))
             addView(c.note("you can change any of this later in settings."))
-            addView(c.button("start", Btn.PRIMARY) { app.back() }, lp { topMargin = c.dp(32f) })
+            addView(c.button("start", Btn.PRIMARY) { app.back() }, lp { topMargin = c.dp(Space.s32) })
         }
     }
 
@@ -185,14 +193,14 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         }
         swapping = true
         old.animate().cancel()
-        old.animate().alpha(0f).setDuration(Look.QUICK).setInterpolator(Look.quick()).withEndAction {
+        old.animate().alpha(0f).setDuration(Motion.fast).setInterpolator(Motion.ease()).withEndAction {
             if (block !== next) return@withEndAction
             holder.removeAllViews()
             next.alpha = 0f
-            next.translationY = c.dp(12f).toFloat()
+            next.translationY = c.dp(Motion.rise).toFloat()
             holder.addView(next)
             swapping = false
-            next.animate().alpha(1f).translationY(0f).setDuration(Look.MOVE).setInterpolator(Look.move())
+            next.animate().alpha(1f).translationY(0f).setDuration(Motion.base).setInterpolator(Motion.ease())
             // A refresh dropped during the fade (back from a system screen with the step on) still moves on.
             refresh()
         }

@@ -21,11 +21,15 @@ const cardBody = (name) => {
 };
 // The app swaps AGENTS.md's <!-- act -->A<!-- ask -->B<!-- /act --> wording by the "ask before acting" setting (Skills.brief).
 const raw = fs.readFileSync(assets + '/agent/AGENTS.md', 'utf8');
-const askFirst = fs.readFileSync(assets + '/agent/ask-first.md', 'utf8').trim() + '\n';
-const ACT = /<!-- act -->\n?([\s\S]*?)(?:<!-- ask -->\n?([\s\S]*?))?<!-- \/act -->\n?/g;
-const variant = (ask) => raw.replace(ACT, (_, act, alt) => (ask ? (alt !== undefined ? alt : askFirst) : act)).trim();
-const asking = count(system, variant(true)) > 0;
-const agents = variant(asking);
+const askFirst = fs.readFileSync(assets + '/agent/ask-first.md', 'utf8').trim();
+const ACT = /<!-- act -->\n?([\s\S]*?)(?:<!-- ask -->\n?([\s\S]*?))?<!-- \/act -->/g;
+// Lines about spoken answers, <!-- speech -->…<!-- /speech -->, stay only in builds with Features.SPEECH on (Skills.speech).
+const SPEECH = /<!-- speech -->([\s\S]*?)<!-- \/speech -->(\n?)/g;
+const variant = (ask, speech) =>
+  raw.replace(ACT, (_, act, alt) => (ask ? (alt !== undefined ? alt : askFirst) : act)).replace(SPEECH, (_, s, nl) => (speech ? s + nl : '')).trim();
+const speaking = count(system, '--say') > 0;
+const asking = count(system, variant(true, speaking)) > 0;
+const agents = variant(asking, speaking);
 const card = fs.readFileSync(assets + '/skills/android-basics/SKILL.md', 'utf8');
 const body = card.slice(card.indexOf('\n---', 3) + 4).trim();
 let ok = true;
@@ -35,7 +39,7 @@ const line = (label, n, want) => {
   console.log(`${pass ? 'ok  ' : 'FAIL'} ${label}: ${n} (want ${want})`);
 };
 console.log(`request at ${req.at}, system prompt ${system.length} chars`);
-line(`AGENTS.md from the APK (${asking ? 'ask before acting' : 'default'})`, count(system, agents), 1);
+line(`AGENTS.md from the APK (${asking ? 'ask before acting' : 'default'}, speech ${speaking ? 'on' : 'off'})`, count(system, agents), 1);
 line('android-basics body from the APK', count(system, body), 1);
 line('android-basics heading', count(system, '# Skill: android-basics'), 1);
 for (const s of skills) {

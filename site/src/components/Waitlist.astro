@@ -1,0 +1,404 @@
+---
+import Mitten from './Mitten.astro';
+
+interface Props {
+  id: string;
+  source: string;
+  class?: string;
+}
+const { id, source, class: className = '' } = Astro.props;
+---
+
+<div class:list={['wl', className]} id={id} data-waitlist data-source={source} data-state="idle">
+  <form class="wl-join" novalidate>
+    <label class="wl-label" for={`${id}-email`}>your email</label>
+    <div class="wl-row">
+      <input
+        class="wl-input"
+        id={`${id}-email`}
+        name="email"
+        type="email"
+        inputmode="email"
+        autocomplete="email"
+        autocapitalize="off"
+        spellcheck="false"
+        placeholder="you@example.com"
+        required
+        aria-describedby={`${id}-error ${id}-note`}
+      />
+      <button class="btn btn-ink wl-submit" type="submit">
+        <span class="wl-spin" aria-hidden="true"></span>
+        <span class="wl-submit-text">join the waitlist</span>
+      </button>
+    </div>
+    <div class="wl-hp" aria-hidden="true">
+      <label>company <input name="company" tabindex="-1" autocomplete="off" /></label>
+    </div>
+    <p class="wl-error" id={`${id}-error`} role="alert"></p>
+    <p class="wl-note" id={`${id}-note`}>we'll only email you about your invite. <a href="/privacy">privacy</a></p>
+  </form>
+
+  <div class="wl-done" hidden>
+    <span class="wl-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"></path></svg></span>
+    <div class="wl-done-copy">
+      <p class="wl-title" tabindex="-1"><strong data-done-title>you're on the list.</strong></p>
+      <p class="wl-body"><span data-done-body>we'll email</span> <b data-email></b> when your spot opens.</p>
+      <p class="wl-thanks" hidden></p>
+      <button class="wl-more" type="button" hidden>tell us a little about you</button>
+    </div>
+  </div>
+
+  <dialog class="wl-sheet" aria-labelledby={`${id}-sheet-title`}>
+    <form class="wl-details" novalidate>
+      <button class="wl-close" type="button" aria-label="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"></path></svg></button>
+      <div class="wl-sheet-head">
+        <Mitten mood="happy" size={56} />
+        <h2 class="wl-sheet-title" id={`${id}-sheet-title`}>you're in. want to go first?</h2>
+        <p class="wl-sub">we let people in a few at a time. tell us a little about you, and we'll know who Mitten can help first.</p>
+      </div>
+      <div class="wl-field">
+        <label for={`${id}-use`}>what would you hand to Mitten first?</label>
+        <textarea class="wl-input" id={`${id}-use`} name="use" rows="2" maxlength="400" placeholder="reply to customers while my hands are busy, check in on my kid after school…" aria-describedby={`${id}-use-note`}></textarea>
+        <span class="wl-hint" id={`${id}-use-note`}>we build for the jobs people ask for most.</span>
+      </div>
+      <div class="wl-field">
+        <label for={`${id}-phone`}>which phone do you use?</label>
+        <input class="wl-input" id={`${id}-phone`} name="phone" placeholder="Pixel 8, Galaxy A55, Oppo Reno…" maxlength="80" aria-describedby={`${id}-phone-note`} />
+        <span class="wl-hint" id={`${id}-phone-note`}>so we test Mitten on phones like yours.</span>
+      </div>
+      <fieldset class="wl-field wl-profile">
+        <legend>where can we find you online?</legend>
+        <div class="wl-nets" role="radiogroup">
+          <label><input type="radio" name="net" value="linkedin" checked /><span>LinkedIn</span></label>
+          <label><input type="radio" name="net" value="x" /><span>X</span></label>
+          <label><input type="radio" name="net" value="instagram" /><span>Instagram</span></label>
+        </div>
+        <div class="wl-handle">
+          <span class="wl-prefix" aria-hidden="true">linkedin.com/in/</span>
+          <input class="wl-input" id={`${id}-link`} name="handle" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="username or link" maxlength="200" aria-label="your username or profile link" aria-describedby={`${id}-link-note`} />
+        </div>
+        <span class="wl-hint" id={`${id}-link-note`}>so we know you're a real person. we never post or message you there.</span>
+      </fieldset>
+      <div class="wl-actions">
+        <button class="btn btn-ink wl-save" type="submit">
+          <span class="wl-spin" aria-hidden="true"></span>
+          <span class="wl-submit-text">send</span>
+        </button>
+        <button class="btn btn-quiet wl-skip" type="button">maybe later</button>
+      </div>
+      <p class="wl-error wl-details-error" role="alert"></p>
+    </form>
+  </dialog>
+</div>
+
+<script>
+  const copy = {
+    empty: 'type your email so we can send your invite.',
+    invalid: "that doesn't look like an email. check for a typo?",
+    limited: 'too many tries from here. wait a minute, then try again.',
+    server: "something went wrong on our side, so your email wasn't saved. try again in a minute.",
+    detailsFailed: "that didn't send. try again, or leave it for later; you're on the list either way.",
+    saved: 'thanks for the answers. we read every one when we pick who goes next.',
+  };
+  const nets: Record<string, { prefix: string; url: (h: string) => string; host: RegExp; user: RegExp }> = {
+    linkedin: { prefix: 'linkedin.com/in/', url: (h) => `https://www.linkedin.com/in/${h}`, host: /(^|\.)linkedin\.com$/, user: /^\/in\/([^/?#]+)/ },
+    x: { prefix: 'x.com/', url: (h) => `https://x.com/${h}`, host: /(^|\.)(x|twitter)\.com$/, user: /^\/(?!home|i\/|intent)([A-Za-z0-9_]{1,15})\/?$/ },
+    instagram: { prefix: 'instagram.com/', url: (h) => `https://www.instagram.com/${h}`, host: /(^|\.)instagram\.com$/, user: /^\/(?!p\/|reel)([A-Za-z0-9._]{1,30})\/?$/ },
+  };
+  const asUrl = (value: string) => {
+    try {
+      const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+      return url.hostname.includes('.') && /^(https?:\/\/|www\.)|\//i.test(value) ? url : null;
+    } catch {
+      return null;
+    }
+  };
+  const looksLikeEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value);
+
+  async function post(url: string, body: unknown) {
+    try {
+      const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: res.status, data: await res.json().catch(() => ({})) };
+    } catch {
+      return { status: 0, data: {} };
+    }
+  }
+
+  async function celebrate(from: HTMLElement) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const r = from.getBoundingClientRect();
+    const origin = r.width ? { x: (r.left + r.width / 2) / innerWidth, y: (r.top + r.height / 2) / innerHeight } : { x: 0.5, y: 0.4 };
+    const { default: confetti } = await import('canvas-confetti');
+    const colors = ['#ff6a3d', '#ffb199', '#9ea8f4', '#c9b3ef', '#fdd294'];
+    confetti({ particleCount: 90, spread: 70, startVelocity: 38, origin, colors, disableForReducedMotion: true });
+    setTimeout(() => confetti({ particleCount: 50, spread: 110, startVelocity: 24, origin, colors, disableForReducedMotion: true }), 180);
+  }
+
+  function setBusy(button: HTMLButtonElement, busy: boolean, label: string) {
+    button.toggleAttribute('data-busy', busy);
+    button.setAttribute('aria-disabled', String(busy));
+    button.querySelector('.wl-submit-text')!.textContent = label;
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-waitlist]').forEach((root) => {
+    const join = root.querySelector<HTMLFormElement>('.wl-join')!;
+    const email = join.querySelector<HTMLInputElement>('input[name="email"]')!;
+    const error = join.querySelector<HTMLElement>('.wl-error')!;
+    const submit = join.querySelector<HTMLButtonElement>('.wl-submit')!;
+    const done = root.querySelector<HTMLElement>('.wl-done')!;
+    const details = root.querySelector<HTMLFormElement>('.wl-details')!;
+    const detailsError = details.querySelector<HTMLElement>('.wl-error')!;
+    const save = details.querySelector<HTMLButtonElement>('.wl-save')!;
+    const thanks = root.querySelector<HTMLElement>('.wl-thanks')!;
+    const sheet = root.querySelector<HTMLDialogElement>('.wl-sheet')!;
+    const more = root.querySelector<HTMLButtonElement>('.wl-more')!;
+    const handle = details.querySelector<HTMLInputElement>('input[name="handle"]')!;
+    const prefix = details.querySelector<HTMLElement>('.wl-prefix')!;
+    let edit = '';
+
+    const net = () => details.querySelector<HTMLInputElement>('input[name="net"]:checked')!.value;
+    const syncPrefix = () => {
+      const url = asUrl(handle.value.trim());
+      prefix.hidden = !!url;
+      prefix.textContent = nets[net()].prefix;
+    };
+    details.querySelectorAll<HTMLInputElement>('input[name="net"]').forEach((radio) => radio.addEventListener('change', syncPrefix));
+    handle.addEventListener('input', () => {
+      const url = asUrl(handle.value.trim());
+      const found = url && Object.entries(nets).find(([, n]) => n.host.test(url.hostname));
+      if (found) {
+        details.querySelector<HTMLInputElement>(`input[name="net"][value="${found[0]}"]`)!.checked = true;
+        const user = url.pathname.match(found[1].user)?.[1];
+        if (user) handle.value = decodeURIComponent(user);
+      } else if (!url && handle.value.startsWith('@')) {
+        handle.value = handle.value.slice(1);
+      }
+      syncPrefix();
+    });
+    const profileLink = () => {
+      const value = handle.value.trim();
+      if (!value) return '';
+      const url = asUrl(value);
+      if (url) return url.href;
+      return nets[net()].url(value.replace(/^@/, '').replace(/\s+/g, ''));
+    };
+
+    const openSheet = () => {
+      if (typeof sheet.showModal !== 'function') return;
+      sheet.showModal();
+      details.querySelector<HTMLTextAreaElement>('textarea')!.focus();
+    };
+    more.addEventListener('click', openSheet);
+
+    const showError = (message: string, field: boolean) => {
+      root.dataset.state = 'error';
+      error.textContent = message;
+      email.setAttribute('aria-invalid', String(field));
+      if (field) email.focus();
+    };
+
+    email.addEventListener('input', () => {
+      if (root.dataset.state === 'error' && (email.getAttribute('aria-invalid') !== 'true' || looksLikeEmail(email.value.trim()))) {
+        error.textContent = '';
+        email.removeAttribute('aria-invalid');
+      }
+      root.dataset.state = 'typing';
+    });
+
+    join.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (submit.hasAttribute('data-busy')) return;
+      const value = email.value.trim();
+      if (!value) return showError(copy.empty, true);
+      if (!looksLikeEmail(value)) return showError(copy.invalid, true);
+
+      root.dataset.state = 'submitting';
+      error.textContent = '';
+      setBusy(submit, true, 'joining…');
+      const company = join.querySelector<HTMLInputElement>('input[name="company"]')!.value;
+      const { status, data } = await post('/api/waitlist', { email: value, company, source: root.dataset.source });
+      setBusy(submit, false, 'join the waitlist');
+
+      if (status === 201 || (status === 200 && data.status === 'exists')) {
+        const exists = status === 200;
+        edit = data.edit ?? '';
+        root.dataset.state = exists ? 'exists' : 'joined';
+        done.querySelector('[data-done-title]')!.textContent = exists ? "you're already on the list." : "you're on the list.";
+        done.querySelector('[data-done-body]')!.textContent = exists ? "nothing else to do. we'll email" : "we'll email";
+        done.querySelector('[data-email]')!.textContent = value;
+        if (!exists) {
+          celebrate(submit);
+          setTimeout(openSheet, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 900);
+        }
+        root.closest('.intro, .close-tile, .card')?.querySelector<SVGElement>('.mitten')?.setAttribute('data-mood', 'happy');
+        join.hidden = true;
+        done.hidden = false;
+        done.querySelector<HTMLElement>('.wl-title')!.focus();
+        return;
+      }
+      if (status === 400 && data.error === 'invalid_email') return showError(copy.invalid, true);
+      if (status === 429) return showError(copy.limited, false);
+      showError(copy.server, false);
+    });
+
+    const finish = (message: string) => {
+      sheet.close();
+      if (message) {
+        thanks.textContent = message;
+        thanks.hidden = false;
+        more.hidden = true;
+        root.dataset.state = 'finished';
+      } else if (!thanks.textContent) {
+        more.hidden = false;
+      }
+    };
+
+    details.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (save.hasAttribute('data-busy')) return;
+      const fields = {
+        use: (details.elements.namedItem('use') as HTMLTextAreaElement).value,
+        phone: (details.elements.namedItem('phone') as HTMLInputElement).value,
+        link: profileLink(),
+      };
+      if (!Object.values(fields).some((v) => v.trim())) return finish('');
+      detailsError.textContent = '';
+      setBusy(save, true, 'sending…');
+      const { status } = await post('/api/waitlist/details', { ...fields, edit });
+      setBusy(save, false, 'send');
+      if (status === 200) return finish(copy.saved);
+      detailsError.textContent = copy.detailsFailed;
+    });
+
+    root.querySelector('.wl-close')!.addEventListener('click', () => finish(''));
+    sheet.addEventListener('cancel', () => finish(''));
+    sheet.addEventListener('click', (event) => { if (event.target === sheet) finish(''); });
+    root.querySelector('.wl-skip')!.addEventListener('click', () => finish(''));
+  });
+
+  document.querySelectorAll<HTMLAnchorElement>('a[data-join]').forEach((link) => {
+    link.addEventListener('click', (event) => {
+      const target = document.querySelector<HTMLElement>(link.hash);
+      if (!target) return;
+      event.preventDefault();
+      target.scrollIntoView({ block: 'center' });
+      const field = target.querySelector<HTMLInputElement>('.wl-join:not([hidden]) input[name="email"]');
+      (field ?? target.querySelector<HTMLElement>('.wl-title'))?.focus({ preventScroll: true });
+    });
+  });
+</script>
+
+<style>
+  .wl { display: grid; gap: var(--s12); width: 100%; max-width: 512px; }
+  .wl-join { display: grid; gap: var(--s12); }
+  .wl [hidden] { display: none; }
+  .wl-label, .wl-field label { font-size: var(--text-14); font-weight: var(--w-strong); color: var(--ink); }
+  .wl-row { display: flex; flex-wrap: wrap; gap: var(--s8); }
+  .wl-row .wl-input { flex: 1 1 256px; }
+  .wl-input {
+    width: 100%; min-width: 0; min-height: var(--s48); padding: 0 var(--s16);
+    border: 0; border-radius: 999px; background: #fff; color: var(--ink);
+    font: inherit; font-size: var(--text-18);
+    box-shadow: inset 0 0 0 1px var(--line);
+    transition: box-shadow var(--fast);
+  }
+  .wl-input::placeholder { color: #9a9187; }
+  .wl-input:hover { box-shadow: inset 0 0 0 1px #c9bfae; }
+  .wl-input:focus { outline: none; box-shadow: inset 0 0 0 2px var(--ink); }
+  .wl-input[aria-invalid='true'] { box-shadow: inset 0 0 0 2px var(--rust); }
+  textarea.wl-input { border-radius: var(--r16); padding: var(--s12) var(--s16); min-height: var(--s64); resize: vertical; line-height: var(--lh-snug); }
+  select.wl-input {
+    appearance: none; padding-right: var(--s48); cursor: pointer;
+    background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M6 8l4 4 4-4' fill='none' stroke='%231e1c19' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") right 14px center / 18px no-repeat;
+  }
+  .wl-submit { flex: none; }
+  .btn[data-busy] { cursor: progress; opacity: 0.86; }
+  .wl-spin { display: none; width: var(--s16); height: var(--s16); border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; }
+  .btn[data-busy] .wl-spin { display: block; }
+  @media (prefers-reduced-motion: no-preference) {
+    .wl-spin { animation: wl-spin 0.9s linear infinite; }
+  }
+  @keyframes wl-spin { to { transform: rotate(360deg); } }
+
+  .wl-hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+  .wl-error { font-size: var(--text-16); font-weight: var(--w-strong); color: var(--rust); }
+  .wl-error:empty { display: none; }
+  .wl-note { font-size: var(--text-14); color: var(--ink-2); }
+
+  .wl-done { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s16); align-items: start; }
+  .wl-check { display: grid; place-items: center; width: var(--s48); height: var(--s48); border-radius: 50%; background: var(--ink); color: #fff; }
+  .wl-check svg { width: var(--s24); height: var(--s24); fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .wl-done-copy { display: grid; gap: var(--s4); }
+  .wl-title { font-size: var(--text-24); line-height: var(--lh-snug); letter-spacing: var(--track-head); font-weight: var(--w-strong); }
+  .wl-title strong { font-weight: inherit; }
+  .wl-title:focus { outline: none; box-shadow: none; }
+  .wl-body, .wl-thanks { color: var(--ink-2); max-width: 42ch; }
+  .wl-body b { color: var(--ink); font-weight: var(--w-strong); overflow-wrap: anywhere; }
+  .wl-more {
+    justify-self: start; margin-top: var(--s8); padding: 0; border: 0; background: none; cursor: pointer;
+    font: inherit; font-weight: var(--w-strong); color: var(--ink); text-decoration: underline; text-underline-offset: 0.2em;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .wl-done:not([hidden]) { animation: wl-pop var(--spring-time) var(--spring) both; }
+    .wl-sheet[open] { animation: wl-rise var(--spring-time) var(--spring) both; }
+    .wl-sheet[open]::backdrop { animation: wl-fade var(--base) var(--ease-out) both; }
+  }
+  @keyframes wl-pop { from { opacity: 0; transform: scale(0.94); } }
+  @keyframes wl-rise { from { opacity: 0; transform: translateY(var(--s48)); } }
+  @media (max-width: 720px) and (prefers-reduced-motion: no-preference) {
+    .wl-sheet[open] { animation: wl-rise var(--slow) var(--ease-out) both; }
+  }
+  @keyframes wl-fade { from { opacity: 0; } }
+
+  .wl-sheet {
+    width: min(100% - var(--s32), 560px); max-height: calc(100dvh - var(--s32)); margin: auto; padding: 0;
+    border: 0; border-radius: var(--r32); background: var(--paper, #fcfaf6); color: var(--ink); box-shadow: var(--shadow-3);
+    overflow: auto; overscroll-behavior: contain;
+  }
+  .wl-sheet::backdrop { background: rgb(30 28 25 / 0.4); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+  .wl-details { position: relative; display: grid; gap: var(--s24); padding: var(--s32); }
+  .wl-sheet-head { display: grid; justify-items: center; gap: var(--s8); text-align: center; padding: 0 var(--s32); }
+  .wl-sheet-title { margin-top: var(--s8); font-size: var(--text-30); line-height: var(--lh-tight); letter-spacing: var(--track-head); font-weight: var(--w-strong); text-wrap: balance; }
+  .wl-sheet-head .wl-sub { max-width: 40ch; text-wrap: pretty; }
+  .wl-close {
+    position: absolute; top: var(--s16); right: var(--s16); display: grid; place-items: center; width: var(--s48); height: var(--s48);
+    border: 0; border-radius: 50%; background: transparent; color: var(--ink-2); cursor: pointer;
+  }
+  .wl-close:hover { background: rgb(30 28 25 / 0.1); }
+  .wl-close svg { width: var(--s24); height: var(--s24); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  .wl-sub { color: var(--ink-2); }
+  .wl-field { display: grid; gap: var(--s8); align-content: start; }
+  .wl-field label, .wl-profile legend { font-size: var(--text-14); font-weight: var(--w-strong); color: var(--ink); }
+  .wl-field .wl-input { min-height: var(--s48); font-size: var(--text-16); padding: 0 var(--s16); }
+  .wl-field textarea.wl-input { padding: var(--s12) var(--s16); }
+  .wl-profile { margin: 0; padding: 0; border: 0; min-width: 0; }
+  .wl-profile legend { padding: 0; margin-bottom: var(--s8); }
+  .wl-nets { display: flex; flex-wrap: wrap; gap: var(--s8); }
+  .wl-nets label { position: relative; cursor: pointer; }
+  .wl-nets input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  .wl-nets span {
+    display: inline-flex; align-items: center; min-height: var(--s32); padding: 0 var(--s16); border-radius: var(--r-pill);
+    background: #fff; box-shadow: inset 0 0 0 1px var(--line); font-size: var(--text-14); font-weight: var(--w-strong);
+  }
+  .wl-nets input:checked + span { background: var(--ink); color: #fff; box-shadow: none; }
+  .wl-nets input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .wl-handle { display: flex; align-items: center; border-radius: var(--r-pill); background: #fff; box-shadow: inset 0 0 0 1px var(--line); }
+  .wl-handle:focus-within { box-shadow: inset 0 0 0 2px var(--ink); }
+  .wl-prefix { flex: none; padding-left: var(--s16); color: var(--ink-2); font-size: var(--text-16); white-space: nowrap; }
+  .wl-handle .wl-input { flex: 1; box-shadow: none; background: transparent; padding-left: var(--s4); }
+  .wl-prefix[hidden] + .wl-input { padding-left: var(--s16); }
+  .wl-handle .wl-input:focus { box-shadow: none; }
+  .wl-hint { font-size: var(--text-14); color: var(--ink-2); }
+  .wl-actions { display: flex; gap: var(--s8); }
+  .wl-sheet .wl-actions .btn { flex: 1; justify-content: center; }
+
+  @media (max-width: 720px) {
+    .wl { max-width: none; }
+    .wl-row { flex-direction: column; }
+    .wl-row .wl-input { flex: none; }
+    .wl-submit { justify-content: center; }
+    .wl-sheet { width: 100%; max-width: none; max-height: calc(100dvh - var(--s48)); margin: auto 0 0; border-radius: var(--r32) var(--r32) 0 0; }
+    .wl-details { padding: var(--s24) var(--s16) calc(var(--s24) + env(safe-area-inset-bottom)); }
+    .wl-actions .btn { flex: 1; justify-content: center; }
+  }
+</style>

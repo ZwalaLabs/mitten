@@ -17,8 +17,8 @@ class Steps(ctx: Context) : LinearLayout(ctx) {
     init {
         orientation = VERTICAL
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
-        background = ctx.box(Look.card, 22f)
-        setPadding(ctx.dp(13f), ctx.dp(16f), ctx.dp(16f), ctx.dp(16f))
+        background = ctx.box(Look.card, Radius.card)
+        setPadding(ctx.dp(Space.s12), ctx.dp(Space.s16), ctx.dp(Space.s16), ctx.dp(Space.s16))
     }
 
     fun reset() {
@@ -40,9 +40,9 @@ class Steps(ctx: Context) : LinearLayout(ctx) {
             val now = i == list.lastIndex
             addView(context.row {
                 gravity = Gravity.CENTER_VERTICAL
-                addView(Dot(context, now, above = i > 0, below = !now), lp(context.dp(19f), if (now) context.dp(36f) else context.dp(30f)) { marginEnd = context.dp(9f) })
+                addView(Dot(context, now, above = i > 0, below = !now), lp(context.dp(Space.s24), context.dp(Space.s32)) { marginEnd = context.dp(Space.s8) })
                 addView(
-                    if (now) context.text(Look.Type.LABEL, s) else context.text(Look.Type.SMALL, s, Look.soft),
+                    if (now) context.text(Type.text16, s, Look.ink, Weight.strong) else context.text(Type.text14, s, Look.soft),
                     lp(0, WRAP_CONTENT, 1f),
                 )
                 maxLinesOf(this, now)
@@ -60,7 +60,7 @@ class Steps(ctx: Context) : LinearLayout(ctx) {
         })
     }
 
-    // A new step rises 16 dp into the bottom row, the others glide up, and the ones pushed out fade where they were.
+    // A new step rises into the bottom row, the others glide up, and the ones pushed out fade where they were.
     private fun slide(tops: Map<Int, Int>, leaving: List<View>) {
         for (i in 0 until childCount) {
             val row = getChildAt(i)
@@ -68,14 +68,14 @@ class Steps(ctx: Context) : LinearLayout(ctx) {
             val target = row.alpha
             if (was != null) row.translationY = (was - row.top).toFloat()
             else {
-                row.translationY = context.dp(16f).toFloat()
+                row.translationY = context.dp(Motion.rise).toFloat()
                 row.alpha = 0f
             }
-            row.animate().translationY(0f).alpha(target).setDuration(Look.MOVE).setInterpolator(Look.move())
+            row.animate().translationY(0f).alpha(target).setDuration(Motion.base).setInterpolator(Motion.ease())
         }
         leaving.forEach { old ->
             overlay.add(old)
-            old.animate().alpha(0f).setDuration(Look.EXIT).setInterpolator(Look.exit()).withEndAction { overlay.remove(old) }
+            old.animate().alpha(0f).setDuration(Motion.leave(Motion.base)).setInterpolator(Motion.ease()).withEndAction { overlay.remove(old) }
         }
     }
 
@@ -91,12 +91,12 @@ class Steps(ctx: Context) : LinearLayout(ctx) {
         private var halo = 56
         private var breath: ValueAnimator? = null
 
-        // The current dot's halo breathes between 22% and 8% every 1.2 s; with animations off it holds at 22%.
+        // The current dot's halo breathes between 22% and 8% once per Motion.loop; with animations off it holds at 22%.
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
             if (!now || !ValueAnimator.areAnimatorsEnabled()) return
             breath = ValueAnimator.ofInt(56, 20).apply {
-                duration = 600
+                duration = Motion.loop / 2
                 repeatMode = ValueAnimator.REVERSE
                 repeatCount = ValueAnimator.INFINITE
                 interpolator = android.view.animation.AccelerateDecelerateInterpolator()
@@ -116,16 +116,16 @@ class Steps(ctx: Context) : LinearLayout(ctx) {
             val x = width / 2f
             val y = height / 2f
             paint.color = Look.line
-            paint.strokeWidth = 2 * d
+            paint.strokeWidth = Border.strong * d
             if (above) c.drawLine(x, 0f, x, y, paint)
             if (below) c.drawLine(x, y, x, height.toFloat(), paint)
             if (now) {
                 paint.color = Look.accent
                 paint.alpha = halo
-                c.drawCircle(x, y, 9.5f * d, paint)
+                c.drawCircle(x, y, Space.s16 / 2f * d, paint)
                 paint.alpha = 255
             }
-            c.drawCircle(x, y, 4.5f * d, paint)
+            c.drawCircle(x, y, Space.s8 / 2f * d, paint)
         }
     }
 

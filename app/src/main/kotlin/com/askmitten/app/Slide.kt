@@ -19,18 +19,18 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
     var onYes: (() -> Unit)? = null
 
     private val fg = if (ink) Look.paper else Look.ink
-    private val fill = View(ctx).apply { background = ctx.box(Look.cheek, 32f) }
-    private val words = ctx.text(Look.Type.LABEL, "", fg)
+    private val fill = View(ctx).apply { background = ctx.box(Look.cheek, Radius.pill(TRACK)) }
+    private val words = ctx.text(Type.text16, "", fg, Weight.strong)
     private val label = ctx.row {
         gravity = Gravity.CENTER
         addView(words)
-        addView(ctx.glyph(R.drawable.ic_chev, fg).apply { alpha = 0.35f }, lp(ctx.dp(18f), ctx.dp(18f)) { marginStart = ctx.dp(4f) })
-        addView(ctx.glyph(R.drawable.ic_chev, fg).apply { alpha = 0.35f }, lp(ctx.dp(18f), ctx.dp(18f)) { marginStart = -ctx.dp(12f) })
+        addView(ctx.glyph(R.drawable.ic_chev, fg).apply { alpha = 0.35f }, lp(ctx.dp(Size.iconSmall), ctx.dp(Size.iconSmall)) { marginStart = ctx.dp(Space.s4) })
+        addView(ctx.glyph(R.drawable.ic_chev, fg).apply { alpha = 0.35f }, lp(ctx.dp(Size.iconSmall), ctx.dp(Size.iconSmall)) { marginStart = -ctx.dp(Space.s8) })
     }
     private val pebble = if (ink) null else PebbleView(ctx).apply { entrances = false }
     private val thumb: View = pebble ?: FrameLayout(ctx).apply {
-        background = ctx.box(Look.paper, 28f)
-        addView(ctx.glyph(icon, Look.ink), LayoutParams(ctx.dp(22f), ctx.dp(22f), Gravity.CENTER))
+        background = ctx.box(Look.paper, Radius.pill(KNOB))
+        addView(ctx.glyph(icon, Look.ink), LayoutParams(ctx.dp(Size.icon), ctx.dp(Size.icon), Gravity.CENTER))
     }
 
     // Locked while the question above still has unread lines: the thumb stays dim and no drag or TalkBack yes gets through.
@@ -62,20 +62,22 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
     private val disarmLater: Runnable = Runnable { if (!fired) disarm.run() }
 
     init {
-        background = ctx.box(if (ink) Look.ink else Look.well, 32f)
+        background = ctx.box(if (ink) Look.ink else Look.well, Radius.pill(TRACK))
         clipChildren = false
         clipToPadding = false
         filterTouchesWhenObscured = true
         isFocusable = true
-        ring(32f)
+        ring(Radius.pill(TRACK))
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         if (!ink) addView(fill, LayoutParams(0, MATCH_PARENT))
-        addView(label, LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { leftMargin = ctx.dp(if (ink) 60f else 44f) })
-        if (ink) addView(thumb, LayoutParams(ctx.dp(56f), ctx.dp(56f), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = ctx.dp(4f) })
-        else addView(thumb, LayoutParams(ctx.dp(74f), ctx.dp(74f), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = -ctx.dp(5f) })
+        // Mitten fills the track's height; the ink knob sits inside it with an even margin.
+        val gap = (TRACK - KNOB) / 2f
+        addView(label, LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { leftMargin = ctx.dp(if (ink) gap + KNOB else Space.s48) })
+        if (ink) addView(thumb, LayoutParams(ctx.dp(KNOB), ctx.dp(KNOB), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = ctx.dp(gap) })
+        else addView(thumb, LayoutParams(ctx.dp(TRACK), ctx.dp(TRACK), Gravity.START or Gravity.CENTER_VERTICAL))
     }
 
-    private val span get() = (width - context.dp(64f)).coerceAtLeast(1).toFloat()
+    private val span get() = (width - context.dp(TRACK)).coerceAtLeast(1).toFloat()
 
     fun arm(label: String) {
         text = label
@@ -83,6 +85,7 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
         disarm.run()
         fired = false
         dragging = false
+        settle?.cancel()
         armedAt = SystemClock.uptimeMillis()
         move(0f)
         thumb.alpha = 0.4f
@@ -97,8 +100,11 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
             return
         }
         val left = (700 - (SystemClock.uptimeMillis() - armedAt)).coerceAtLeast(0L)
-        thumb.animate().alpha(1f).setStartDelay(left).setDuration(Look.QUICK).start()
+        thumb.animate().alpha(1f).setStartDelay(left).setDuration(Motion.fast).setInterpolator(Motion.ease()).start()
     }
+
+    // The running snap or spring-back; a new touch or a new question stops it so it can't move the thumb under them.
+    private var settle: android.animation.ValueAnimator? = null
 
     private fun ready() = !fired && !locked && SystemClock.uptimeMillis() - armedAt >= 700
 
@@ -106,7 +112,7 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
         thumb.translationX = x
         val p = x / span
         if (!ink) {
-            fill.layoutParams = (fill.layoutParams as LayoutParams).apply { width = (x + context.dp(64f)).toInt().takeIf { x > 0f } ?: 0 }
+            fill.layoutParams = (fill.layoutParams as LayoutParams).apply { width = (x + context.dp(TRACK)).toInt().takeIf { x > 0f } ?: 0 }
             fill.requestLayout()
         }
         label.alpha = (1f - p * 2f).coerceIn(0f, 1f)
@@ -121,6 +127,7 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
             MotionEvent.ACTION_DOWN -> {
                 val left = thumb.left + thumb.translationX
                 if (!ready() || e.x < left || e.x > left + thumb.width) return false
+                settle?.cancel()
                 dragging = true
                 pointer = e.getPointerId(0)
                 lastX = e.x
@@ -149,16 +156,17 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
         pointer = -1
         if (yes) {
             fired = true
-            animateTo(span, Look.QUICK, Look.quick())
+            animateTo(span, Motion.fast, Motion.ease())
             performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS)
             postDelayed(fire, 150)
         } else {
-            animateTo(0f, 280, Look.pop())
+            animateTo(0f, Motion.spring, Motion.spring())
         }
     }
 
     private fun animateTo(to: Float, ms: Long, how: android.animation.TimeInterpolator) {
-        android.animation.ValueAnimator.ofFloat(thumb.translationX, to).apply {
+        settle?.cancel()
+        settle = android.animation.ValueAnimator.ofFloat(thumb.translationX, to).apply {
             duration = ms
             interpolator = how
             addUpdateListener { move(it.animatedValue as Float) }
@@ -203,5 +211,10 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(context.dp(64f), MeasureSpec.EXACTLY))
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(context.dp(TRACK), MeasureSpec.EXACTLY))
+
+    private companion object {
+        const val TRACK = Space.s64
+        const val KNOB = Space.s48
+    }
 }

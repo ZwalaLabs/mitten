@@ -34,16 +34,16 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
         background = Look.sheet(c)
         // Takes the taps that miss a button, so they don't reach the scrim, without becoming a TalkBack stop that swallows the title.
         setOnTouchListener { _, _ -> true }
-        addView(View(c).apply { background = c.box(Look.line, 2f) }, lp(c.dp(36f), c.dp(4f)) {
+        addView(View(c).apply { background = c.box(Look.line, Radius.pill(Space.s4)) }, lp(c.dp(Space.s32), c.dp(Space.s4)) {
             gravity = Gravity.CENTER_HORIZONTAL
-            topMargin = c.dp(10f)
-            bottomMargin = c.dp(18f)
+            topMargin = c.dp(Space.s12)
+            bottomMargin = c.dp(Space.s16)
         })
         addView(head.view)
-        addView(yes, lp { topMargin = c.dp(24f) })
-        addView(slide, lp { topMargin = c.dp(24f) })
-        addView(keep, lp { topMargin = c.dp(10f) })
-        addView(keepQuiet, lp { topMargin = c.dp(10f) })
+        addView(yes, lp { topMargin = c.dp(Space.s24) })
+        addView(slide, lp { topMargin = c.dp(Space.s24) })
+        addView(keep, lp { topMargin = c.dp(Space.s12) })
+        addView(keepQuiet, lp { topMargin = c.dp(Space.s12) })
     }
 
     val view: FrameLayout = FrameLayout(c).apply {
@@ -71,15 +71,18 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
         keepQuiet.visibility = slide.visibility
         if (slideToConfirm) slide.arm(yesLabel)
         action = onYes
-        sheet.setPadding(c.dp(24f), 0, c.dp(24f), c.dp(24f) + app.barBottom)
+        sheet.setPadding(c.dp(Space.s24), 0, c.dp(Space.s24), c.dp(Space.s24) + app.barBottom)
         view.visibility = View.VISIBLE
         app.overlay = this
         app.shade(true)
         shownAt = SystemClock.uptimeMillis()
         scrim.alpha = 0f
-        scrim.animate().alpha(1f).setDuration(Look.QUICK).setInterpolator(Look.quick())
-        sheet.translationY = c.dp(400f).toFloat()
-        sheet.animate().translationY(0f).setDuration(Look.ENTER).setInterpolator(Look.enter())
+        scrim.animate().alpha(1f).setDuration(Motion.base).setInterpolator(Motion.ease())
+        // Rises from just below the screen: its own height, measured before it is laid out.
+        sheet.measure(View.MeasureSpec.makeMeasureSpec(c.resources.displayMetrics.widthPixels, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+        sheet.translationY = sheet.measuredHeight.toFloat()
+        // Anchored to the bottom edge, so it eases in: a spring's overshoot would lift it off the edge.
+        sheet.animate().translationY(0f).setDuration(Motion.slow).setInterpolator(Motion.ease())
     }
 
     private fun decide(yes: Boolean) {
@@ -94,8 +97,8 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
         if (app.overlay === this) app.overlay = null
         action = null
         app.shade(false)
-        scrim.animate().alpha(0f).setDuration(Look.EXIT).setInterpolator(Look.exit())
-        sheet.animate().translationY(sheet.height.toFloat()).setDuration(Look.EXIT).setInterpolator(Look.exit())
+        scrim.animate().alpha(0f).setDuration(Motion.leave(Motion.base)).setInterpolator(Motion.ease())
+        sheet.animate().translationY(sheet.height.toFloat()).setDuration(Motion.leave(Motion.slow)).setInterpolator(Motion.ease())
             .withEndAction { if (app.overlay !== this) view.visibility = View.GONE }
     }
 }

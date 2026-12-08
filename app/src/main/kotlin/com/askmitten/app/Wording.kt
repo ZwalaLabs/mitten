@@ -74,7 +74,7 @@ object Wording {
 
     fun outcome(title: String) = when (title) {
         "Done" -> "done"
-        "Didn't finish" -> "didn't finish"
+        "Didn't finish" -> "couldn't do it"
         "Stopped" -> "you stopped me"
         "Missed" -> "missed"
         "Skipped" -> "skipped"
@@ -95,7 +95,7 @@ object Wording {
         val last = s.last?.takeIf { today(it.at) } ?: return (next ?: "") to Tone.PLAIN
         return when (last.title) {
             "Done" -> listOfNotNull("done today", next).joinToString(" · ") to Tone.GOOD
-            "Didn't finish" -> "didn't finish today" to Tone.EMBER
+            "Didn't finish" -> "couldn't do it today" to Tone.EMBER
             "Stopped" -> listOfNotNull("stopped today", next).joinToString(" · ") to Tone.PLAIN
             "Skipped" -> listOfNotNull("skipped today", next).joinToString(" · ") to Tone.PLAIN
             else -> listOfNotNull("missed today", next).joinToString(" · ") to Tone.PLAIN
@@ -103,6 +103,11 @@ object Wording {
     }
 
     fun appName(r: Rules.Rule) = if (r.pkg == "*") "any app" else r.app
+
+    // A rule or schedule saved to read its answer aloud says so wherever it is shown.
+    const val ALOUD = "reads aloud"
+
+    fun aloud(say: Boolean) = if (say && Features.SPEECH) " · $ALOUD" else ""
 
     fun match(r: Rules.Rule) = listOfNotNull(
         r.from.takeIf { it.isNotEmpty() }?.let { "from $it" },

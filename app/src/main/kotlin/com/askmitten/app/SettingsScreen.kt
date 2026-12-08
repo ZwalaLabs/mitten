@@ -10,8 +10,8 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 
 private fun MittenActivity.lead(icon: Int, fill: Int, tint: Int) = FrameLayout(this).apply {
-    background = box(fill, 20f)
-    addView(glyph(icon, tint), FrameLayout.LayoutParams(dp(20f), dp(20f), Gravity.CENTER))
+    background = box(fill, Radius.pill(Size.round))
+    addView(glyph(icon, tint), FrameLayout.LayoutParams(dp(Size.icon), dp(Size.icon), Gravity.CENTER))
 }
 
 private fun MittenActivity.lead(k: Checks.Check) = when (k.state) {
@@ -20,16 +20,19 @@ private fun MittenActivity.lead(k: Checks.Check) = when (k.state) {
     Checks.State.UNKNOWN -> lead(k.icon, Look.well, Look.soft)
 }
 
+// A choice inside a three-part pill: the pill is one touch target tall, the choice sits inside its padding.
+private const val SEGMENT = Size.touch - 2 * Space.s4
+
 private fun MittenActivity.chevron() = glyph(R.drawable.ic_chev, Look.soft)
 
 private fun MittenActivity.facts(rows: List<Pair<String, String>>) = card().apply {
-    setPadding(dp(16f), dp(2f), dp(16f), dp(2f))
+    setPadding(dp(Space.s16), dp(Space.s4), dp(Space.s16), dp(Space.s4))
     rows.forEachIndexed { i, (k, v) ->
-        if (i > 0) addView(View(context).apply { setBackgroundColor(Look.line) }, lp(MATCH_PARENT, dp(1f)))
+        if (i > 0) addView(View(context).apply { setBackgroundColor(Look.line) }, lp(MATCH_PARENT, dp(Border.hair)))
         addView(row {
-            minimumHeight = dp(50f)
-            addView(text(Look.Type.BODY, k, Look.soft), lp(0, WRAP_CONTENT, 1f))
-            addView(text(Look.Type.BODY, v, Look.ink, 600).apply { gravity = Gravity.END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(16f) })
+            minimumHeight = dp(Size.touch)
+            addView(text(Type.text16, k, Look.soft), lp(0, WRAP_CONTENT, 1f))
+            addView(text(Type.text16, v, Look.ink, Weight.strong).apply { gravity = Gravity.END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(Space.s16) })
         })
     }
 }
@@ -45,17 +48,17 @@ fun MittenActivity.restrictedSteps() = column {
         addView(row {
             gravity = Gravity.TOP
             addView(FrameLayout(context).apply {
-                background = box(Look.well, 11f)
-                addView(text(Look.Type.MICRO, "${i + 1}"), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
-            }, lp(dp(22f), dp(22f)) { marginEnd = dp(10f) })
-            addView(text(Look.Type.SMALL, s), lp(0, WRAP_CONTENT, 1f))
-        }, lp { bottomMargin = dp(10f) })
+                background = box(Look.well, Radius.pill(Space.s24))
+                addView(text(Type.text12, "${i + 1}", Look.ink, Weight.strong), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+            }, lp(dp(Space.s24), dp(Space.s24)) { marginEnd = dp(Space.s12) })
+            addView(text(Type.text14, s), lp(0, WRAP_CONTENT, 1f))
+        }, lp { bottomMargin = dp(Space.s8) })
     }
-    addView(button("open app info", Btn.PRIMARY, small = true) { Checks.openAppInfo(this@restrictedSteps) }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = -dp(2f); bottomMargin = -dp(6f) })
+    addView(button("open app info", Btn.PRIMARY, small = true) { Checks.openAppInfo(this@restrictedSteps) }, lp(WRAP_CONTENT, WRAP_CONTENT) { bottomMargin = -dp((Size.touch - Size.buttonSmall) / 2f) })
 }
 
 class SettingsScreen(app: MittenActivity) : PageScreen(app) {
-    private val summary = c.text(Look.Type.BODY, "", Look.soft).apply { setPadding(c.dp(4f), c.dp(6f), c.dp(4f), 0) }
+    private val summary = c.text(Type.text16, "", Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }
     private val segments = c.row()
     private val rows = c.column()
     private var drawn = ""
@@ -65,7 +68,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
     init {
         title("settings")
         body.addView(summary)
-        body.addView(segments, lp(h = c.dp(6f)) { topMargin = c.dp(14f); marginStart = c.dp(4f); marginEnd = c.dp(4f) })
+        body.addView(segments, lp(h = c.dp(Space.s8)) { topMargin = c.dp(Space.s16); marginStart = c.dp(Space.s4); marginEnd = c.dp(Space.s4) })
         body.addView(rows)
     }
 
@@ -84,7 +87,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         summary.text = if (on == need.size) "everything i need is on." else "$on of ${need.size} things i need are on."
         segments.removeAllViews()
         repeat(need.size) { i ->
-            segments.addView(View(c).apply { background = c.box(if (i < on) Look.ink else Look.line, 3f) }, lp(0, MATCH_PARENT, 1f) { if (i > 0) marginStart = c.dp(6f) })
+            segments.addView(View(c).apply { background = c.box(if (i < on) Look.ink else Look.line, Radius.pill(Space.s8)) }, lp(0, MATCH_PARENT, 1f) { if (i > 0) marginStart = c.dp(Space.s4) })
         }
 
         rows.removeAllViews()
@@ -93,14 +96,14 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         rows.addView(c.section("nice to have"))
         rows.addView(c.group(nice.map(::niceRow)))
         rows.addView(c.section("how i behave"))
-        rows.addView(c.group(listOf(askFirstRow(), listenRow(), lookRow())))
+        rows.addView(c.group(listOfNotNull(askFirstRow(), listenRow(), if (Features.SPEECH) speakRow() else null, lookRow())))
         rows.addView(c.section("about"))
         rows.addView(c.group(listOf(
             c.groupRow(null, "what leaves your phone", "", trailing = c.chevron()).apply {
                 setOnClickListener { app.push(MittenActivity.Page.PRIVACY) }
                 pressable()
             },
-            c.groupRow(null, "version", "", trailing = c.text(Look.Type.BODY, version(), Look.soft)),
+            c.groupRow(null, "version", "", trailing = c.text(Type.text16, version(), Look.soft)),
         )))
         // Debug builds only: walk through first-run setup again without wiping the app's data.
         if (c.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
@@ -121,12 +124,12 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
 
     private fun needRow(k: Checks.Check, restricted: Boolean): View = c.row {
         gravity = Gravity.TOP
-        minimumHeight = c.dp(68f)
-        setPadding(0, c.dp(14f), 0, c.dp(14f))
-        addView(c.lead(k), lp(c.dp(40f), c.dp(40f)) { marginEnd = c.dp(14f) })
+        minimumHeight = c.dp(Size.round + 2 * Space.s12)
+        setPadding(0, c.dp(Space.s12), 0, c.dp(Space.s12))
+        addView(c.lead(k), lp(c.dp(Size.round), c.dp(Size.round)) { marginEnd = c.dp(Space.s16) })
         addView(c.column {
-            addView(c.text(Look.Type.LABEL, k.title))
-            addView(c.text(Look.Type.CAPTION, k.line, if (k.state == Checks.State.OFF) Look.ember else Look.soft))
+            addView(c.text(Type.text16, k.title, Look.ink, Weight.strong))
+            addView(c.text(Type.text14, k.line, if (k.state == Checks.State.OFF) Look.ember else Look.soft))
             val label = k.button
             if (label != null && k.state != Checks.State.ON) {
                 val kind = if (k.state == Checks.State.OFF) Btn.PRIMARY else Btn.QUIET
@@ -136,13 +139,13 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
                     if (restricted) addView(c.button("show me how", Btn.QUIET, small = true) {
                         guide = !guide
                         refresh()
-                    }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(8f) })
-                }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(4f); bottomMargin = -c.dp(6f) })
+                    }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s8) })
+                }, lp(WRAP_CONTENT, WRAP_CONTENT) { bottomMargin = -c.dp((Size.touch - Size.buttonSmall) / 2f) })
             }
-            if (restricted && guide) addView(c.restrictedSteps(), lp { topMargin = c.dp(14f) })
+            if (restricted && guide) addView(c.restrictedSteps(), lp { topMargin = c.dp(Space.s16) })
         }, lp(0, WRAP_CONTENT, 1f))
         if (k.id == Checks.Id.ENGINE) {
-            addView(c.chevron(), lp(c.dp(18f), c.dp(18f)) { marginStart = c.dp(8f); topMargin = c.dp(11f) })
+            addView(c.chevron(), lp(c.dp(Size.icon), c.dp(Size.icon)) { marginStart = c.dp(Space.s8); topMargin = c.dp((Size.round - Size.icon) / 2f) })
             contentDescription = "my engine, ${k.line}"
             setOnClickListener { app.push(MittenActivity.Page.ENGINE) }
             pressable()
@@ -159,15 +162,15 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
     private fun lookRow(): View {
         val now = Look.mode(c)
         val pill = c.row {
-            background = c.box(Look.well, 24f)
-            setPadding(c.dp(4f), c.dp(4f), c.dp(4f), c.dp(4f))
+            background = c.box(Look.well, Radius.pill(Size.touch))
+            setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4))
             listOf(Look.SYSTEM to "same as phone", Look.LIGHT to "light", Look.DARK to "dark").forEach { (m, label) ->
                 val on = m == now
-                addView(c.text(Look.Type.SMALL, label, if (on) Look.ink else Look.soft, if (on) 700 else 500).apply {
+                addView(c.text(Type.text14, label, if (on) Look.ink else Look.soft, if (on) Weight.strong else Weight.text).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
-                    minHeight = c.dp(40f)
-                    if (on) background = c.box(Look.card, 20f)
+                    minHeight = c.dp(SEGMENT)
+                    if (on) background = c.box(Look.card, Radius.pill(SEGMENT))
                     isSelected = on
                     contentDescription = "look: $label" + if (on) ", selected" else ""
                     setOnClickListener {
@@ -176,13 +179,13 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
                         app.recreate()
                     }
                     pressable()
-                }, lp(0, c.dp(40f), if (m == Look.SYSTEM) 1.4f else 1f))
+                }, lp(0, c.dp(SEGMENT), if (m == Look.SYSTEM) 1.4f else 1f))
             }
         }
         return c.column {
-            setPadding(0, c.dp(14f), 0, c.dp(14f))
-            addView(c.text(Look.Type.LABEL, "look"))
-            addView(pill, lp { topMargin = c.dp(10f) })
+            setPadding(0, c.dp(Space.s12), 0, c.dp(Space.s12))
+            addView(c.text(Type.text16, "look", Look.ink, Weight.strong))
+            addView(pill, lp { topMargin = c.dp(Space.s8) })
         }
     }
 
@@ -203,6 +206,15 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         }
         return c.groupRow(null, "start listening when i open", "when you hold the power button", Look.soft, toggle)
     }
+
+    private fun speakRow(): View {
+        val toggle = Toggle(c).apply {
+            set(Prefs.speakAnswers(c))
+            contentDescription = "speak answers"
+            onChange = { Prefs.setSpeakAnswers(c, it) }
+        }
+        return c.groupRow(null, "speak answers", "read my answers out loud", Look.soft, toggle)
+    }
 }
 
 class EngineScreen(app: MittenActivity) : PageScreen(app) {
@@ -217,7 +229,7 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
         drawn = key
         body.removeAllViews()
         title("my engine", k.line)
-        if (c.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) body.addView(chooser(), lp { topMargin = c.dp(18f) })
+        if (c.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) body.addView(chooser(), lp { topMargin = c.dp(Space.s24) })
         if (Prefs.inApp(c)) {
             val ep = Endpoint.load(c)
             body.addView(c.facts(listOf(
@@ -228,7 +240,7 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
                     ep.base != Endpoint.OPENROUTER -> "not sent to this host"
                     else -> "set"
                 },
-            )), lp { topMargin = c.dp(18f) })
+            )), lp { topMargin = c.dp(Space.s24) })
             if (ep.proxy) body.addView(c.note("the AI is on me, up to a free allowance each day."))
             return
         }
@@ -247,7 +259,7 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
             "AI key" to yes(r?.key, "set", "not set"),
             "paired" to yes(r?.paired, "yes", "no"),
             "checked" to (if (Engine.checking) "checking…" else r?.let { Wording.at(c, it.at) } ?: "not yet"),
-        )), lp { topMargin = c.dp(18f) })
+        )), lp { topMargin = c.dp(Space.s24) })
         when (state) {
             Engine.State.EXTERNAL_OFF -> step("open Termux, paste this line and press enter. it lets me start tasks there.", Engine.ALLOW_LINE)
             Engine.State.NEVER_OPENED -> step("open Termux once and wait until it finishes setting up.", null)
@@ -261,23 +273,23 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
         val fix = k.fix
         val button = k.button
         if (k.state == Checks.State.OFF && button != null && button != "show me" && fix != null) {
-            body.addView(c.button(button, Btn.PRIMARY) { fix(app) }, lp { topMargin = c.dp(18f) })
+            body.addView(c.button(button, Btn.PRIMARY) { fix(app) }, lp { topMargin = c.dp(Space.s24) })
         }
-        body.addView(c.button("check again", Btn.LINE) { Engine.probe(c) }, lp { topMargin = c.dp(14f) })
+        body.addView(c.button("check again", Btn.LINE) { Engine.probe(c) }, lp { topMargin = c.dp(Space.s12) })
     }
 
     // Debug builds only: which loop runs tasks, to compare the two on one phone.
     private fun chooser(): View = c.row {
-        background = c.box(Look.well, 24f)
-        setPadding(c.dp(4f), c.dp(4f), c.dp(4f), c.dp(4f))
+        background = c.box(Look.well, Radius.pill(Size.touch))
+        setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4))
         val now = Prefs.engine(c)
         listOf(Prefs.AUTO to "auto", Prefs.APP to "built in", Prefs.TERMUX to "Termux").forEach { (e, label) ->
             val on = e == now
-            addView(c.text(Look.Type.SMALL, label, if (on) Look.ink else Look.soft, if (on) 700 else 500).apply {
+            addView(c.text(Type.text14, label, if (on) Look.ink else Look.soft, if (on) Weight.strong else Weight.text).apply {
                 gravity = Gravity.CENTER
                 maxLines = 1
-                minHeight = c.dp(40f)
-                if (on) background = c.box(Look.card, 20f)
+                minHeight = c.dp(SEGMENT)
+                if (on) background = c.box(Look.card, Radius.pill(SEGMENT))
                 isSelected = on
                 contentDescription = "engine: $label" + if (on) ", selected" else ""
                 setOnClickListener {
@@ -285,29 +297,29 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
                     refresh()
                 }
                 pressable()
-            }, lp(0, c.dp(40f), 1f))
+            }, lp(0, c.dp(SEGMENT), 1f))
         }
     }
 
     private fun step(line: String, code: String?) {
         body.addView(c.section("one more step"))
-        body.addView(c.text(Look.Type.BODY, line).apply { setPadding(c.dp(4f), 0, c.dp(4f), 0) })
+        body.addView(c.text(Type.text16, line).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })
         if (code != null) {
-            body.addView(c.text(Look.Type.SMALL, code).apply {
+            body.addView(c.text(Type.text14, code).apply {
                 typeface = Typeface.MONOSPACE
                 setTextIsSelectable(true)
-                background = c.box(Look.well, 16f)
-                setPadding(c.dp(14f), c.dp(12f), c.dp(14f), c.dp(12f))
-            }, lp { topMargin = c.dp(12f) })
+                background = c.box(Look.well, Radius.code)
+                setPadding(c.dp(Space.s16), c.dp(Space.s12), c.dp(Space.s16), c.dp(Space.s12))
+            }, lp { topMargin = c.dp(Space.s12) })
         }
         body.addView(c.row {
             if (code != null) addView(c.button("copy", Btn.QUIET) {
                 c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Termux", code))
-            }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginEnd = c.dp(10f) })
+            }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginEnd = c.dp(Space.s12) })
             addView(c.button("open Termux", Btn.PRIMARY) {
                 c.packageManager.getLaunchIntentForPackage(Engine.TERMUX)?.let { runCatching { c.startActivity(it) } }
             }, lp(WRAP_CONTENT, WRAP_CONTENT))
-        }, lp { topMargin = c.dp(14f) })
+        }, lp { topMargin = c.dp(Space.s16) })
     }
 }
 
@@ -337,7 +349,7 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             "turning it off" to "turn off “see and tap the screen” and i can't read or touch anything. stop any task with stop. delete a one-time task, routine or rule from its page.",
         ).forEach { (head, text) ->
             body.addView(c.section(head))
-            body.addView(c.text(Look.Type.BODY, text).apply { setPadding(c.dp(4f), 0, c.dp(4f), 0) })
+            body.addView(c.text(Type.text16, text).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })
         }
     }
 }

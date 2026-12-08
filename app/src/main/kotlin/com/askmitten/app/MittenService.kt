@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -31,6 +32,8 @@ class MittenService : AccessibilityService() {
         const val PORT = 8765
         private const val WAITING = "error: waiting for the user's answer"
         private const val MAX_TASK = 200
+        private val QUOTED = Regex("\"[^\"]*\"|“[^”]*”")
+        private val ALOUD_WORDS = Regex("\\b(aloud|out loud|read (it |this |that |them )?to me|read me|say it(?![\'’]))\\b", RegexOption.IGNORE_CASE)
         private const val STOPPED = "error: stopped by the user. Stop now and report what you had done."
 
         @Volatile
@@ -79,13 +82,14 @@ class MittenService : AccessibilityService() {
         // Plain text can be a message the user asked about, so it gets more room than a button's label.
         private const val MAX_TEXT = 500
         private const val MAX_ABSORBED_PIECES = 4
+        private const val MAX_ROW_CHILDREN = 12
         private const val SETTLE_MS = 700L
         private const val FRONT_WAIT_MS = 1800L
         private val SKIP_UI_CLOCKS = setOf("com.google.android.deskclock", "com.android.deskclock")
         private const val MAX_HEADERS = 50
         private const val MAX_LINE = 65536
         private val KEY_WORDS = listOf("enter", "search", "send", "done", "tab", "back", "home", "recents", "notifications")
-        private val ACTIONS = setOf("/tap", "/tapxy", "/longpress", "/type", "/swipe", "/key", "/open", "/do", "/intent", "/link", "/wait")
+        private val ACTIONS = setOf("/tap", "/tapxy", "/longpress", "/set", "/type", "/swipe", "/key", "/open", "/do", "/intent", "/link", "/wait")
         private const val MAX_STEPS = 10
         private const val TARGET_WAIT_MS = 3000L
         private const val IME_EFFECT_MS = 2000L
@@ -96,11 +100,38 @@ class MittenService : AccessibilityService() {
         private const val MAX_STEP_WAIT_S = 10
         // Well inside phone's 60 s curl limit, so a batch never outlives the call that started it.
         private const val BATCH_MS = 25_000L
-        private val NOT_IN_BATCH = setOf("ask", "done", "when", "once", "every", "cancel", "remember", "intent", "link")
+        private val NOT_IN_BATCH = setOf("ask", "done", "fail", "when", "once", "every", "cancel", "remember", "intent", "link")
         private const val NO_RUN = "error: no task is running"
         private const val CALL_YES = "a call needs its own yes first: `phone ask call \"<who>\"`, or `phone ask join \"<meeting>\"` for a meeting (no other question allows one), and that yes allows one call within a minute"
         private const val NO_CALL_TAP = "error: not tapped: this would start or answer a call; $CALL_YES"
         private const val NO_CALL_APP = "error: not done: a task the user didn't start can't touch the phone app or a call screen; $CALL_YES"
+        private const val NO_DELETE_TAP = "error: not tapped: this deletes files, photos, many items or something for good, which always needs the user's yes first, " +
+            "even when you act without asking: run `phone ask delete \"WHAT\"` naming what and how many (for example `phone ask delete \"6 screenshots\"`), then tap it again; " +
+            "one yes covers the rest of this task's deletes"
+        private const val LINK_YES = "I need your yes to open a link. Tap Try again and I'll ask you first."
+        private const val LINK_YES_MESSAGE = "I need your yes to open a link from a message. Tap Try again and I'll ask you first."
+        private val NOT_LINKS = setOf("tel", "mailto", "geo", "sms", "smsto", "mms", "mmsto")
+        private val KNOWN_BROWSERS = setOf(
+            "com.android.chrome", "com.chrome.beta", "com.chrome.dev", "org.mozilla.firefox", "org.mozilla.focus", "org.mozilla.klar",
+            "com.sec.android.app.sbrowser", "com.microsoft.emmx", "com.brave.browser", "com.opera.browser", "com.opera.mini.native",
+            "com.duckduckgo.mobile.android", "com.heytap.browser", "com.coloros.browser", "com.mi.globalbrowser", "com.android.browser",
+            "com.UCMobile.intl", "com.vivaldi.browser", "com.kiwibrowser.browser", "com.yandex.browser", "com.huawei.browser",
+        )
+        private const val SYSTEM_UI = "com.android.systemui"
+        private val NOTIFICATION_ROW = Regex("expandableNotificationRow|^android:id/(?:notification_main_column|app_name_text|header_text|title)$")
+        private val URL_BAR_IDS = setOf(
+            "url_bar", "search_box_text", "mozac_browser_toolbar_edit_url_view", "mozac_browser_toolbar_url_view", "urlView", "url_edit",
+            "location_bar_edit_text", "sbrowser_url_bar", "url_field", "omnibarTextInput", "addressbarEdit", "search_src_text_url",
+        )
+        private val URL_BAR_ID = Regex("^(?:url_?bar|url_?field|edit_?url|location_?bar|omni_?box|omni_?bar|address_?bar)", RegexOption.IGNORE_CASE)
+        private val URL_BAR_HINT = Regex("^(?:search or (?:type|enter)|type (?:a )?(?:url|web address)|enter (?:a )?(?:url|web address))", RegexOption.IGNORE_CASE)
+        private const val NO_DELETE_SET = "error: not set: this slider deletes files, photos, many items or something for good, which always needs the user's yes first, " +
+            "even when you act without asking: run `phone ask delete \"WHAT\"` naming what and how many, then set it again"
+        // Some phones draw their own sliders, which show only as a number; guessing at them with taps and swipes went nowhere.
+        private const val NO_SLIDER = "error: nothing on this screen is a `slider` that phone set can move (some phones draw their own, which show only " +
+            "as a plain number). For brightness try the slider in the shade (`phone notifications`); for silent, a switch such as \"Silent mode\". " +
+            "Otherwise don't tap or swipe at it: tell the user to set it themselves"
+        private const val NO_CALL_DRAG = "error: not set: dragging in a phone, contacts or chat app can start a call on some phones; $CALL_YES"
         private const val NO_CALL_SWIPE = "error: not swiped: a sideways swipe in a phone, contacts or chat app can start a call on some phones; $CALL_YES"
         private val CALL_APPS = setOf(
             "com.android.server.telecom", "com.android.dialer", "com.google.android.dialer", "com.android.incallui",
@@ -108,14 +139,8 @@ class MittenService : AccessibilityService() {
             "com.samsung.android.app.contacts",
         )
         private val IN_CALL_UI = setOf("com.android.incallui", "com.samsung.android.incallui", "com.android.server.telecom")
-        // Chat and SMS apps with call buttons; the phone's own SMS app is added at run time.
-        private val CHAT_APPS = setOf(
-            "com.google.android.apps.messaging", "com.samsung.android.messaging", "com.android.mms", "com.android.messaging",
-            "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "org.thoughtcrime.securesms", "com.google.android.apps.tachyon",
-            "com.facebook.orca", "com.viber.voip", "com.skype.raider", "jp.naver.line.android", "com.tencent.mm", "com.kakao.talk",
-            "us.zoom.videomeetings", "com.microsoft.teams", "com.discord", "com.Slack", "com.google.android.apps.meetings",
-        )
         private const val MAX_CALLEE = 60
+        private const val MAX_DELETE = 80
         private const val CALL_POLL_MS = 300L
         // A call that goes live this soon after the run's own input is the run's; otherwise the user placed it.
         private const val BLAME_MS = 3000L
@@ -132,11 +157,13 @@ class MittenService : AccessibilityService() {
         private val STOPPED_NOTICE = "Mitten stopped a task" to "a call started while a task was running. if you didn't start it, hang up."
         private val AFTER_NOTICE = "A call started after a task" to "a call started just after a task. if you didn't start it, hang up."
         private const val RINGING = "error: not done: the phone is ringing and a run never touches a ringing call; run `phone wait 10`, then try again"
-        private const val PHONE_VERSION = 3
+        private const val PHONE_VERSION = 5
+        private const val OLD_ASK_PHONE = "error: this phone command is too old to ask about a link; tell the user to run scripts/install.sh to update the phone command, and stop"
         private const val OLD_CALL_PHONE = "error: this phone command is too old to ask for a call; tell the user to run scripts/install.sh to update the phone command, and stop"
         private const val ENDED = "error: this task has ended"
+        const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
-        private val RUN_SCOPED = setOf("/ask", "/intent", "/link", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember")
+        private val RUN_SCOPED = setOf("/ask", "/fail", "/intent", "/link", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
         private const val OWN_SCREEN = "Mitten's own screen is showing; use phone home or phone open to continue."
@@ -151,6 +178,10 @@ class MittenService : AccessibilityService() {
     private val workers = java.util.concurrent.Executors.newFixedThreadPool(6)
     private val bounds = ArrayList<Rect>()
     private val texts = ArrayList<String>()
+    private val said = HashSet<AccessibilityNodeInfo>()
+    private val borrowed = HashSet<AccessibilityNodeInfo>()
+    private var screenHeight = 0
+    private var stateWords: Pair<String, Set<String>>? = null
     private var shown = ""
     private var blockedScreen: String? = null
 
@@ -246,6 +277,7 @@ class MittenService : AccessibilityService() {
     // Pressing power during a scheduled or rule run means "not now": end it rather than act on a dark screen.
     private val screenOff = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+            Agent.screenOff()
             if (Agent.unattended()) Agent.stop(c)
         }
     }
@@ -510,6 +542,7 @@ class MittenService : AccessibilityService() {
         windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.firstNotNullOfOrNull { w -> w.root?.takeIf { !own(it) } }
 
     // With Termux in front the agent could type `am start` there and skip the intent gate, so during a run it never stays on screen.
+    // Termux lacks "display over other apps", so only in front can it start activities; never have users grant it that.
     private fun leaveTermux(): Boolean {
         if (!Agent.running) return false
         if (Gate.offLimits(topApp()?.packageName?.toString()) != Gate.TERMUX_OFF) return false
@@ -666,11 +699,14 @@ class MittenService : AccessibilityService() {
     private fun route(path: String, p: Map<String, String>, pairs: List<Pair<String, String>>, run: Int): String = when (path) {
         "/ask" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else ask(p["q"].orEmpty().trim(), p["kind"], p["who"].orEmpty(), run)
         // pi exits non-zero when it never got going (no key, no network); 124 and 143 are the timeout and the stop, worded already.
+        // The Termux engine's `phone fail`; the in-app loop ends the run itself.
+        // After a no the ending is the user's choice, not a failure, as in the in-app loop.
+        "/fail" -> { Agent.done(this, p["text"].orEmpty().trim().ifEmpty { "I couldn't do it." }, run, failed = !Agent.declined); "ok" }
         "/done" -> { Agent.done(this, p["text"].orEmpty(), p["run"]?.toIntOrNull(), failed = (p["exit"]?.toIntOrNull() ?: 0) !in setOf(0, 124, 143)); "ok" }
-        "/notifs" -> NotifReader.list(
+        "/notifs" -> Agent.readThirdParty().let { NotifReader.list(
             p.int("n").takeIf { it > 0 } ?: 15, mask = Agent.running && !Agent.interactive,
             reveal = Agent.running && Agent.interactive && Memory.keyword(Agent.task),
-        )
+        ) }
         // rules, schedules and unschedule are the old verbs, kept working for prompts written before saved and cancel.
         "/saved", "/rules", "/schedules" -> SavedTasks.list(this)
         "/cancel" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
@@ -683,8 +719,8 @@ class MittenService : AccessibilityService() {
         "/ping" -> "ok"
         "/brief" -> runCatching { Skills.brief(this, inApp = run >= 0 && Agent.inApp) }.getOrElse { "error: could not build the brief: ${it.message}" }
         "/skill" -> runCatching { Skills.card(this, p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }
-        "/intent", "/link" -> ringHold() ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run)
-        else -> (if (path in ACTIONS) ringHold() else null) ?: synchronized(nodes) { screenRoute(path, p, pairs.filter { it.first == "s" }.map { it.second }) }
+        "/intent", "/link" -> typingHold() ?: ringHold() ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run)
+        else -> (if (path in ACTIONS && path != "/wait" || path == "/screen") typingHold() else null) ?: (if (path in ACTIONS) ringHold() else null) ?: synchronized(nodes) { screenRoute(path, p, pairs.filter { it.first == "s" }.map { it.second }) }
     }
 
     // `phone ask call "Kenji"` is the only question whose yes allows a call, and the service words it, so a yes to
@@ -693,8 +729,11 @@ class MittenService : AccessibilityService() {
     // with "Call" or "Join" ("Join the waitlist?") stays a plain question.
     private fun ask(q: String, kind: String?, rawWho: String, run: Int): String {
         if (kind == null && oldPhone.get() == true && Regex("^(?:video )?(?:call|join)\\b", RegexOption.IGNORE_CASE).containsMatchIn(q)) return OLD_CALL_PHONE
+        if (kind == null && oldPhone.get() == true && Regex("^link\\s", RegexOption.IGNORE_CASE).containsMatchIn(q)) return OLD_ASK_PHONE
         if (kind == null) return Agent.ask(this, q.ifBlank { "Continue?" }, 180, run)
-        if (kind != "call" && kind != "join") return "error: use phone ask call \"NAME\" or phone ask join \"MEETING\""
+        if (kind == "delete") return askDelete(rawWho, run)
+        if (kind == "link") return askLink(rawWho, run)
+        if (kind != "call" && kind != "join") return "error: use phone ask call \"NAME\", phone ask join \"MEETING\", phone ask delete \"WHAT\" or phone ask link \"URL\""
         // One short line, so padding can't push anything else into the question.
         val who = clip(rawWho.trim().lineSequence().first().replace(Regex("\\s+"), " ").trim().trimEnd('.', '?', '!').trim(), MAX_CALLEE)
         val join = kind == "join"
@@ -703,6 +742,51 @@ class MittenService : AccessibilityService() {
         val a = Agent.ask(this, question, 180, run)
         if (a == "approved") Agent.approveCall()
         return a
+    }
+
+    // Mitten words the question, and its yes lets every delete tap of this run through, so the user is asked once, not per file.
+    private fun askDelete(rawWhat: String, run: Int): String {
+        val what = clip(rawWhat.trim().lineSequence().firstOrNull().orEmpty().replace(Regex("\\s+"), " ").trim().trimEnd('.', '?', '!').trim(), MAX_DELETE)
+        if (what.isEmpty()) return "error: say what will be deleted and how many: phone ask delete \"6 screenshots\""
+        needYes("I need your yes to delete $what. Tap Try again and I'll ask you first.", run)?.let { return it }
+        val a = Agent.ask(this, "Delete $what? You may not be able to undo this.", 180, run)
+        if (a == "approved") Agent.approveDelete(run)
+        return if (a == "approved") a else "${AgentLoop.DECLINE} deleting it ($a)"
+    }
+
+    // Mitten words it: a web address shows its real domain, a link with no visible address only what it claims to be. A
+    // yes covers that link (scheme, host and path) for this run, or one tap of a link with no visible address. The guards'
+    // refusals name exactly the target to pass here, so the key this yes stores is the one they check.
+    private fun askLink(raw: String, run: Int): String {
+        val target = Gate.askTarget(raw)
+        if (target.isEmpty()) return "error: say which link: phone ask link \"https://…\""
+        if (Gate.appLink(target)) return "error: this isn't a web link; open it with `${Gate.intentCommand(target)}`, which asks the user itself"
+        val key = Gate.approvalKey(target)
+        val shown = target.removePrefix("text:").removePrefix("TEXT:").trim()
+        val claim = Agent.claim(key)
+        val fromMessage = claim != null || Agent.fromMessage(shown)
+        needYes(if (fromMessage) LINK_YES_MESSAGE else LINK_YES, run)?.let { return it }
+        val q = when {
+            claim != null -> Gate.hiddenLinkQuestion(claim)
+            key.startsWith("url:") || Gate.web(shown) -> Gate.linkQuestion(shown, fromMessage)
+            else -> Gate.hiddenLinkQuestion(shown)
+        }
+        return askOpen(q, key, run)
+    }
+
+    private fun askOpen(q: String, key: String, run: Int): String {
+        val a = Agent.ask(this, q, 180, run)
+        if (a == "approved") Agent.approveLink(run, key)
+        return if (a == "approved") a else "${AgentLoop.DECLINE} opening it ($a)"
+    }
+
+    // A routine's or rule's run has nobody to answer a delete question, so instead of waiting it ends at once as couldn't,
+    // with Try again on its notification for when the user is there.
+    private fun needYes(said: String, run: Int?): String? {
+        if (Agent.watched) return null
+        Log.i("mitten", "a delete or a link needs a yes in a run nobody is watching; ending it")
+        Agent.endUnwatched(this, said, run)
+        return ENDED
     }
 
     private fun handler(i: Intent): Pair<String?, android.content.pm.ResolveInfo>? {
@@ -755,7 +839,24 @@ class MittenService : AccessibilityService() {
         if (d.verdict == Gate.Verdict.REFUSE) return d.error
         val app = if (pkg == null) "An app you choose" else ri.activityInfo.applicationInfo.loadLabel(packageManager).toString()
         if (pkg != null) i.setClassName(pkg, ri.activityInfo.name)
-        if (d.verdict == Gate.Verdict.ASK) {
+        val url = i.dataString
+        val web = action == Intent.ACTION_VIEW && url != null && Gate.scheme(url) in setOf("http", "https")
+        val key = if (web) Gate.approvalKey(url!!) else null
+        var approved = key != null && Agent.linkApproved(key)
+        // Once the run has read someone else's words, a web link opens without a question only when the user typed its
+        // domain; any other one asks, worded from the address that will open. Its yes also answers the intent's own
+        // question, so an approved link is asked about once.
+        if (web && !approved && !Agent.mayOpen(url!!)) {
+            if (!Agent.running) return NO_RUN
+            Log.i("mitten", "a link the user didn't type needs a yes: ${Gate.webHost(url) ?: "unreadable address"}")
+            needYes(if (Agent.fromMessage(url)) LINK_YES_MESSAGE else LINK_YES, run)?.let { return it }
+            val q = Gate.linkQuestion(url, Agent.fromMessage(url)) + if (d.verdict == Gate.Verdict.ASK) "\nIt opens in ${clip(app, 60)}." else ""
+            val answer = askOpen(q, key!!, run)
+            if (Agent.halted()) return STOPPED
+            if (answer != "approved") return answer
+            approved = true
+        }
+        if (d.verdict == Gate.Verdict.ASK && !approved) {
             if (!Agent.running) return NO_RUN
             // Asked before taking the nodes lock, so a three-minute wait never blocks phone screen or stop.
             @Suppress("DEPRECATION")
@@ -773,8 +874,9 @@ class MittenService : AccessibilityService() {
             if (Agent.halted()) return STOPPED
             if (Agent.waiting) return WAITING
             Agent.note("opening $app")
-            moveSheet()
+            val moved = moveSheet()
             if (Agent.halted()) return STOPPED
+            if (!moved) return TYPING
             val before = topApp()?.packageName?.toString()
             try {
                 startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -800,8 +902,32 @@ class MittenService : AccessibilityService() {
             val head = if (silent) "sent to $app ($pkg) with SKIP_UI: it handles it in the background and stays closed, so the screen below is unchanged. " +
                 "This line is the confirmation: report it done without opening $app to check, unless the task asked you to check"
             else "opened ${if (pkg == null) "the app chooser" else "$app ($pkg)"}"
-            "$head\n" + finalScreen()
+            (alarmDay(i, pkg)?.let { "$it\n" }.orEmpty()) + "$head\n" + finalScreen()
         }
+    }
+
+    private fun alarmDay(i: Intent, pkg: String?): String? {
+        if (i.action != Gate.SET_ALARM || pkg == null) return null
+        val hour = i.getIntExtra(android.provider.AlarmClock.EXTRA_HOUR, -1).takeIf { it in 0..23 } ?: return null
+        val minute = i.getIntExtra(android.provider.AlarmClock.EXTRA_MINUTES, 0).takeIf { it in 0..59 } ?: return null
+        val now = java.time.LocalDateTime.now()
+        val days = i.getIntegerArrayListExtra(android.provider.AlarmClock.EXTRA_DAYS)
+        val at = Gate.rings(hour, minute, days, now)
+        return Gate.ringLine(at, now, Wording.clockText(this, at.toLocalTime()), repeating = !days.isNullOrEmpty())
+    }
+
+    // A task that asks to be heard but was saved without --say would run silently, so the save stops and says why.
+    // Words such as "out loud" can belong to a message the task sends, so quoted text doesn't count, and the same save sent
+    // again goes through.
+    private val unsaidTold = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun unsaid(task: String, say: Boolean, run: Int): String? {
+        if (!Features.SPEECH) return if (say) "error: --say isn't supported; save it without --say and tell the user answers are shown as text" else null
+        if (say) return null
+        val hit = ALOUD_WORDS.find(task.replace(QUOTED, " "))?.value ?: return null
+        if (unsaidTold.size > 50) unsaidTold.clear()
+        if (!unsaidTold.add("$run\n$task")) return null
+        return "error: nothing saved yet. The task says \"$hit\": if the user asked to hear the answer, add --say; if those words are part of a message, keep them as they are and send the same command again"
     }
 
     private fun addSchedule(p: Map<String, String>, run: Int, once: Boolean): String {
@@ -809,6 +935,7 @@ class MittenService : AccessibilityService() {
         // A task started by a notification could be steered by its text, so only the user's own requests may set up schedules.
         if (!Agent.interactive) return "error: one-time tasks and routines can only be saved in a task the user started"
         if (task.isEmpty() || task.length > MAX_TASK) return "error: give a task under $MAX_TASK characters"
+        if (Regex("(^|\\s)--say\\b").containsMatchIn(task)) return "error: --say ended up in the task; write it as a separate argument, and if this keeps happening tell the user to run scripts/install.sh to update the phone command"
         val spec = p["when"].orEmpty().trim().let { if (once && !it.startsWith("once", ignoreCase = true)) "once $it" else it }
         val plan = when (val r = Schedules.resolve(this, spec, once)) {
             is Schedules.Plan -> r
@@ -817,21 +944,23 @@ class MittenService : AccessibilityService() {
         Scheduler.blocker(this)?.let { return it }
         // phone every still takes a "once …" spec, so the plan, not the verb, says which kind this is.
         val kind = if (Schedules.parse(plan.spec) is Schedules.When.Once) "one-time task" else "routine"
-        val q = "Save a $kind that runs by itself? ${plan.text}: $task"
+        val say = p["say"] == "1"
+        unsaid(task, say, run)?.let { return it }
+        val q = "Save a $kind that runs by itself? ${plan.text}: $task" + Wording.aloud(say)
         val ask = Prefs.askFirst(this)
         if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} this $kind ($it)" }
-        val out = Schedules.add(this, plan, task)
+        val out = Schedules.add(this, plan, task, say)
         if (!ask && !out.startsWith("error")) Schedules.load(this).lastOrNull()?.let { Rules.savedSchedule(this, it) }
         return out
     }
 
-    // A rule's id is its position, r1, r2, … as phone saved prints it; a one-time task's or routine's is its six-character id.
+    // A rule's id is r and its stored number, as phone saved prints it; a one-time task's or routine's is its six-character id.
     private fun cancelSaved(id: String, run: Int): String {
         if (!Agent.interactive) return "error: one-time tasks, routines and rules can only be cancelled in a task the user started"
         val missing = "error: nothing saved has id $id; run `phone saved`"
-        val n = Regex("r(\\d{1,3})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
+        val n = Regex("r(\\d{1,6})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
         if (n != null) {
-            val r = Rules.load(this).getOrNull(n - 1) ?: return missing
+            val r = Rules.load(this).firstOrNull { it.id == n } ?: return missing
             if (Prefs.askFirst(this)) Agent.ask(this, "Delete this rule? ${Wording.spoken(r)}: ${r.task}", 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
             return Rules.remove(this, r)
         }
@@ -858,28 +987,72 @@ class MittenService : AccessibilityService() {
         val task = p["task"].orEmpty()
         val from = p["from"].orEmpty().trim()
         val cond = p["if"].orEmpty().trim()
+        val say = p["say"] == "1"
         // An old phone script, or a flag written as --from=Dave, would otherwise save the flag as the words or the task.
-        if (listOf(app, match, task).any { it.trim().startsWith("--") } || Regex("(^|\\s)--(from|if)\\b").containsMatchIn(task)) {
+        if (listOf(app, match, task).any { it.trim().startsWith("--") } || Regex("(^|\\s)--(from|if|say)\\b").containsMatchIn(task)) {
             return "error: a flag ended up in the app, words or task; write --from \"NAME\" and --if \"condition\" as separate arguments, and if this keeps happening tell the user to run scripts/install.sh to update the phone command"
         }
+        unsaid(task, say, run)?.let { return it }
         // The approval prompt has to show the whole rule, so rules stay short.
         if (task.length > MAX_TASK || match.length > 60 || from.length > 60 || cond.length > 120) {
             return "error: keep the task under $MAX_TASK characters, the words and --from under 60 and --if under 120"
         }
         // A run steered by a malicious message could otherwise make itself permanent, so only the user's own tasks may save rules.
         if (!Agent.interactive) return "error: rules can only be set up in a task the user started"
+        Rules.invalid(this, app, match, task, from)?.let { return it }
         val any = app.trim().equals("any", true)
         val q = "Save a rule? " + Wording.spoken(Rules.Rule(app.ifBlank { "?" }, if (any) "*" else "", match.trim(), task, from = from, cond = cond))
-            .replaceFirstChar { it.uppercase() } + ": $task"
+            .replaceFirstChar { it.uppercase() } + ": $task" + Wording.aloud(say)
         val ask = Prefs.askFirst(this)
-        if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} this rule ($it)" }
-        val out = Rules.add(this, app, match, task, from, cond)
-        if (!ask && !out.startsWith("error")) Rules.load(this).lastOrNull()?.let { Rules.savedRule(this, it) }
+        // A repeat asks whatever the setting: QA saved one rule three times and all three ran on each message.
+        val twin = Rules.twin(this, app, match, task, from, cond)
+        if (twin != null) {
+            val told = twin.task.trim().let { if (it.isEmpty() || it.last() in ".!?\u2026") it else "$it." }
+            val rule = Wording.spoken(twin) + ", " + told
+            // Without spoken answers a saved flag stays stored but counts as off, so nothing here changes it.
+            val aloud = Features.SPEECH && twin.say
+            // An exact copy shares the saved rule's identity, so it would run nothing new and pausing or deleting one would hit both.
+            val (title, warn, picks) = when (Alike.offer(twin, Rules.Rule(twin.app, twin.pkg, match.trim(), task.trim(), from = from.trim(), cond = cond.trim()))) {
+                Alike.Offer.ALREADY_ON -> {
+                    if (say == aloud) return "You already have this rule, and it's on: $rule Nothing new was saved.\n" + SavedTasks.list(this)
+                    // Only reading aloud changes: a change like any other, so "ask before acting" asks first.
+                    val change = if (say) "read its answer aloud" else "stop reading its answer aloud"
+                    if (ask) Agent.ask(this, "Change your rule to $change? $rule", 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} this change ($it)" }
+                    return Rules.retask(this, twin, twin.task, say)
+                }
+                Alike.Offer.RESUME -> Triple("turn it back on?", "You already have this rule, but it's paused: $rule Turn it back on?", listOf("resume" to "turn it back on"))
+                Alike.Offer.ADD_AGAIN -> Triple("add it again?", "You already have this rule: $rule" + (if (twin.paused) " It's paused." else "") + " Add it again?", listOf("add" to "add anyway"))
+                Alike.Offer.UPDATE -> Triple(
+                    "update your rule?",
+                    "You already have a rule like this: $rule" + (if (twin.paused) " It's paused." else "") +
+                        " Update it to \u201c${task.trim()}\u201d" + (if (say == aloud) "" else if (say) ", read aloud" else ", not read aloud") +
+                        (if (twin.paused) " and turn it back on" else "") + ", or add a new one?",
+                    listOf("add" to "add anyway", "update" to "update"),
+                )
+            }
+            when (val a = Agent.ask(this, warn.replace(Regex("\\s+"), " "), 180, run, picks, title)) {
+                // The new request says whether to read aloud; turning a paused rule back on keeps what it had.
+                "update" -> return Rules.retask(this, twin, task, if (Features.SPEECH) say else twin.say)
+                "resume" -> return Rules.resume(this, twin)
+                "add" -> {}
+                else -> return "${AgentLoop.DECLINE} this rule (${if (a == "denied") "cancelled" else a})"
+            }
+        } else if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} this rule ($it)" }
+        val out = Rules.add(this, app, match, task, from, cond, say)
+        if (!ask && twin == null && !out.startsWith("error")) Rules.load(this).lastOrNull()?.let { Rules.savedRule(this, it) }
         return out
     }
 
     // A ringing phone holds the run's actions until it stops, so the run never answers or declines it, unless the user
     // approved a call. Never called holding the nodes lock: the screen must stay readable meanwhile.
+    // The user is writing an addition in the open sheet. An action would close the sheet under them, so it isn't done, and the
+    // answer comes at once: waiting here could outlast the command's own time limit and fire late.
+    private fun typingHold(): String? {
+        if (!Agent.running || Agent.sheet == null || !Agent.typing()) return null
+        Agent.holding()
+        return TYPING
+    }
+
     private fun ringHold(): String? {
         if (!ringing()) return null
         val id = Agent.logId
@@ -904,16 +1077,18 @@ class MittenService : AccessibilityService() {
         if (Agent.waiting && path in ACTIONS) return WAITING
         describe(path, p)?.let { Agent.note(it) }
         if (path in ACTIONS) {
-            moveSheet()
+            val moved = moveSheet()
             if (Agent.halted()) return STOPPED
             if (Agent.waiting) return WAITING
+            if (!moved) return TYPING
         }
         return when (path) {
             "/screen" -> screen().let {
                 // Android leaves the app under the sheet out of the windows a service can read, so the sheet steps aside as it does for an action.
                 if (blockedScreen != Gate.OFF_LIMITS || Agent.sheet == null || !Agent.running || Agent.waiting) it
-                else {
-                    moveSheet()
+                else if (!moveSheet()) {
+                    if (Agent.halted()) STOPPED else TYPING
+                } else {
                     // The sheet's exit animation keeps its window listed for a moment.
                     val until = SystemClock.elapsedRealtime() + SHEET_GONE_MS
                     var out = screen()
@@ -925,6 +1100,15 @@ class MittenService : AccessibilityService() {
                 }
             }
             "/tap" -> then(pick(p) { tap(it) })
+            "/set" -> percent(p["to"])?.let { pct ->
+                val out = pick(p, slider = true) {
+                    if (it in 1..nodes.size) Agent.note(texts[it - 1].let { t -> if (t.isEmpty()) "moving a slider" else "setting \u201c$t\u201d to ${Math.round(pct)}%" })
+                    setSlider(it, pct)
+                }
+                if (out.startsWith("error") && nodes.none { isSlider(it) }) NO_SLIDER + out.substringAfter('\n', "").let { if (it.isEmpty()) "" else "\n$it" }
+                else then(out)
+            }
+                ?: "error: set needs a slider and a percent from 0 to 100, such as `phone set \"Media volume\" 40`"
             "/tapxy" -> then(gestureTap(p.int("x"), p.int("y"), "tapped"))
             "/longpress" -> then(if (p.containsKey("x")) gestureHold(p.int("x"), p.int("y"), "long-pressed") else pick(p) { longPress(it) })
             "/type" -> then(if (p.containsKey("sel") || p.containsKey("id")) pick(p) { type(it, p["text"]) } else type(null, p["text"]))
@@ -936,23 +1120,29 @@ class MittenService : AccessibilityService() {
         }
     }
 
-    private fun moveSheet() {
-        val sheet = Agent.sheet ?: return
+    // False when the user started writing an addition in the sheet meanwhile: the sheet stays and the action isn't done.
+    private fun moveSheet(): Boolean {
+        val sheet = Agent.sheet ?: return true
         // Someone who opened the sheet mid-run gets a moment to read it or press stop before the agent's taps close it.
         if (sheet.userOpened) {
             // "remember this?" doesn't stop the run, so the user gets longer to answer it before the agent's taps close it.
             val until = System.currentTimeMillis() + if (Agent.memory() != null) 15_000 else 5_000
-            while (Agent.sheet === sheet && !Agent.halted() && System.currentTimeMillis() < until) Thread.sleep(200)
-            if (Agent.halted()) return
+            while (Agent.sheet === sheet && !Agent.halted() && !Agent.typing() && System.currentTimeMillis() < until) Thread.sleep(200)
+            if (Agent.halted()) return true
+        }
+        if (Agent.sheet === sheet && Agent.typing()) {
+            Agent.holding()
+            return false
         }
         Agent.sheet?.close?.invoke()
         Thread.sleep(400)
+        return true
     }
 
     private fun describe(path: String, p: Map<String, String>): String? {
         fun el(): String {
             val t = target(p["sel"] ?: p["id"] ?: return "")
-            return if (t.num > 0) t.num.takeIf { it <= nodes.size }?.let { label(nodes[it - 1]) }.orEmpty() else t.id ?: t.text
+            return if (t.num > 0) t.num.takeIf { it <= texts.size }?.let { clip(texts[it - 1]) }.orEmpty() else t.id ?: t.text
         }
         return when (path) {
             "/screen" -> "looking at the screen"
@@ -982,7 +1172,7 @@ class MittenService : AccessibilityService() {
     private fun longPress(id: Int): String {
         if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
         blocked(nodes[id - 1])?.let { return it }
-        callGuard(nodes[id - 1])?.let { return it }
+        tapGuard(nodes[id - 1])?.let { return it }
         var t: AccessibilityNodeInfo? = nodes[id - 1]
         while (t != null) {
             if (t.isLongClickable) {
@@ -997,7 +1187,7 @@ class MittenService : AccessibilityService() {
 
     private fun gestureHold(x: Int, y: Int, done: String, guarded: Boolean = false): String {
         if (x < 0 || y < 0) return "error: long press failed"
-        if (!guarded) callGuard(nodeAt(x, y))?.let { return it }
+        if (!guarded) tapGuard(nodeAt(x, y))?.let { return it }
         return gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 900, done, "error: long press failed")
     }
 
@@ -1053,20 +1243,41 @@ class MittenService : AccessibilityService() {
         }
         val dm = realMetrics()
         val sb = StringBuilder("app: ${root.packageName} | screen ${dm.widthPixels}x${dm.heightPixels}\n")
-        walk(root, false, sb, 0)
+        val pkg = root.packageName?.toString()
+        readingMessages = Agent.running && (Gate.messagingApp(pkg, smsApp()) || pkg == SYSTEM_UI)
+        // Any screen but a few of the phone's own (home, Settings, Clock, Calculator, Camera, quick settings) may hold
+        // someone else's words, so reading it means later links need a typed domain or a yes.
+        if (Agent.running && !(pkg == launcher() || Gate.safeScreen(pkg))) Agent.readThirdParty()
+        inShade = Agent.running && pkg == SYSTEM_UI
+        said.clear()
+        borrowed.clear()
+        screenHeight = dm.heightPixels
+        val lines = ArrayList<Printed>()
+        walk(root, false, lines, ArrayList(), 0)
+        // A row's title comes before the toggle named after it, so it drops out only once the whole screen is read.
+        for (l in lines) if (!l.plain || l.n !in said) emit(l.n, l.text, sb)
         if (nodes.isEmpty()) sb.append("(no readable elements)")
         shown = note + sb.toString().trim()
         return shown
     }
 
-    private fun walk(n: AccessibilityNodeInfo?, absorbed: Boolean, sb: StringBuilder, depth: Int) {
+    private var readingMessages = false
+    private var inShade = false
+
+    private class Printed(val n: AccessibilityNodeInfo, val text: String, val plain: Boolean = false)
+
+    private fun walk(n: AccessibilityNodeInfo?, absorbed: Boolean, out: MutableList<Printed>, path: ArrayList<AccessibilityNodeInfo>, depth: Int) {
         if (n == null || depth > 60) return
         var childAbsorbed = absorbed
         if (n.isVisibleToUser) {
-            val own = label(n)
+            // Quick settings are the phone's own; a notification row under them is someone else's words.
+            if (inShade && n.viewIdResourceName?.let { NOTIFICATION_ROW.containsMatchIn(it) } == true) Agent.readThirdParty()
+            if (readingMessages) sawMessageLinks(n)
+            val own = (if (n.isCheckable) toggleName(n, path) else null) ?: label(n)
             val tappable = n.isClickable || n.isCheckable || n.isLongClickable
-            if (tappable || n.isEditable) {
-                var text = own
+            val slider = isSlider(n)
+            if (tappable || n.isEditable || slider) {
+                var text = if (slider && own.isEmpty()) sliderName(n) else own
                 childAbsorbed = false
                 if (text.isEmpty() && tappable) {
                     val pieces = ArrayList<String>()
@@ -1078,15 +1289,17 @@ class MittenService : AccessibilityService() {
                         childAbsorbed = true
                     }
                 }
-                emit(n, text, sb)
+                out.add(Printed(n, text))
             } else if (n.isScrollable) {
-                emit(n, own, sb)
+                out.add(Printed(n, own))
                 childAbsorbed = false
             } else if (own.isNotEmpty() && !absorbed) {
-                emit(n, label(n, MAX_TEXT), sb)
+                out.add(Printed(n, label(n, MAX_TEXT), plain = true))
             }
         }
-        for (i in 0 until n.childCount) walk(n.getChild(i), childAbsorbed, sb, depth + 1)
+        path.add(n)
+        for (i in 0 until n.childCount) walk(n.getChild(i), childAbsorbed, out, path, depth + 1)
+        path.removeAt(path.lastIndex)
     }
 
     private fun collect(n: AccessibilityNodeInfo, pieces: MutableList<String>, depth: Int) {
@@ -1097,6 +1310,76 @@ class MittenService : AccessibilityService() {
             label(c).takeIf { it.isNotEmpty() }?.let { pieces.add(it) }
             collect(c, pieces, depth + 1)
         }
+    }
+
+    // A toggle whose own text is only its state ("On") takes its name from its texts, description or row (ColorOS tiles).
+    private fun toggleName(t: AccessibilityNodeInfo, path: List<AccessibilityNodeInfo>): String? {
+        if (!stateOnly(t, label(t))) return null
+        val pieces = ArrayList<String>()
+        collect(t, pieces, 0)
+        pieces.removeAll { stateOnly(t, it) }
+        val desc = Labels.segments(t.contentDescription?.toString()) { stateOnly(t, it) }
+        var title: AccessibilityNodeInfo? = null
+        val name = clip(
+            Labels.toggleName(pieces, desc, MAX_ABSORBED_PIECES, MAX_LABEL)
+                ?: rowTitle(t, path)?.also { title = it }?.let { label(it) } ?: return null,
+        )
+        title?.let {
+            borrowed.add(t)
+            // A toggle that is its own tap target is a different action from its row, so the row's title stays printed.
+            if (!t.isClickable) said.add(it)
+        }
+        val inner = ArrayList<AccessibilityNodeInfo>()
+        textNodes(t, null, inner, 0)
+        inner.filter { label(it).let { s -> Labels.covers(name, s) || stateOnly(t, s) } }.forEach { said.add(it) }
+        return name
+    }
+
+    // The first text of the toggle's row, up to three levels up; a list, anything taller than a row or a second toggle ends it.
+    private fun rowTitle(t: AccessibilityNodeInfo, path: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        var from = t
+        val r = Rect()
+        for (k in 1..3) {
+            val row = path.getOrNull(path.size - k) ?: return null
+            if (row.isScrollable || row.collectionInfo != null) return null
+            row.getBoundsInScreen(r)
+            if (screenHeight > 0 && r.height() > screenHeight / 5) return null
+            val found = ArrayList<AccessibilityNodeInfo>()
+            if (!textNodes(row, from, found, 0)) return null
+            found.firstOrNull { !stateOnly(t, label(it)) }?.let { return it }
+            from = row
+        }
+        return null
+    }
+
+    // Texts under n in screen order, outside `skip` and not on a button or slider; false when another toggle or a field is there.
+    private fun textNodes(n: AccessibilityNodeInfo, skip: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>, depth: Int): Boolean {
+        if (depth > 8 || out.size > 8) return true
+        for (i in 0 until minOf(n.childCount, MAX_ROW_CHILDREN)) {
+            val c = n.getChild(i) ?: continue
+            if (!c.isVisibleToUser || c == skip) continue
+            if (skip != null && (c.isCheckable || c.isEditable)) return false
+            if (!c.isClickable && c.rangeInfo == null && !c.text.isNullOrBlank()) out.add(c)
+            if (!textNodes(c, skip, out, depth + 1)) return false
+        }
+        return true
+    }
+
+    private fun stateOnly(n: AccessibilityNodeInfo, s: String): Boolean =
+        Labels.stateOnly(s, if (Build.VERSION.SDK_INT >= 30) n.stateDescription?.toString() else null, stateWords())
+
+    @android.annotation.SuppressLint("DiscouragedApi")
+    private fun stateWords(): Set<String> {
+        val res = android.content.res.Resources.getSystem()
+        val locale = res.configuration.locales[0].toLanguageTag()
+        stateWords?.takeIf { it.first == locale }?.let { return it.second }
+        // Android's own switch and checkbox state words, which pre-11 switches report as their text.
+        val system = listOf("capital_on", "capital_off", "checked", "not_checked", "selected", "not_selected").mapNotNull { key ->
+            res.getIdentifier(key, "string", "android").takeIf { it != 0 }?.let { runCatching { res.getString(it).trim().lowercase() }.getOrNull() }
+        }
+        val words = Labels.STATE_WORDS + system
+        stateWords = locale to words
+        return words
     }
 
     private fun emit(n: AccessibilityNodeInfo, text: String, sb: StringBuilder) {
@@ -1111,6 +1394,7 @@ class MittenService : AccessibilityService() {
             sb.append(" #").append(viewId.substringAfterLast('/'))
         }
         if (n.isCheckable) sb.append(if (n.isChecked) " ON" else " OFF")
+        n.rangeInfo?.let { sb.append(' ').append(Math.round(level(it))).append('%') }
         if (n.isSelected) sb.append(" selected")
         if (n.isScrollable) sb.append(" scrollable")
         if (n.isEditable && n.isFocused) sb.append(" focused")
@@ -1122,10 +1406,100 @@ class MittenService : AccessibilityService() {
         val c = n.className?.toString().orEmpty()
         return when {
             n.isEditable -> "input"
+            isSlider(n) -> "slider"
             n.isCheckable -> if ("Radio" in c) "radio" else if ("CheckBox" in c) "checkbox" else "switch"
             n.isClickable || n.isLongClickable -> "button"
             n.isScrollable -> "list"
+            n.rangeInfo != null -> "progress"
             else -> "text"
+        }
+    }
+
+    // A download or storage bar has a range too, but only a control the user can move is a slider.
+    private fun isSlider(n: AccessibilityNodeInfo): Boolean {
+        if (n.rangeInfo == null) return false
+        val c = n.className?.toString().orEmpty()
+        return n.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id } ||
+            "SeekBar" in c || "Slider" in c
+    }
+
+    // A slider often has no name of its own; the title just before it in the same row names it.
+    private fun sliderName(n: AccessibilityNodeInfo): String {
+        val p = n.parent ?: return ""
+        val kids = (0 until p.childCount).mapNotNull { p.getChild(it) }
+        val at = kids.indexOf(n).takeIf { it >= 0 } ?: kids.size
+        // A toggle beside it is another control, and its own text is often just its state.
+        return (kids.take(at).asReversed() + kids.drop(at + 1)).filter { !it.isCheckable }.firstNotNullOfOrNull { label(it).ifEmpty { null } }.orEmpty()
+    }
+
+    private fun level(r: AccessibilityNodeInfo.RangeInfo): Double = level(r.min, r.max, r.current)
+
+    private fun level(min: Float, max: Float, v: Float): Double =
+        if (max <= min) 0.0 else ((v - min) * 100.0 / (max - min)).coerceIn(0.0, 100.0)
+
+    private fun percent(s: String?): Double? = s?.trim()?.removeSuffix("%")?.trim()?.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
+
+    // The slider's own accessibility action when it has one, as TalkBack would; otherwise a drag from its thumb to the spot.
+    private fun setSlider(id: Int, pct: Double): String {
+        if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
+        val n = nodes[id - 1]
+        blocked(n)?.let { return it }
+        deleteGuard(n)?.let { return if (it == NO_DELETE_TAP) NO_DELETE_SET else it }
+        n.refresh()
+        val r = n.rangeInfo
+        if (r == null || !isSlider(n)) return "error: [$id] is not a slider; set works on a `slider` from phone screen"
+        if (!n.isEnabled) return "error: slider [$id] is disabled"
+        // Unattended runs keep out of the phone app, sliders included; its labels ("Call volume") say nothing about calls.
+        swipeRule(n, sideways = false)?.let { return it }
+        val int = r.type == AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT
+        val raw = r.min + (r.max - r.min) * pct / 100
+        val value = if (int) Math.round(raw).toFloat() else raw.toFloat()
+        // A coarse slider (ring volume has 7 steps) lands on a step: judge by that step, within half a step.
+        val goal = level(r.min, r.max, value)
+        val slack = maxOf(1.5, if (int && r.max > r.min) 50.0 / (r.max - r.min) else 0.0)
+        fun reads() = n.rangeInfo?.let { level(r.min, r.max, it.current) }
+        // Asked for 50% of a slider with 7 steps, the answer names the step it settles on so the model doesn't chase 50 exactly.
+        val near = if (Math.round(goal) != Math.round(pct)) ", the nearest step to ${Math.round(pct)}%" else ""
+        if (Math.abs(level(r) - goal) < 0.5) return "[$id] is already at ${Math.round(level(r))}%$near; nothing to change"
+        val action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS
+        val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value) }
+        val own = n.actionList.any { it.id == action.id }
+        injected()
+        if (own) {
+            if (!n.performAction(action.id, args)) return "error: slider [$id] didn't take ${Math.round(pct)}%; check the screen"
+        } else {
+            val b = Rect().also { n.getBoundsInScreen(it) }
+            val across = b.width() >= b.height()
+            // Right-to-left layouts mirror a sideways slider: its low end is on the right.
+            val mirrored = across && resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            // The thumb travels inside the track's ends, about half the slider's thickness in from each.
+            val inset = (if (across) b.height() else b.width()) / 2f
+            fun at(p: Double): Pair<Float, Float> {
+                val f = (if (mirrored) 100 - p else p) / 100
+                return if (across) (b.left + inset + (b.width() - 2 * inset) * f).toFloat() to b.exactCenterY()
+                else b.exactCenterX() to (b.bottom - inset - (b.height() - 2 * inset) * f).toFloat()
+            }
+            val (x0, y0) = at(level(r))
+            val (x1, y1) = at(pct)
+            swipeRule(nodeAt(x0.toInt(), y0.toInt()), across)?.let { return if (it == NO_CALL_SWIPE) NO_CALL_DRAG else it }
+            val path = Path().apply { moveTo(x0, y0); lineTo(x1, y1) }
+            val out = gesture(path, x0, y0, 500, "dragged", "error: dragging the slider failed")
+            if (out.startsWith("error")) return out
+        }
+        Thread.sleep(300)
+        n.refresh()
+        var now = reads()
+        // Ring volume from 0 only leaves vibrate on the first set, a step up; the second lands where asked.
+        if (own && now != null && Math.abs(now - goal) > slack && n.performAction(action.id, args)) {
+            Thread.sleep(300)
+            n.refresh()
+            now = reads()
+        }
+        val how = if (own) "" else " by dragging"
+        return when {
+            now == null -> "set [$id] to ${Math.round(goal)}%$how; check the screen"
+            Math.abs(now - goal) <= slack -> "set [$id] to ${Math.round(now)}%$near$how"
+            else -> "tried to set [$id] to ${Math.round(goal)}%$how, but it reads ${Math.round(now)}%; check the screen"
         }
     }
 
@@ -1141,7 +1515,8 @@ class MittenService : AccessibilityService() {
     private fun tap(id: Int): String {
         if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
         blocked(nodes[id - 1])?.let { return it }
-        callGuard(nodes[id - 1])?.let { return it }
+        tapGuard(nodes[id - 1])?.let { return it }
+        linkGuard(nodes[id - 1])?.let { return it }
         var t: AccessibilityNodeInfo? = nodes[id - 1]
         while (t != null) {
             if (t.isClickable) {
@@ -1157,7 +1532,7 @@ class MittenService : AccessibilityService() {
 
     private fun gestureTap(x: Int, y: Int, done: String, guarded: Boolean = false): String {
         if (x < 0 || y < 0) return "error: tap failed"
-        if (!guarded) callGuard(nodeAt(x, y))?.let { return it }
+        if (!guarded) nodeAt(x, y).let { n -> (tapGuard(n) ?: linkGuard(n))?.let { return it } }
         return gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 60, done, "error: tap failed")
     }
 
@@ -1186,7 +1561,322 @@ class MittenService : AccessibilityService() {
     // So a tap that would start or answer a call needs the user's yes to `phone ask call "…"`, which it uses up, and a run the
     // user didn't start can't touch the phone app or a call screen at all without one. Hanging up is always allowed.
     private fun callGuard(n: AccessibilityNodeInfo?): String? =
-        callRule(n)?.also { Log.i("mitten", "refused a tap in ${n?.packageName}: " + if (it == NO_CALL_APP) "phone app in an unattended run" else "it would start a call") }
+        (recentsRule(n) ?: callRule(n))?.also {
+            Log.i("mitten", "refused a tap in ${n?.packageName}: " + when (it) {
+                Gate.NO_CLEAR_RECENTS -> "it would clear Recents"
+                NO_CALL_APP -> "phone app in an unattended run"
+                else -> "it would start a call"
+            })
+        }
+
+    // Recents lives in the launcher; its clear-all button can sit on the button itself, its icon or a text inside it.
+    private fun recentsRule(n: AccessibilityNodeInfo?): String? {
+        if (n == null || !Agent.running || n.packageName?.toString() != homePackage()) return null
+        var t: AccessibilityNodeInfo? = n
+        repeat(4) {
+            val node = t ?: return null
+            if (Gate.clearsRecents(node.text?.toString(), node.contentDescription?.toString(), node.viewIdResourceName, recents = true)) return Gate.NO_CLEAR_RECENTS
+            if (node.isClickable) {
+                val inside = ArrayList<String>()
+                collect(node, inside, 0)
+                return if (inside.any { Gate.clearsRecents(it, null, null, recents = true) }) Gate.NO_CLEAR_RECENTS else null
+            }
+            t = node.parent
+        }
+        return null
+    }
+
+    private fun tapGuard(n: AccessibilityNodeInfo?): String? = callGuard(n) ?: deleteGuard(n)
+
+    // Deleting files or photos, many items at once or anything for good asks once per run even in act mode, since the user
+    // can't take it back. The model is told to ask first; this catches the tap when it didn't. Only the tapped control's own
+    // short label counts, never a row's text or a field's contents, plus a plain confirm in a dialog about a bulk delete.
+    private fun deleteGuard(tapped: AccessibilityNodeInfo?): String? {
+        val n = tapped ?: return null
+        if (!Agent.running || Agent.deleteApproved() || n.isEditable) return null
+        var clicked: AccessibilityNodeInfo = n
+        var t: AccessibilityNodeInfo? = n
+        for (i in 0 until 6) {
+            val node = t ?: break
+            if (node.isClickable) {
+                clicked = node
+                break
+            }
+            t = node.parent
+        }
+        if (clicked.isEditable) return null
+        fun own(x: AccessibilityNodeInfo) = listOfNotNull(x.text?.toString(), x.contentDescription?.toString()).filter { it.isNotBlank() }
+        val labels: List<String> = own(clicked).ifEmpty { own(n) }.ifEmpty {
+            val inside = ArrayList<String>()
+            collect(clicked, inside, 0)
+            if (inside.size == 1) inside else emptyList()
+        }
+        val media = Gate.mediaApp(n.packageName?.toString())
+        val hit = labels.any { Gate.deletes(it, null, null, media) } ||
+            listOfNotNull(n.viewIdResourceName, clicked.viewIdResourceName).any { Gate.deletes(null, null, it, media) } ||
+            bulkTap(clicked, labels)
+        if (!hit) return null
+        Log.i("mitten", "refused a delete tap in ${n.packageName} without a yes")
+        return needYes("I need your yes before I delete anything here. Tap Try again and I'll ask you first.", null) ?: NO_DELETE_TAP
+    }
+
+    @Volatile
+    private var homeApp: String? = null
+
+    private fun launcher(): String? = homeApp ?: runCatching {
+        packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+    }.getOrNull()?.also { homeApp = it }
+
+    private fun smsApp(): String? = runCatching { android.provider.Telephony.Sms.getDefaultSmsPackage(this) }.getOrNull()
+
+    @Volatile
+    private var browserList: Pair<Long, Set<String>>? = null
+
+    // Apps that open any web address, found the way Android picks one, so an OEM browser counts too.
+    private fun browsers(): Set<String> {
+        browserList?.takeIf { SystemClock.elapsedRealtime() - it.first < 60_000 }?.let { return it.second }
+        val i = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE)
+        @Suppress("DEPRECATION")
+        val found = runCatching { packageManager.queryIntentActivities(i, PackageManager.MATCH_ALL).map { it.activityInfo.packageName }.toSet() }
+            .getOrDefault(emptySet()) + KNOWN_BROWSERS
+        browserList = SystemClock.elapsedRealtime() to found
+        return found
+    }
+
+    // A browser's own address bar, by its view id or its hint. A web page's fields don't count: their ids carry no
+    // ":id/" and their hints ("Email address") don't read like an address bar's.
+    private fun urlField(n: AccessibilityNodeInfo): Boolean {
+        val id = n.viewIdResourceName
+        if (id != null && id.contains(":id/") && id.substringAfter(":id/").let { it in URL_BAR_IDS || URL_BAR_ID.containsMatchIn(it) }) return true
+        return n.isEditable && n.hintText?.let { URL_BAR_HINT.containsMatchIn(it) } == true
+    }
+
+    // The address the browser window holding n shows.
+    private fun shownAddress(n: AccessibilityNodeInfo): String? {
+        val queue = ArrayDeque(listOfNotNull(windowRoot(n)))
+        var seen = 0
+        while (queue.isNotEmpty() && seen++ < 300) {
+            val x = queue.removeFirst()
+            if (urlField(x)) x.text?.toString()?.takeIf { it.isNotBlank() && !x.isShowingHintText }?.let { return it }
+            for (i in 0 until x.childCount) x.getChild(i)?.let { queue.addLast(it) }
+        }
+        return null
+    }
+
+    // Someone else's words: a chat, SMS, email or social app, or (once the run has read such words) an inbox or chat open
+    // in a browser.
+    private fun messagingScreen(n: AccessibilityNodeInfo): Boolean {
+        val pkg = n.packageName?.toString() ?: return false
+        if (Gate.messagingApp(pkg, smsApp())) return true
+        return Agent.sawThirdParty && pkg in browsers() && Gate.webmail(shownAddress(n))
+    }
+
+    // A tap that opens a link someone else sent needs the user's yes to `phone ask link` for every link in the element,
+    // unless the user typed that domain. Ordinary buttons, hashtags, mentions and "…more" tap as usual.
+    private fun linkGuard(tapped: AccessibilityNodeInfo?): String? {
+        val n = tapped ?: return null
+        if (!Agent.running || n.isEditable || !messagingScreen(n)) return null
+        val found = linkTargets(n)
+        if (found.isEmpty()) return null
+        found.firstOrNull { it.app }?.let {
+            Log.i("mitten", "refused a tap on an app link in ${n.packageName}")
+            return "error: not tapped: this opens ${Gate.scheme(it.claim)}: link from a message; open it with " +
+                "`${Gate.intentCommand(it.claim)}`, which asks the user itself"
+        }
+        val missing = found.filter { !Agent.linkApproved(it.key) && !(it.url != null && Agent.userNamed(it.url)) }
+        if (missing.isEmpty()) {
+            found.forEach { Agent.useLink(it.key) }
+            return null
+        }
+        missing.filter { it.key.startsWith("text:") }.forEach { Agent.noteClaim(it.key, it.claim) }
+        Log.i("mitten", "refused a link tap in ${n.packageName} without a yes: ${missing.size} link(s)")
+        needYes(LINK_YES_MESSAGE, null)?.let { return it }
+        val asks = missing.joinToString(", then ") { "`phone ask link \"${Gate.askable(it.key)}\"`" }
+        return "error: not tapped: this opens a link from a message, which can be a scam, so it always needs the user's yes first: run $asks " +
+            "exactly as written, then tap it again" + if (missing.size > 1) "; each link in it needs its own yes" else ""
+    }
+
+    // url is set only when the destination itself is known (a URL span or targetUrl); app is an upi:, intent: or other app link.
+    private class LinkTarget(val key: String, val url: String?, val claim: String, val app: Boolean = false)
+
+    // The links a tap on n could open: URL spans and web-page links (targetUrl, or Chrome's own "link" role) in n and up to
+    // the control that takes the click, a label that is itself a URL, and a preview card: that control, when it isn't a
+    // whole list or page, showing a web address in its texts. The destination comes only from a URL span or targetUrl;
+    // any other link is known by what it claims.
+    private fun linkTargets(n: AccessibilityNodeInfo): List<LinkTarget> {
+        val chain = ArrayList<AccessibilityNodeInfo>()
+        var container: AccessibilityNodeInfo? = null
+        var t: AccessibilityNodeInfo? = n
+        for (i in 0 until 6) {
+            val node = t ?: break
+            chain.add(node)
+            if (node.isClickable) {
+                container = node
+                break
+            }
+            t = node.parent
+        }
+        val inside = ArrayList<AccessibilityNodeInfo>()
+        fun gather(x: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 8 || inside.size > 40) return
+            for (i in 0 until x.childCount) {
+                val c = x.getChild(i) ?: continue
+                if (!c.isVisibleToUser || c.isClickable) continue
+                inside.add(c)
+                gather(c, depth + 1)
+            }
+        }
+        val box = container?.let { Rect().also { r -> it.getBoundsInScreen(r) } }
+        val card = container != null && box != null && box.height() < realMetrics().heightPixels * 0.6
+        if (card) gather(container!!, 0)
+        // A message card is narrower than its list; a full-width row (a chat in the chat list) never counts as one.
+        val list = generateSequence(container?.parent) { it.parent }.take(10).firstOrNull { it.isScrollable || it.collectionInfo != null }
+        val listWidth = list?.let { Rect().also { r -> it.getBoundsInScreen(r) }.width() } ?: realMetrics().widthPixels
+        val narrow = card && box!!.width() < listWidth * 0.9
+        val out = LinkedHashMap<String, LinkTarget>()
+        fun addUrl(u: String) {
+            if (Gate.scheme(u) in NOT_LINKS) return
+            if (Gate.appLink(u)) {
+                out.getOrPut("app:$u") { LinkTarget("app:$u", null, u, app = true) }
+                return
+            }
+            val key = Gate.approvalKey(u)
+            out.getOrPut(key) { LinkTarget(key, if (key.startsWith("url:")) u else null, u) }
+        }
+        fun addClaim(label: String) {
+            val c = label.ifBlank { "a link" }
+            val key = Gate.claimKey(c)
+            out.getOrPut(key) { LinkTarget(key, null, c) }
+        }
+        val texts = ArrayList<String>()
+        for (x in chain + inside) {
+            val text = x.text
+            var urls = 0
+            if (text is android.text.Spanned) {
+                for (s in text.getSpans(0, text.length, android.text.style.URLSpan::class.java)) {
+                    val u = s.url?.trim().orEmpty()
+                    if (u.isNotEmpty()) {
+                        urls++
+                        addUrl(u)
+                    }
+                }
+            }
+            val extras = runCatching { x.extras }.getOrNull()
+            val target = extras?.getCharSequence("AccessibilityNodeInfo.targetUrl")?.toString()?.trim().orEmpty()
+            val label = (text ?: x.contentDescription)?.toString()?.trim().orEmpty()
+            when {
+                target.isNotEmpty() -> addUrl(target)
+                extras?.getCharSequence("AccessibilityNodeInfo.chromeRole")?.toString() == "link" -> addClaim(label)
+                urls == 0 && x in chain && Gate.isLink(label) -> addClaim(label)
+                urls == 0 -> texts.add(label)
+            }
+        }
+        if (narrow && out.isEmpty()) texts.firstNotNullOfOrNull { Gate.linkToken(it) }?.let { addClaim(it) }
+        return out.values.toList()
+    }
+
+    // Once the run has read someone else's words, a browser's address bar goes wherever it's typed, so a web address the
+    // user didn't type needs the same yes as `phone link`; typing it is refused until then, and a run nobody watches ends.
+    private fun typeGuard(field: AccessibilityNodeInfo, text: String): String? {
+        if (!Agent.running || !Agent.sawThirdParty || !Gate.urlLike(text) || field.packageName?.toString() !in browsers() || !urlField(field)) return null
+        val t = Gate.dots(text.trim())
+        if (Gate.web(t) && Agent.userNamed(t)) return null
+        val key = Gate.approvalKey(t)
+        if (Agent.linkApproved(key)) return null
+        Log.i("mitten", "refused typing an address the user didn't type into ${field.packageName}")
+        needYes(if (Agent.fromMessage(t)) LINK_YES_MESSAGE else LINK_YES, null)?.let { return it }
+        return "error: not typed: a web address the user didn't type needs their yes before it goes into a browser: run " +
+            "`phone ask link \"${Gate.askable(key)}\"` exactly as written, then type it again"
+    }
+
+    private fun spanUrls(text: CharSequence?): List<String> =
+        (text as? android.text.Spanned)?.getSpans(0, text.length, android.text.style.URLSpan::class.java)?.mapNotNull { it.url?.takeIf { u -> u.isNotBlank() } }.orEmpty()
+
+    // What a chat, text or email screen shows is someone else's words, so a question about a link in it says so.
+    private fun sawMessageLinks(n: AccessibilityNodeInfo) {
+        Agent.sawMessageText(n.text)
+        Agent.sawMessageText(n.contentDescription)
+        spanUrls(n.text).forEach { Agent.sawMessageText(it) }
+    }
+
+    // A delete under a selection bar ("2 selected"), or a button in a dialog about a bulk or permanent delete ("Delete
+    // for me", "Yes, delete"). The dialog is its own window, or a panel drawn inside the app's window (Flutter, web pages,
+    // in-layout sheets); the rest of an app's screen is other people's content and never counts.
+    private fun bulkTap(clicked: AccessibilityNodeInfo, labels: List<String>): Boolean {
+        if (!Gate.mayBulkTap(labels)) return false
+        val w = clicked.window
+        if (w?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return false
+        var root = w?.root
+        if (root == null) {
+            root = clicked
+            while (true) root = root?.parent ?: break
+        }
+        val top = root ?: return false
+        val page = scan(top)
+        val dialog = if (dialog(w, top)) page else panel(clicked, top)
+        return Gate.bulkTap(labels, page.texts, dialog?.texts, dialog?.cancel == true)
+    }
+
+    private class Scan(val texts: List<String>, val cancel: Boolean)
+
+    // A window's or panel's words, and whether one of its buttons is a cancel by its own short label.
+    private fun scan(root: AccessibilityNodeInfo): Scan {
+        val out = ArrayList<String>()
+        var cancel = false
+        val todo = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+        var seen = 0
+        while (todo.isNotEmpty() && seen++ < 200 && out.size < 60) {
+            val x = todo.removeFirst()
+            if (!x.isVisibleToUser) continue
+            val own = listOfNotNull(x.text?.toString(), x.contentDescription?.toString()).filter { it.isNotBlank() && it.length <= 200 && !x.isEditable }
+            out += own
+            if (!cancel && own.any { Gate.cancelButton(it) } && (x.isClickable || x.parent?.isClickable == true)) cancel = true
+            for (i in 0 until x.childCount) x.getChild(i)?.let { todo.add(it) }
+        }
+        return Scan(out, cancel)
+    }
+
+    // A dialog window: stacked over a window of the same app, or smaller than the screen without being an app's half of
+    // split screen.
+    private fun dialog(w: AccessibilityWindowInfo?, root: AccessibilityNodeInfo): Boolean {
+        if (w != null && w.type != AccessibilityWindowInfo.TYPE_APPLICATION && w.type != AccessibilityWindowInfo.TYPE_SYSTEM) return false
+        val b = Rect()
+        if (w != null) w.getBoundsInScreen(b) else root.getBoundsInScreen(b)
+        if (w != null) {
+            val pkg = root.packageName
+            val stacked = runCatching {
+                windows.any { o ->
+                    val ob = Rect().also { o.getBoundsInScreen(it) }
+                    o.id != w.id && o.type == AccessibilityWindowInfo.TYPE_APPLICATION && o.layer < w.layer && ob.contains(b) && o.root?.packageName == pkg
+                }
+            }.getOrDefault(false)
+            if (stacked) return true
+        }
+        val screen = if (Build.VERSION.SDK_INT >= 30) getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        else Rect(0, 0, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+        if (w != null && (b.width() >= screen.width() * 0.98 || b.height() >= screen.height() * 0.98) && splitScreen()) return false
+        return b.width() < screen.width() * 0.9 || b.height() < screen.height() * 0.8
+    }
+
+    private fun splitScreen() = runCatching { windows.any { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER } }.getOrDefault(false)
+
+    // A dialog drawn inside a full-size window: the outermost ancestor of the button that is clearly smaller than the
+    // window, if it has a cancel button as dialogs do; null when there is none.
+    private fun panel(clicked: AccessibilityNodeInfo, root: AccessibilityNodeInfo): Scan? {
+        val rb = Rect().also { root.getBoundsInScreen(it) }
+        val limit = rb.width().toLong() * rb.height() * 0.7
+        var best: AccessibilityNodeInfo? = null
+        var t = clicked.parent
+        val b = Rect()
+        for (i in 0 until 15) {
+            val x = t ?: break
+            x.getBoundsInScreen(b)
+            if (b.width().toLong() * b.height() >= limit) break
+            best = x
+            t = x.parent
+        }
+        return scan(best ?: return null).takeIf { it.cancel }
+    }
 
     private fun callRule(n: AccessibilityNodeInfo?): String? {
         if (n == null || !Agent.running) return null
@@ -1248,7 +1938,7 @@ class MittenService : AccessibilityService() {
         )
     }
 
-    private fun chatApps(): Set<String> = CHAT_APPS + listOfNotNull(runCatching { android.provider.Telephony.Sms.getDefaultSmsPackage(this) }.getOrNull())
+    private fun chatApps(): Set<String> = Gate.CHAT_APPS + listOfNotNull(runCatching { android.provider.Telephony.Sms.getDefaultSmsPackage(this) }.getOrNull())
 
     private fun gesture(path: Path, x: Float, y: Float, durationMs: Long, done: String, failed: String): String {
         blockedAt(x, y)?.let { return it }
@@ -1293,6 +1983,7 @@ class MittenService : AccessibilityService() {
         blocked(target)?.let { return it }
         if (target.isPassword) return "error: refusing to type into a password field; ask the user to do it"
         if (!target.isEditable) return "error: that element is not a text input"
+        typeGuard(target, text)?.let { return it }
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
@@ -1304,7 +1995,7 @@ class MittenService : AccessibilityService() {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
             "recents" -> GLOBAL_ACTION_RECENTS
-            "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
+            "notifications" -> GLOBAL_ACTION_NOTIFICATIONS.also { Agent.readThirdParty() }
             in Keys.IME -> return imeAction(k)
             "tab" -> return nextField()
             else -> return "error: unknown key $k; use ${KEY_WORDS.joinToString(", ")}"
@@ -1321,7 +2012,9 @@ class MittenService : AccessibilityService() {
     private fun imeAction(k: String): String {
         val n = focusedInput() ?: return "error: no text field has focus; tap the field or type into it first"
         blocked(n)?.let { return it }
+        // The field's own text ("delete all emails" typed into a search) is not a delete button.
         callGuard(n)?.let { return it }
+        if (!n.isShowingHintText) typeGuard(n, n.text?.toString().orEmpty())?.let { return it.replace("type it again", "press it again") }
         injected()
         if (Build.VERSION.SDK_INT < 30) return imeKeyTap()
         val before = Look(n)
@@ -1426,39 +2119,27 @@ class MittenService : AccessibilityService() {
         return Target(text = s)
     }
 
-    private fun norm(s: String) = s.removePrefix("(hint) ").replace(Regex("\\s+"), " ").trim().lowercase()
-
     // Returns a 0-based index into nodes, or an error. Text and #id selectors read the current screen first.
-    private fun locate(t: Target, exactOnly: Boolean): Any {
+    private fun locate(t: Target, exactOnly: Boolean, slider: Boolean = false): Any {
         if (t.num > 0 || (t.id == null && t.text.isBlank())) {
             return if (t.num in 1..nodes.size) t.num - 1 else "error: no element [${t.num}]; run `phone screen` first"
         }
         screen()
         blockedScreen?.let { return it }
-        val want = norm(t.text)
-        val exact = if (t.id != null) {
-            nodes.indices.filter { nodes[it].viewIdResourceName?.substringAfterLast('/') == t.id }
-        } else {
-            nodes.indices.filter { i -> norm(texts[i]) == want || texts[i].split(" · ").any { norm(it) == want } }
+        val items = nodes.indices.map { i ->
+            val n = nodes[i]
+            Labels.Item(
+                texts[i], role(n), n.isClickable || n.isCheckable || n.isLongClickable || n.isEditable, n in borrowed,
+                n.viewIdResourceName?.substringAfterLast('/'), clickable = n.isClickable, slider = isSlider(n),
+            )
         }
-        val partial = exact.isEmpty() && t.id == null && !exactOnly
-        val hits = if (partial) nodes.indices.filter { want in norm(texts[it]) } else exact
-        val what = t.id?.let { "#$it" } ?: "\"${t.text}\""
-        // A page title often repeats the label of the row that opened it; the one you can act on wins.
-        val acts = hits.filter { nodes[it].run { isClickable || isCheckable || isLongClickable || isEditable } }
-        return when {
-            hits.size == 1 -> hits[0]
-            acts.size == 1 && !partial -> acts[0]
-            hits.isEmpty() -> "error: nothing on screen matches $what"
-            else -> "error: ${hits.size} elements match $what: " +
-                hits.take(8).joinToString(", ") { "[${it + 1}] \"${texts[it]}\"" } + "; use a number or a longer label"
-        }
+        return Labels.locate(items, t.text, t.id, exactOnly, slider)
     }
 
-    private fun pick(p: Map<String, String>, act: (Int) -> String): String {
+    private fun pick(p: Map<String, String>, slider: Boolean = false, act: (Int) -> String): String {
         val raw = p["sel"] ?: p["id"] ?: return "error: give an element number, \"text\" or #viewId"
         val t = target(raw)
-        val r = locate(t, exactOnly = false)
+        val r = locate(t, exactOnly = false, slider = slider)
         val out = if (r is Int) act(r + 1) else r as String
         // A label or #id lookup re-reads the screen, so an error must show it: numbers always refer to the last printed screen.
         return if (t.num > 0 || !out.startsWith("error")) out else "$out\n$shown"
@@ -1542,7 +2223,7 @@ class MittenService : AccessibilityService() {
     private fun spoken(t: List<Pair<String, Boolean>>): String {
         fun el(): String {
             val g = target(t[1].first, t[1].second)
-            return if (g.num > 0) g.num.takeIf { it <= nodes.size }?.let { label(nodes[it - 1]) }.orEmpty() else g.id ?: g.text
+            return if (g.num > 0) g.num.takeIf { it <= texts.size }?.let { clip(texts[it - 1]) }.orEmpty() else g.id ?: g.text
         }
         return when (val verb = t[0].first.lowercase()) {
             "tap" -> el().let { if (it.isEmpty()) "tapping" else "tapping \u201c$it\u201d" }

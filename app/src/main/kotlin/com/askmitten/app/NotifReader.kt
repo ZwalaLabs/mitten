@@ -17,9 +17,10 @@ class NotifReader : NotificationListenerService() {
     companion object {
         private const val KEEP = 50
         // Android flagged it sensitive and Mitten read its words from the accessibility event: keyed when it names a code or
-        // password anywhere, plain is the line with code-shaped values hidden.
+        // password anywhere, plain is the line with code-shaped values hidden. masked is the line for runs nobody watches:
+        // cleaned, so invisible characters can't split a number, then masked, then cut to length.
         // at is when the notification's news happened, which a silent re-post (Messages re-posts every conversation) keeps.
-        private class Seen(val line: String, val sig: String, val leaks: Boolean, val keyed: Boolean = false, val plain: String? = null, val at: Long = 0)
+        private class Seen(val line: String, val sig: String, val masked: String, val keyed: Boolean = false, val plain: String? = null, val at: Long = 0)
         private val recent = LinkedHashMap<String, Seen>()
 
         @Volatile
@@ -95,20 +96,38 @@ class NotifReader : NotificationListenerService() {
         fun line(time: String, app: String, title: String, text: String, placeholder: String?): String =
             if (redacted(title, text, app, placeholder)) "$time $app | $HIDDEN" else "$time $app | ${title.take(300)} | ${text.take(300)}"
 
-        // A run nobody started just now reads notifications nobody is watching it read, so anything that looks like a secret is left out of it.
+        // A run nobody started just now reads notifications nobody is watching it read, so its numbers of 4 or more digits are masked
+        // and a line Android hid, or whose recovered words name a code, is left out.
         // reveal: the user's own task asks for a code, so a line Android hid comes whole.
         fun list(limit: Int, mask: Boolean = false, reveal: Boolean = false): String = synchronized(recent) {
-            if (!connected) return "error: notification access is off for Mitten"
+            if (!connected) return "error: notification access is off for Mitten; tell the user to turn it on in Mitten's settings, then phone fail"
             if (recent.isEmpty()) return "(no notifications yet)"
+            // By when the news happened, not arrival: Messages re-posts every conversation, so arrival order puts an old text first.
             recent.values.reversed().sortedByDescending { it.at }.take(limit).joinToString("\n") {
                 // Android's own hint sends the reader to the shade, which such a run must not open for a code.
                 if (!mask) (if (reveal) it.line else it.plain ?: if (it.line.endsWith(HIDDEN)) it.line.removeSuffix(HIDDEN) + UNASKED else it.line)
-                else if (it.line.endsWith(HIDDEN) || it.leaks || it.keyed) it.line.substringBefore(" | ") + " | $MASKED"
-                else Memory.hideLinks(it.line)
+                else if (it.line.endsWith(HIDDEN) || it.keyed) it.line.substringBefore(" | ") + " | $MASKED"
+                else Memory.hideLinks(it.masked)
             }
         }
 
-        private const val MASKED = "(hidden in a task the user isn't watching: it looks like a password, code or card number)"
+        private const val MASKED = "(hidden in a task the user isn't watching: it looks like a one-time code or password)"
+
+        // Hosts of links in notifications from the last day, kept after a notification is dismissed, so a link question
+        // can say it came from a message; whether it asks at all doesn't depend on this.
+        private const val LINK_MS = 24 * 60 * 60_000L
+        private val links = LinkedHashMap<String, Long>()
+
+        fun sawLinks(texts: List<String?>) = synchronized(links) {
+            val now = System.currentTimeMillis()
+            for (t in texts) for (u in Gate.links(t)) Gate.looseHost(u)?.let { links.remove(it); links[it] = now }
+            while (links.size > 200) links.remove(links.keys.first())
+        }
+
+        fun linkHosts(): Set<String> = synchronized(links) {
+            val since = System.currentTimeMillis() - LINK_MS
+            links.filterValues { it >= since }.keys.toSet()
+        }
 
         // Android 15 can give this listener a placeholder for a notification it judges sensitive (on some phones every SMS),
         // while the accessibility event for the same notification carries its words; MittenService passes those here.
@@ -229,15 +248,16 @@ class NotifReader : NotificationListenerService() {
             }
         }
         val hidden = redacted(title, text, app, placeholder)
+        sawLinks(listOf(title, text) + messages(n).orEmpty().map { it.text })
         // A code Android hid stays out of rule runs whenever its words name one, even if it isn't shaped like one.
         val keyed = recovered && (Memory.keyword(title) || Memory.keyword(text))
         val line = line(time, app, title, text, placeholder)
         val sig = signature(app, title, text, hidden, n.`when`.takeIf { it > 0 } ?: sbn.postTime)
         val changed = synchronized(recent) {
             val old = recent.remove(sbn.key)
-            val leaks = Memory.leaks(title, text) || Memory.leaks(app)
-            recent[sbn.key] = if (!recovered) Seen(line, sig, leaks, at = at)
-            else Seen(line, sig, leaks, keyed, line(time, app, if (Memory.phoneShaped(title)) title else Memory.maskCodes(title), Memory.maskCodes(text), placeholder), at)
+            val masked = line(time, app, Memory.maskTitle(Memory.clean(title)), Memory.maskNumbers(Memory.clean(text)), placeholder)
+            recent[sbn.key] = if (!recovered) Seen(line, sig, masked, at = at)
+            else Seen(line, sig, masked, keyed, line(time, app, if (Memory.phoneShaped(title)) title else Memory.maskCodes(title), Memory.maskCodes(text), placeholder), at)
             while (recent.size > KEEP) recent.remove(recent.keys.first())
             old?.sig != sig
         }

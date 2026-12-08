@@ -6,6 +6,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentLoopTest {
+    // phone fail marks a failure, except after a no or no answer, which was the user's choice.
+    @Test
+    fun failAfterNoIsNotAFailure() {
+        assertEquals(true, AgentLoop.ending(PhoneCommand.Call.Fail("Spotify isn't installed."), declined = false))
+        assertEquals(false, AgentLoop.ending(PhoneCommand.Call.Fail("I didn't delete them."), declined = true))
+        assertEquals(false, AgentLoop.ending(PhoneCommand.Call.Done("Alarm set."), declined = false))
+        assertEquals(null, AgentLoop.ending(PhoneCommand.Call.Route("/screen", emptyList()), declined = false))
+    }
+
     @Test
     fun everyNoAndTimeoutCounts() {
         val no = listOf(
@@ -58,5 +67,18 @@ class AgentLoopTest {
             assertFalse(it, AgentLoop.stopsAfterNo(PhoneCommand.parse(it)))
         }
         assertEquals(false, AgentLoop.stopsAfterNo(PhoneCommand.Call.Done("I didn't do it.")))
+    }
+
+    @Test
+    fun wordsAddedAfterANoEndTheRunAndAreNamed() {
+        val no = "You didn't approve, so I stopped and didn't do it."
+        assertTrue(AgentLoop.endsOnAdded(no, added = true))
+        assertFalse(AgentLoop.endsOnAdded(no, added = false))
+        assertFalse(AgentLoop.endsOnAdded(null, added = true))
+        assertEquals(
+            "$no I didn't get to what you added: “also set an alarm for 7”. Send it again if you still want it.",
+            AgentLoop.unread(no, listOf("also set an alarm for 7")),
+        )
+        assertEquals(no, AgentLoop.unread(no, emptyList()))
     }
 }

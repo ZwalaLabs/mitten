@@ -13,7 +13,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 class PebbleView(ctx: Context) : View(ctx) {
-    enum class Mood { IDLE, LISTENING, WORKING, ASKING, HAPPY }
+    enum class Mood { IDLE, LISTENING, WORKING, ASKING, HAPPY, SORRY }
 
     // The working dot circles over whatever is behind Mitten; on Home's night sky it has to be light in either theme.
     var orbit: Int? = null
@@ -66,7 +66,7 @@ class PebbleView(ctx: Context) : View(ctx) {
         }
         entered = 0f
         entrance = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = if (next == Mood.ASKING) SHAKE_MS else Look.POP
+            duration = if (next == Mood.ASKING) Motion.base else Motion.spring
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener { entered = it.animatedValue as Float; invalidate() }
             start()
@@ -80,11 +80,11 @@ class PebbleView(ctx: Context) : View(ctx) {
         super.onDetachedFromWindow()
     }
 
-    // Each mood lands once: idle and working squash, listening swells and stays big, asking shakes, happy hops.
+    // Each mood lands once: idle, working and sorry squash, listening swells and stays big, asking shakes, happy hops.
     private fun entering(c: Canvas) {
         val p = POP.getInterpolation(entered)
         when (mood) {
-            Mood.IDLE, Mood.WORKING -> c.scale(1f, 0.92f + 0.08f * p, 60f, 106f)
+            Mood.IDLE, Mood.WORKING, Mood.SORRY -> c.scale(1f, 0.92f + 0.08f * p, 60f, 106f)
             Mood.LISTENING -> c.scale(1f + 0.08f * p, 1f + 0.08f * p, 60f, 60f)
             Mood.ASKING -> if (entered < 1f) c.rotate(6f * sin(entered * 2f * Math.PI.toFloat()), 60f, 106f)
             Mood.HAPPY -> c.translate(0f, -8f * resources.displayMetrics.density / (min(width, height) / 120f) * sin(entered * Math.PI.toFloat()))
@@ -111,12 +111,12 @@ class PebbleView(ctx: Context) : View(ctx) {
             Mood.LISTENING -> {
                 fill.color = Look.accent
                 fill.alpha = 90
-                c.drawCircle(60f, 60f, 50f + 10f * shown + 2f * sin(t * 4f), fill)
+                c.drawCircle(60f, 60f, 50f + 10f * shown + 2f * sin(t * WAVE), fill)
                 fill.alpha = 255
             }
             Mood.WORKING -> {
                 fill.color = orbit ?: Look.ink
-                c.drawCircle(60f + 54f * cos(t * 3f), 60f + 54f * sin(t * 3f), 4f, fill)
+                c.drawCircle(60f + 54f * cos(t * SPIN), 60f + 54f * sin(t * SPIN), 4f, fill)
             }
             else -> {}
         }
@@ -165,6 +165,15 @@ class PebbleView(ctx: Context) : View(ctx) {
                 eyes(c, 5f * cos(t * 2.3f), 3f * sin(t * 1.7f), 1f, blink(t))
                 shape.reset()
                 shape.moveTo(54f, 76f); shape.lineTo(66f, 76f)
+                c.drawPath(shape, line)
+            }
+            // Eyes down, brows up in the middle and a small frown: the task couldn't be done.
+            Mood.SORRY -> {
+                eyes(c, 0f, 3f, 0.9f, blink(t))
+                shape.reset()
+                shape.moveTo(39f, 45f); shape.lineTo(52f, 41f)
+                shape.moveTo(68f, 41f); shape.lineTo(81f, 45f)
+                shape.moveTo(53f, 79f); shape.quadTo(60f, 72f, 67f, 79f)
                 c.drawPath(shape, line)
             }
             Mood.IDLE -> {
@@ -237,8 +246,10 @@ class PebbleView(ctx: Context) : View(ctx) {
 
     private companion object {
         const val SLOW_MS = 40L
-        const val SHAKE_MS = 300L
-        val POP = Look.pop()
+        // Radians per second, so the listening wave takes one Motion.loop and the working dot one Motion.spin per turn.
+        val WAVE = (2 * Math.PI * 1000 / Motion.loop).toFloat()
+        val SPIN = (2 * Math.PI * 1000 / Motion.spin).toFloat()
+        val POP = Motion.spring()
         val EYES = floatArrayOf(46f, 74f)
         val OUTLINE_W = floatArrayOf(7f, 3.8f)
         val OUTLINE_COLOR = intArrayOf(Look.white, Look.face)

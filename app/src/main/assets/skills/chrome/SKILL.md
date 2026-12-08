@@ -17,7 +17,7 @@ phone link https://en.wikipedia.org/wiki/Mitten
 phone link 'https://www.google.com/search?q=population+of+Lisbon'
 ```
 
-`phone link` opens an https address at once; other links ask the user first.
+`phone link` opens these at once; once a task has read a message or another app, other links ask unless the user typed that site.
 
 ## Where things are
 

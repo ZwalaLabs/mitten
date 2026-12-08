@@ -1,6 +1,7 @@
 // What the proxy lets through to OpenRouter, and what it reads back out of the stream.
 
-// Pinned to what the app's own Chat.kt sends (docs/research/agent-harness.md §9–§10), so a token can't choose a pricier model or route.
+// Pinned to what the app's own Chat.kt sends, where the values' reasons are, so a token can't choose a pricier model or route.
+// The -1017 suffix matters: without it OpenRouter serves the older 0910 snapshot.
 export const MODEL = "deepseek/deepseek-v4.1-flash-1017";
 export const QUANTIZATIONS = ["fp8", "bf16", "fp16", "fp32", "int8", "unknown"];
 

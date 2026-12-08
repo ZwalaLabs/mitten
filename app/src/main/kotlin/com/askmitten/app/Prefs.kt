@@ -7,6 +7,7 @@ import org.json.JSONArray
 // Choices from "how i behave" in Settings, and small notes the app keeps for itself.
 object Prefs {
     private const val LISTEN = "listen_on_open"
+    // Named before "routine" became one kind of three; renaming it would forget what users already deleted.
     private const val DELETED = "deleted_routines"
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("mitten", Context.MODE_PRIVATE)
@@ -16,7 +17,19 @@ object Prefs {
 
     fun setListenOnOpen(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(LISTEN, on).apply()
 
+    private const val SPEAK = "speak_answers"
+
+    // Off by default: answers are spoken only when the task was said aloud or asks to be read out.
+    fun speakAnswers(ctx: Context) = prefs(ctx).getBoolean(SPEAK, false)
+
+    fun setSpeakAnswers(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(SPEAK, on).apply()
+
     private const val ASK_FIRST = "ask_first"
+    private const val LAST_RULE_ID = "last_rule_id"
+
+    fun lastRuleId(ctx: Context) = prefs(ctx).getInt(LAST_RULE_ID, 0)
+
+    fun setLastRuleId(ctx: Context, id: Int) = prefs(ctx).edit().putInt(LAST_RULE_ID, id).apply()
 
     // Off by default: Mitten sends, deletes, changes and runs rules without asking. On, it asks first as it used to.
     fun askFirst(ctx: Context) = prefs(ctx).getBoolean(ASK_FIRST, false)
@@ -38,6 +51,32 @@ object Prefs {
     fun setEngine(ctx: Context, e: String) = prefs(ctx).edit().putString(ENGINE, e).apply()
 
     fun inApp(ctx: Context) = engine(ctx) != TERMUX
+
+    private const val RETRIES = "retry_nonces"
+
+    // Each Try again gets its own nonce, kept here so it still works after a restart and starts one run.
+    @Synchronized
+    fun retryNonce(ctx: Context): String {
+        val n = java.util.UUID.randomUUID().toString()
+        val all = (prefs(ctx).getString(RETRIES, "").orEmpty().split(',').filter { it.isNotEmpty() } + n).takeLast(50)
+        prefs(ctx).edit().putString(RETRIES, all.joinToString(",")).apply()
+        return n
+    }
+
+    @Synchronized
+    fun takeRetry(ctx: Context, n: String): Boolean {
+        val all = prefs(ctx).getString(RETRIES, "").orEmpty().split(',').filter { it.isNotEmpty() }
+        if (n.isEmpty() || n !in all) return false
+        prefs(ctx).edit().putString(RETRIES, (all - n).joinToString(",")).apply()
+        return true
+    }
+
+    // A Try again that couldn't start keeps its nonce, so its button still works.
+    @Synchronized
+    fun keepRetry(ctx: Context, n: String) {
+        val all = prefs(ctx).getString(RETRIES, "").orEmpty().split(',').filter { it.isNotEmpty() }
+        if (n !in all) prefs(ctx).edit().putString(RETRIES, (all + n).takeLast(50).joinToString(",")).apply()
+    }
 
     // The last few one-time tasks, routines and rules the user deleted, as "schedule:ID" or "rule:TASK", so Home stops quoting their runs.
     fun deleted(ctx: Context): List<String> = runCatching {

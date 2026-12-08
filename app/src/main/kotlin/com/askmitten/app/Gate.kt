@@ -5,7 +5,7 @@ import java.net.URLDecoder
 object Gate {
     const val OWN = "com.askmitten.app"
     private const val TERMUX = "com.termux"
-    const val OFF_LIMITS = "error: Mitten's own screens are off limits; ask the user"
+    const val OFF_LIMITS = "error: Mitten's own screens are off limits; use phone home or phone open <app>, and leave Mitten's own settings to the user"
     const val TERMUX_OFF = "error: Termux is off limits; use phone home or phone open to continue"
     const val NO_CALL = "error: direct calls are not supported; use android.intent.action.DIAL data=tel:NUMBER, which opens the dialler"
     private const val MAX_BODY = 120
@@ -103,6 +103,37 @@ object Gate {
         "android.intent.extra.alarm.LENGTH" to 1..Int.MAX_VALUE,
     )
 
+    // Clock sets an alarm for the next time its clock shows HOUR:MINUTES (on one of DAYS, 1 is Sunday, when given), which is
+    // today until that time has passed, even when the user said "tomorrow" just after midnight.
+    fun rings(hour: Int, minute: Int, days: List<Int>?, now: java.time.LocalDateTime): java.time.LocalDateTime {
+        var t = now.toLocalDate().atTime(hour, minute)
+        if (!t.isAfter(now)) t = t.plusDays(1)
+        if (!days.isNullOrEmpty() && days.any { it in 1..7 }) while (t.dayOfWeek.value % 7 + 1 !in days) t = t.plusDays(1)
+        return t
+    }
+
+    // The model works out "tomorrow" from the user's words and its own date sums, and got the day wrong; this says the real one.
+    fun ringLine(
+        at: java.time.LocalDateTime, now: java.time.LocalDateTime, time: String, repeating: Boolean = false,
+        zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+    ): String {
+        val day = when (java.time.temporal.ChronoUnit.DAYS.between(now.toLocalDate(), at.toLocalDate())) {
+            0L -> "today, "
+            1L -> "tomorrow, "
+            else -> ""
+        } + at.format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", java.util.Locale.ENGLISH))
+        // Zoned, so a clock change overnight doesn't put the alarm an hour off.
+        val mins = java.time.Duration.between(now.withSecond(0).withNano(0).atZone(zone), at.atZone(zone)).toMinutes()
+        // Past a day the date says it all; a count of days would round against it.
+        val left = when {
+            mins >= 24 * 60 -> ""
+            mins >= 60 -> ", in ${mins / 60} h ${mins % 60} min"
+            else -> ", in $mins min"
+        }
+        return "The alarm will ${if (repeating) "first ring" else "ring"} $day at $time$left. Name that day in your reply, not one worked out from " +
+            "the user's words; if the user asked for a later day, say it rings on this one: a Clock alarm rings at the next such time and can't take a date."
+    }
+
     // With SKIP_UI nobody sees Clock, and Clock silently drops a time sent as text or out of range, so catch that here.
     fun skipUi(action: String, extras: List<Pair<String, Any>>): String? {
         if (extras.none { it.first == SKIP_UI && it.second == true }) return null
@@ -165,11 +196,392 @@ object Gate {
     fun endsCall(text: String?, desc: String?, id: String? = null): Boolean =
         listOfNotNull(text, desc).any { END_LABEL.matches(it.trim().replace(Regex("\\s+"), " ")) } || viewName(id)?.let { END_ID.containsMatchIn(it) } == true
 
+    // Clearing Recents closes every app the user has open, and on some phones kills Mitten mid-run.
+    const val NO_CLEAR_RECENTS = "error: not tapped: clearing Recents closes every app the user has open, Mitten too, and ends this task; " +
+        "leave Recents with phone back or phone home, and tell the user they have to clear recent apps themselves"
+    private val CLEAR_RECENTS_LABEL = Regex("^(?:close|clear|dismiss|remove) all(?: (?:recent )?(?:apps|tasks))?$", RegexOption.IGNORE_CASE)
+    private val CLEAR_RECENTS_ID = Regex("clear_?all|close_?all|clear_?recents|dismiss_?all", RegexOption.IGNORE_CASE)
+
+    // recents: the element belongs to the launcher, which shows Recents on Android 9 and later.
+    fun clearsRecents(text: String?, desc: String?, id: String?, recents: Boolean): Boolean {
+        if (!recents) return false
+        val labels = listOfNotNull(text, desc).map { it.trim().trimEnd('.', '!').replace(Regex("\\s+"), " ") }
+        return labels.any { CLEAR_RECENTS_LABEL.matches(it) } || viewName(id)?.let { CLEAR_RECENTS_ID.containsMatchIn(it) } == true
+    }
+
+    // Files, gallery and photo apps, where what's deleted is the user's own files, and Android's media provider.
+    private val MEDIA_APP = Regex("gallery|photo|files|filemanager|fileexplorer|documentsui|myfiles|providers\\.media", RegexOption.IGNORE_CASE)
+
+    fun mediaApp(pkg: String?) = pkg != null && MEDIA_APP.containsMatchIn(pkg)
+
+    // Anywhere: deleting many things at once or for good, or wiping an app's data.
+    private val BULK_DELETE = Regex(
+        "^(?:delete|erase) (?:all|everything|\\d+)(?!\\p{L})|^(?:delete|erase) (?:\\S+ )?(?:permanently|forever)$|^permanently delete" +
+            "|^(?:empty|clear) (?:the )?(?:trash|bin|recycle bin)$|^clear (?:storage|data|all data)$",
+        RegexOption.IGNORE_CASE,
+    )
+    // In a files, gallery or photo app: any delete or move to the bin. A bare "Trash" or "Bin" only opens that folder.
+    private val MEDIA_DELETE = Regex(
+        "^(?:permanently )?(?:delete|erase)(?!\\p{L})|^move (?:.+ )?to (?:the )?(?:trash|bin|recycle bin)$|^remove from (?:device|phone)$" +
+            "|^(?:löschen|supprimer|eliminar|elimina|excluir|apagar|हटाएं|मिटाएं)$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val DELETE_ID = Regex("(?:^|_)(?:delete|erase)(?:_|$)", RegexOption.IGNORE_CASE)
+    // A file's name ("Delete me.txt") or a sentence (an email's subject) is content, not a button.
+    private const val MAX_BUTTON = 32
+    private val FILE_NAME = Regex("\\.[A-Za-z0-9]{1,5}$")
+
+    private fun buttonLike(label: String) = label.length <= MAX_BUTTON && !FILE_NAME.containsMatchIn(label)
+
+    // label is the tapped control's own short label, never a row's text or a field's contents.
+    fun deletes(text: String?, desc: String?, id: String?, media: Boolean): Boolean {
+        val labels = listOfNotNull(text, desc).map { it.trim().replace(Regex("\\s+"), " ") }.filter(::buttonLike)
+        if (labels.any { BULK_DELETE.containsMatchIn(it) }) return true
+        if (!media) return false
+        if (labels.any { MEDIA_DELETE.containsMatchIn(it) }) return true
+        return viewName(id)?.let { DELETE_ID.containsMatchIn(it) } == true
+    }
+
+    // A plain confirm in a dialog about a bulk or permanent delete.
+    private val CONFIRM = Regex(
+        "^(?:delete|delete all|delete forever|delete permanently|ok|okay|allow|yes|confirm|erase|remove|clear|empty|empty (?:the )?(?:trash|bin)|move to (?:the )?(?:trash|bin))$",
+        RegexOption.IGNORE_CASE,
+    )
+    // Behind a selection bar ("2 selected") only a delete carries out a bulk delete; "Confirm" under "2 seats selected" doesn't.
+    private val SELECTION_DELETE = Regex(
+        "^(?:delete|delete all|delete forever|delete permanently|erase|remove|clear|empty|trash|empty (?:the )?(?:trash|bin)|move to (?:the )?(?:trash|bin))$",
+        RegexOption.IGNORE_CASE,
+    )
+    // In a dialog about a bulk or permanent delete, every button but these carries it out ("Delete for me", "Yes, delete", "Continue").
+    private val CANCEL = Regex(
+        "^(?:cancel|no|no,? thanks|not now|later|deny|keep(?: \\p{L}+)?|back|go back|close|dismiss|never ?mind|don['\u2019]?t\\b.*|do not\\b.*)$",
+        RegexOption.IGNORE_CASE,
+    )
+    private const val MAX_CANCEL = 20
+    // 2 and up, with thousands written "1,234", "1.234" or "1 234".
+    private const val MANY = "(?<![\\d.,:])(?:[1-9]\\d{0,2}(?:[,.\u00a0\u202f ]\\d{3})+|[1-9]\\d+|[2-9])(?![\\d:]|[.,]\\d)"
+    // A word after a count that is a size ("1.234 GB"), not things.
+    private const val UNIT = "(?:[kmgt]i?b|bytes?|kilobytes?|megabytes?|gigabytes?|terabytes?)\\b"
+    private const val NOT_UNIT = "(?!$UNIT)"
+    private const val VERB = "\\b(?:delete|erase|remove|trash|move|clear)"
+    // "Delete 14 conversations", "move 6 items to trash", "Delete these 3 photos", "Delete all …", "12 items will be deleted".
+    private val BULK_DIALOG = Regex(
+        "$VERB\\s+(?:all\\s+|these\\s+|those\\s+|the\\s+)?$MANY\\s+$NOT_UNIT\\p{L}{2,}" +
+            "|$VERB\\s+(?:all|everything|these|those|selected)\\b" +
+            "|$MANY\\s+$NOT_UNIT\\p{L}+\\s+(?:will be|are being|to be)\\s+(?:deleted|removed|erased|trashed)" +
+            "|\\bempty (?:the )?(?:trash|bin)\\b|\\bdelete (?:your |my |this )?account\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val PERMANENT = Regex("permanent|\\bforever\\b|can['\u2019]?t be undone|cannot be undone|can['\u2019]?t undo|irreversibl", RegexOption.IGNORE_CASE)
+    private val DELETE_WORD = Regex("\\b(?:delete|erase|remove|trash|wipe)", RegexOption.IGNORE_CASE)
+    private val DELETE_LABEL = Regex("\\b(?:delete|erase|remove|trash|wipe|clear|empty)", RegexOption.IGNORE_CASE)
+    private val SELECTED = Regex("$MANY(?:\\s+$NOT_UNIT\\p{L}+)?\\s+selected\\b|\\bselected:? $MANY(?!\\s*$UNIT)", RegexOption.IGNORE_CASE)
+
+    fun confirms(label: String) = CONFIRM.matches(clean(label))
+
+    fun cancels(label: String) = CANCEL.matches(clean(label))
+
+    // A cancel button's own label; a chat line that says "Don't worry" is longer than a button or isn't one.
+    fun cancelButton(label: String) = clean(label).length <= MAX_CANCEL && cancels(label)
+
+    // texts: a dialog's own words, such as "Delete 14 conversations?" or "Allow Files to move 6 items to trash?". Permanence
+    // only counts next to a delete, so "Cancel order? This cannot be undone." doesn't.
+    fun bulkDialog(texts: List<String>): Boolean {
+        if (texts.any { BULK_DIALOG.containsMatchIn(it) }) return true
+        val all = texts.joinToString(". ")
+        return PERMANENT.containsMatchIn(all) && DELETE_WORD.containsMatchIn(all)
+    }
+
+    // A full-screen app window is mostly other people's content, so only a selection count ("2 selected") counts there.
+    fun bulkSelection(texts: List<String>) = texts.any { SELECTED.containsMatchIn(it) }
+
+    // labels: the tapped control's own. page: its window's words. dialog: the dialog's words, if it is in one, and whether
+    // the dialog has a cancel button. A confirm or delete in a bulk dialog carries it out; any other button only when the
+    // dialog also offers a cancel, so a menu ("Restore", "Delete forever", "Settings") or a notice ("Got it") isn't one.
+    fun bulkTap(labels: List<String>, page: List<String>, dialog: List<String>?, cancel: Boolean): Boolean {
+        if (labels.isEmpty() || labels.any { cancels(it) }) return false
+        if (labels.any { SELECTION_DELETE.matches(clean(it)) } && bulkSelection(page)) return true
+        if (dialog == null) return false
+        val strong = labels.any { confirms(it) || DELETE_LABEL.containsMatchIn(clean(it)) }
+        return (strong || cancel) && bulkDialog(dialog)
+    }
+
+    // Worth reading the window for: anything but an unlabelled control or a cancel.
+    fun mayBulkTap(labels: List<String>) = labels.isNotEmpty() && labels.none { cancels(it) }
+
+    // Chat and SMS apps with call buttons; the phone's own SMS app is added at run time.
+    val CHAT_APPS = setOf(
+        "com.google.android.apps.messaging", "com.samsung.android.messaging", "com.android.mms", "com.android.messaging",
+        "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "org.thoughtcrime.securesms", "com.google.android.apps.tachyon",
+        "com.facebook.orca", "com.viber.voip", "com.skype.raider", "jp.naver.line.android", "com.tencent.mm", "com.kakao.talk",
+        "us.zoom.videomeetings", "com.microsoft.teams", "com.discord", "com.Slack", "com.google.android.apps.meetings",
+    )
+
+    // Everywhere else someone else's words arrive with links in them: more SMS, chat, email and social apps.
+    private val MESSAGING = CHAT_APPS + setOf(
+        "com.oneplus.mms", "com.coloros.mms", "com.oplus.mms", "com.miui.mms", "com.huawei.message", "com.vivo.message", "com.textra",
+        "org.telegram.messenger.web", "org.telegram.plus", "org.thunderdog.challegram", "tw.nekomimi.nekogram", "org.forkgram.messenger",
+        "nekox.messenger", "ir.ilmili.telegraph", "com.facebook.mlite", "com.google.android.apps.dynamite", "im.vector.app",
+        "com.instagram.android", "com.instagram.lite", "com.facebook.katana", "com.facebook.lite", "com.snapchat.android",
+        "com.linkedin.android", "com.twitter.android", "com.reddit.frontpage", "org.joinmastodon.android", "xyz.blueskyweb.app",
+        "com.google.android.gm", "com.google.android.gm.lite", "com.microsoft.office.outlook", "com.samsung.android.email.provider",
+        "com.yahoo.mobile.client.android.mail", "ch.protonmail.android", "me.proton.android.mail", "com.fsck.k9", "net.thunderbird.android",
+        "net.thunderbird.android.beta", "eu.faircode.email", "com.android.email", "com.easilydo.mail", "com.readdle.spark",
+        "com.huawei.email", "com.vivo.email", "com.oplus.email", "com.coloros.email", "com.oneplus.email", "com.htc.android.mail",
+        "com.lge.email", "com.android.email.mi", "com.zoho.mail", "ru.mail.mailapp", "com.yandex.mail", "de.gmx.mobile.android.mail",
+    )
+
+    // Screens of the phone's own that hold nobody else's words; the default launcher is added at run time, and the
+    // shade only while no notification row shows.
+    private val SAFE_SCREENS = setOf(
+        "com.android.systemui", "com.android.settings", "com.coloros.settings", "com.oplus.settings", "com.samsung.android.settings",
+        "com.google.android.deskclock", "com.android.deskclock", "com.coloros.alarmclock", "com.oneplus.deskclock", "com.sec.android.app.clockpackage",
+        "com.google.android.calculator", "com.android.calculator2", "com.coloros.calculator", "com.oneplus.calculator", "com.sec.android.app.popupcalculator",
+        "com.miui.calculator", "com.android.camera", "com.android.camera2", "com.google.android.GoogleCamera", "com.oppo.camera", "com.oneplus.camera",
+        "com.sec.android.app.camera", "com.huawei.camera", OWN,
+    )
+
+    fun safeScreen(pkg: String?) = pkg != null && pkg in SAFE_SCREENS
+
+    fun messagingApp(pkg: String?, sms: String? = null) = pkg != null && (pkg in MESSAGING || pkg == sms)
+
+    // Inboxes and chats opened in a browser.
+    private val WEBMAIL = listOf(
+        "web.whatsapp.com", "mail.google.com", "chat.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com",
+        "mail.yahoo.com", "mail.proton.me", "mail.zoho.com", "mail.aol.com", "web.telegram.org", "messenger.com", "app.slack.com",
+        "teams.microsoft.com", "discord.com/channels", "facebook.com/messages", "instagram.com/direct", "x.com/messages",
+        "twitter.com/messages", "linkedin.com/messaging",
+    )
+
+    fun webmail(address: String?): Boolean {
+        val a = address?.trim()?.lowercase()?.replace(Regex("^[a-z]+://"), "")?.removePrefix("www.")?.removePrefix("m.") ?: return false
+        return WEBMAIL.any { a == it || a.startsWith("$it/") || a.startsWith("$it?") || a.startsWith("$it#") }
+    }
+
+    // Links in someone else's text, only to word a question ("from a message"); never to decide whether one opens.
+    private val URL_IN_TEXT = Regex(
+        "(?<![\\p{L}\\p{N}@.\\-])(?:[a-z][a-z0-9+.-]*://[^\\s<>\"]+|www\\.[^\\s<>\"]+|[\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]*[\\p{L}\\p{N}])?(?:\\.[\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]*[\\p{L}\\p{N}])?)*\\.(?:\\p{L}{2,}|xn--[a-z0-9-]+)(?![\\p{L}\\p{N}@])(?:[:/?#][^\\s<>\"]*)?)",
+        RegexOption.IGNORE_CASE,
+    )
+    private const val TRAIL = ".,!?;:)]}'\"\u2019\u201d…"
+
+    fun links(text: String?): List<String> =
+        if (text.isNullOrEmpty()) emptyList() else URL_IN_TEXT.findAll(text).map { it.value.trimEnd(*TRAIL.toCharArray()) }.toList()
+
+    // A label that is itself a web address: a scheme, www., or a host followed by a path. "invoice.pdf", "john.doe",
+    // "Booking.com" and "Hi.how" aren't.
+    fun isLink(label: String?): Boolean {
+        val t = label?.trim()?.trimEnd(*TRAIL.toCharArray()) ?: return false
+        if (t.isEmpty() || t.any { it.isWhitespace() }) return false
+        return LINK_START.containsMatchIn(dots(t))
+    }
+
+    // Loosely, the host a piece of text points at; only for the "from a message" hint.
+    fun looseHost(url: String?): String? = runCatching { webHost(url, strict = false) }.getOrNull()
+
+    // The host an http(s) address goes to, in lower-case ASCII; null when it isn't one, or when a browser could read it
+    // differently from us: user info ("paypal.com@evil.example"), backslashes, invisible or space characters, percent
+    // signs, brackets, an empty host ("https:///evil.example") or a label that isn't plain letters, digits and hyphens.
+    fun webHost(url: String?, strict: Boolean = true): String? {
+        val u = url?.trim()?.let(::dots) ?: return null
+        if (u.isEmpty() || u.any { it.isWhitespace() || Character.getType(it) == Character.FORMAT.toInt() || it.isISOControl() || it == '\\' }) return null
+        val sep = Regex("^([A-Za-z][A-Za-z0-9+.-]*)://").find(u)
+        val rest = if (sep != null) {
+            if (sep.groupValues[1].lowercase() !in WEB) return null
+            u.substring(sep.value.length)
+        } else {
+            if (scheme(u) != null && !Regex("^[^:/]+:\\d+(?:[/?#]|$)").containsMatchIn(u)) return null
+            u
+        }
+        val authority = rest.split('/', '?', '#').first()
+        if (authority.isEmpty() || (strict && authority.any { it in "@%[]" })) return null
+        val port = authority.substringAfter(':', "")
+        if (port.isNotEmpty() && port.any { !it.isDigit() }) return null
+        val raw = authority.substringAfterLast('@').substringBefore(':').trimEnd('.').lowercase()
+        if (raw.isEmpty()) return null
+        val h = runCatching { java.net.IDN.toASCII(raw, java.net.IDN.ALLOW_UNASSIGNED or java.net.IDN.USE_STD3_ASCII_RULES) }.getOrNull()?.lowercase() ?: return null
+        return h.takeIf { Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$").matches(it) }
+    }
+
+    private val WEB = setOf("http", "https")
+
+    // An http(s) address, written with its scheme or without one ("bbc.com", "localhost:8000/x"); not mailto:, tel:, upi: and the like.
+    fun web(url: String?): Boolean {
+        val t = url?.trim() ?: return false
+        Regex("^([A-Za-z][A-Za-z0-9+.-]*)://").find(t)?.let { return it.groupValues[1].lowercase() in WEB }
+        return scheme(t) == null || Regex("^[^:/]+:\\d+(?:[/?#]|$)").containsMatchIn(t)
+    }
+
+    private fun ip(host: String) = Regex("^[0-9.]+$").matches(host) || Regex("^0x", RegexOption.IGNORE_CASE).containsMatchIn(host)
+
+    // Full stops other scripts write ("sbi。icu"), which a browser reads as dots.
+    fun dots(s: String) = s.replace('\u3002', '.').replace('\uFF0E', '.').replace('\uFF61', '.')
+
+    // Domains the user wrote out in their own words ("open amazon.co.uk"). A bare name ("SBI sent me something",
+    // "the link Amazon sent") names no site, since a scam's domain can carry any name; nor does a public suffix alone.
+    fun typedDomains(words: String): Set<String> =
+        links(dots(words)).mapNotNull { webHost(it) }.map { it.removePrefix("www.").removePrefix("m.") }
+            .filter { it.contains('.') && !publicSuffix(it) }.toSet()
+
+    private fun publicSuffix(d: String): Boolean {
+        val l = d.split('.')
+        return l.size == 2 && l[1].length == 2 && l[0] in setOf("co", "com", "net", "org", "gov", "govt", "ac", "edu", "nic", "ne", "or", "go") ||
+            d in setOf("us.com", "uk.com", "eu.com", "cn.com", "de.com", "jp.net", "uk.net", "gb.net", "in.net", "za.com", "br.com", "ru.com", "sa.com")
+    }
+
+    // Shorteners and hosts shared by everyone who signs up: typing the host says nothing about a page on it.
+    private val SHARED_HOSTS = setOf(
+        "bit.ly", "t.co", "tinyurl.com", "t.me", "wa.me", "sites.google.com", "docs.google.com", "forms.gle", "github.io", "blogspot.com",
+        "vercel.app", "web.app", "pages.dev", "netlify.app",
+    )
+
+    private fun shared(host: String) = SHARED_HOSTS.any { host == it || host.endsWith(".$it") }
+
+    // The link goes to the very host the user typed, or its www. or m. form: "amazon.co.uk" covers www.amazon.co.uk, not
+    // smile.amazon.co.uk, amazon.co.uk.evil or amaz0n-login.uk.com. On a shared host only the exact address they typed counts.
+    fun userNamed(url: String, words: String): Boolean {
+        if (!web(url)) return false
+        val h = webHost(url) ?: return false
+        if (shared(h)) return urlKey(url).let { k -> k != null && links(dots(words)).any { urlKey(it) == k } }
+        val bare = h.removePrefix("www.").removePrefix("m.")
+        return bare in typedDomains(words)
+    }
+
+    // The search and encyclopedia addresses the agent builds for itself: nothing in them chooses where they go.
+    // Not DuckDuckGo: its !bang queries redirect to any site, so a "search" could open a link from a message.
+    fun lookup(url: String): Boolean {
+        val t = url.trim()
+        if (!t.startsWith("https://") || webHost(t) == null) return false
+        return Regex("^https://www\\.google\\.com/search\\?q=[^#]*$").matches(t) || Regex("^https://www\\.bing\\.com/search\\?q=[^#]*$").matches(t) ||
+            Regex("^https://[a-z]{2,3}(?:-[a-z]{2,4})?\\.wikipedia\\.org/wiki/[^?#]+$").matches(t)
+    }
+
+    // Before a run has read anyone else's words its links are its own lookups; after, only a domain the user typed, or a
+    // search or Wikipedia address, opens.
+    fun opensFreely(url: String, words: String, sawThirdParty: Boolean) = !sawThirdParty || lookup(url) || userNamed(url, words)
+
+    private val HOST_LIKE = "[\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]*[\\p{L}\\p{N}])?(?:\\.[\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]*[\\p{L}\\p{N}])?)*\\.(?:\\p{L}{2,24}|xn--[a-z0-9-]+)"
+    private val LINK_START = Regex("^(?:[a-z][a-z0-9+.-]*://\\S|www\\.[^./\\s]+\\.|$HOST_LIKE(?::\\d+)?/)", RegexOption.IGNORE_CASE)
+
+    // Text in a browser's address bar that it would open rather than search for: one word with a scheme, www., a path
+    // after a host, an IP, or a dot before letters ("node.js", "sbi2024.icu" ask). "24/7", "3.14" and "10:30" aren't.
+    fun urlLike(text: String?): Boolean {
+        val t = dots(text?.trim() ?: return false).trimEnd('.')
+        if (t.isEmpty() || t.any { it.isWhitespace() }) return false
+        return LINK_START.containsMatchIn(t) || Regex("[\\p{L}\\p{N}]\\.\\p{L}{2,}").containsMatchIn(t) ||
+            Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d+)?(?:[/?#]|$)").containsMatchIn(t)
+    }
+
+    // The first web address written out in a card's text: a scheme, www. or a host with a path ("sbi.icu/kyc"). A bare
+    // name with a dot ("Booking.com", "Dr.Sharma", "main.py") isn't one.
+    fun linkToken(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        return dots(text).split(Regex("\\s+")).map { it.trim(*TRAIL.toCharArray(), '(', '[', '{', '<', '\u201c', '\u2018') }.firstOrNull { LINK_START.containsMatchIn(it) }
+    }
+
+    // What the user reads: the domain in its own letters, with its punycode spelling beside it when that differs.
+    fun shownDomain(host: String): String {
+        val unicode = runCatching { java.net.IDN.toUnicode(host, java.net.IDN.ALLOW_UNASSIGNED) }.getOrDefault(host)
+        return if (unicode != host) "$unicode ($host)" else host
+    }
+
+    // A domain spelled with letters outside plain ASCII, the usual way to pass for paypal.com or a bank.
+    fun lookalike(url: String): Boolean = webHost(url)?.split('.')?.any { it.startsWith("xn--") } == true
+
+    const val LINK_ASK = "Open this link?"
+    const val LINK_ASK_MESSAGE = "Open this link from a message?"
+    const val UNSEEN = "This link's destination can't be seen."
+    private const val UNKNOWN_SITE = "I can't tell which site this goes to:"
+
+    // fromMessage only words it: the link's host was in a notification, rule trigger or chat this run read.
+    fun linkQuestion(url: String, fromMessage: Boolean): String {
+        val head = if (fromMessage) LINK_ASK_MESSAGE else LINK_ASK
+        val tail = if (fromMessage) "Links in messages can be scams." else "You didn't type this site, so I'm checking first."
+        val h = webHost(url) ?: return "$head\n$UNKNOWN_SITE \u201c${clip(url, 80)}\u201d\n$tail"
+        val warn = if (lookalike(url)) "Its address uses unusual letters, a common trick to look like another site. " else ""
+        return "$head\n${shownDomain(h)}\n$warn$tail"
+    }
+
+    // A link whose destination Mitten can't see (a preview card, a link without its address): only what it claims.
+    fun hiddenLinkQuestion(claim: String) = "$LINK_ASK_MESSAGE\n$UNSEEN It says \u201c${clip(claim, 80)}\u201d.\nLinks in messages can be scams."
+
+    // The domain line of a link question, to show it in bold; null for any other question or a link whose site isn't known.
+    fun domainLine(q: String): IntRange? {
+        if (!q.startsWith(LINK_ASK_MESSAGE) && !q.startsWith(LINK_ASK)) return null
+        val start = q.indexOf('\n') + 1
+        val end = q.indexOf('\n', start)
+        if (start <= 0 || end <= start) return null
+        val line = q.substring(start, end)
+        return if (line.startsWith(UNSEEN) || line.startsWith(UNKNOWN_SITE)) null else start until end
+    }
+
+    // Redirectors carry the real destination in the query, so their yes covers that query only.
+    private val REDIRECTORS = setOf(
+        "l.facebook.com", "lm.facebook.com", "l.messenger.com", "l.instagram.com", "out.reddit.com", "t.umblr.com", "href.li",
+        "away.vk.com", "slack-redir.net", "urldefense.com", "urldefense.proofpoint.com", "l.wl.co", "click.redditmail.com",
+    )
+
+    private fun redirector(host: String, path: String) = host in REDIRECTORS || host.endsWith(".safelinks.protection.outlook.com") ||
+        Regex("^/(?:url|amp|redirect|redir|out|away|link|r)(?:/|$)").containsMatchIn(path)
+
+    // A key is pasted back into `phone ask link "…"`, so nothing in it may end the quotes or expand in a shell.
+    fun shellSafe(s: String) = buildString {
+        // WRAP is encoded too, so a key never ends in a quote that `phone ask link` would trim off.
+        for (c in s) if (c in "\"'`$\\!<>{}|^" || c in WRAP || c.isWhitespace() || c.isISOControl())
+            c.toString().toByteArray(Charsets.UTF_8).forEach { append("%%%02X".format(it.toInt() and 0xFF)) } else append(c)
+    }
+
+    // A yes is keyed on scheme, host and path for a web link (and the query for a redirector), and on what it says for
+    // a link with no visible address or one Mitten can't read, which one tap uses up. The guards name the key in their
+    // refusal and `phone ask link` maps it back to itself.
+    fun urlKey(url: String): String? {
+        val t = dots(unwrap(url))
+        val h = webHost(t) ?: return null
+        val s = Regex("^([A-Za-z]+)://").find(t)?.groupValues?.get(1)?.lowercase() ?: "https"
+        val rest = if (Regex("^[A-Za-z]+://").containsMatchIn(t)) t.substringAfter("://") else t
+        val cut = rest.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) rest.length else it }
+        val port = rest.substring(0, cut).substringAfter(':', "").let { if (it.isEmpty()) "" else ":$it" }
+        val tail = rest.substring(cut).substringBefore('#')
+        val path = tail.substringBefore('?').trimEnd('/')
+        val query = tail.substringAfter('?', "")
+        val q = if (query.isNotEmpty() && redirector(h, path)) "?$query" else ""
+        return "url:$s://$h$port${shellSafe(path)}${shellSafe(q)}"
+    }
+
+    fun claimKey(text: String) =
+        "text:" + clean(text).filterNot { it in WRAP || it == '$' || it == '\\' }.replace(Regex("\\s+"), " ").trim().lowercase().take(120).trim()
+
+    fun approvalKey(target: String): String {
+        val t = unwrap(target)
+        if (t.startsWith("text:", ignoreCase = true)) return claimKey(t.substring(5))
+        return (if (web(t)) urlKey(t) else null) ?: claimKey(t)
+    }
+
+    // What the agent passes to `phone ask link` for a key, and how that command reads it back: approvalKey(askTarget(askable(k))) == k.
+    fun askable(key: String): String = key.removePrefix("url:")
+
+    fun askTarget(raw: String) = unwrap(raw.replace(Regex("\\s+"), " "))
+
+    // Quotes and angle brackets around a link, which neither its key nor `phone ask link` keeps.
+    private const val WRAP = "\"'`<>\u2018\u2019\u201c\u201d\u00ab\u00bb"
+
+    private fun unwrap(s: String) = s.trim().trim { it in WRAP || it.isWhitespace() }
+
+    // The command a refusal suggests for an app link (upi:, intent:), with nothing in it a shell would expand.
+    fun intentCommand(target: String) = "phone intent android.intent.action.VIEW data=\"${shellSafe(unwrap(target))}\""
+
+    // A link with its own scheme (upi:, intent:, market:) opens through `phone intent`, which asks its own question.
+    fun appLink(target: String): Boolean {
+        val s = scheme(target.trim()) ?: return false
+        return s != "text" && !web(target)
+    }
+
     fun scheme(data: String?): String? =
         data?.let { Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(it.trim())?.groupValues?.get(1)?.lowercase() }
 
     fun offLimits(pkg: String?): String? = when {
         pkg == null -> null
+        // The slide stops a stray tap, not an injected swipe: this check is what keeps the agent from approving its own question.
         pkg == OWN -> OFF_LIMITS
         pkg == TERMUX || pkg.startsWith("$TERMUX.") -> TERMUX_OFF
         else -> null
@@ -201,6 +613,7 @@ object Gate {
         if (action == CALL) return Decision(Verdict.REFUSE, NO_CALL)
         val s = scheme(a.data)
         val run = when {
+            // Known gap: some browsers open a URL given as the query, past the link check.
             action in ALARMS || settings || action == WEB_SEARCH -> true
             action == DIAL -> s == "tel"
             action == VIEW && s == "geo" -> true

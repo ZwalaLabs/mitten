@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://askmitten.com/sitemap-index.xml

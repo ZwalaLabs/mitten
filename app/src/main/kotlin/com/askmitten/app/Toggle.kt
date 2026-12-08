@@ -9,7 +9,7 @@ import android.graphics.RectF
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 
-// The switch: 52 × 32 drawn, 48 tall to touch. It only reports a change; the caller decides what it means.
+// The switch: 48 × 32 drawn, 48 tall to touch. It only reports a change; the caller decides what it means.
 class Toggle(ctx: Context) : View(ctx) {
     var on = true
         private set
@@ -42,35 +42,46 @@ class Toggle(ctx: Context) : View(ctx) {
             return
         }
         anim = ValueAnimator.ofFloat(t, to).apply {
-            duration = Look.MOVE
-            interpolator = Look.move()
+            duration = Motion.fast
+            interpolator = Motion.ease()
             addUpdateListener { t = it.animatedValue as Float; invalidate() }
             start()
         }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
-        setMeasuredDimension(context.dp(52f), context.dp(48f))
+        setMeasuredDimension(context.dp(WIDE), context.dp(Size.touch))
 
     override fun onDraw(c: Canvas) {
         val d = resources.displayMetrics.density
-        val top = (height - 32 * d) / 2f
-        rect.set(d, top + d, width - d, top + 31 * d)
+        // The track's border is drawn inside its edge, so its stroke sits half a border in.
+        val edge = Border.strong / 2f * d
+        val top = (height - TALL * d) / 2f
+        rect.set(edge, top + edge, width - edge, top + TALL * d - edge)
+        val round = rect.height() / 2f
         paint.style = Paint.Style.FILL
         paint.color = Look.ink
         paint.alpha = (255 * t).toInt()
-        c.drawRoundRect(rect, 15 * d, 15 * d, paint)
+        c.drawRoundRect(rect, round, round, paint)
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2 * d
+        paint.strokeWidth = Border.strong * d
         paint.color = Look.line
         paint.alpha = (255 * (1 - t)).toInt()
-        c.drawRoundRect(rect, 15 * d, 15 * d, paint)
+        c.drawRoundRect(rect, round, round, paint)
         paint.style = Paint.Style.FILL
         paint.alpha = 255
         paint.color = argb.evaluate(t, Look.soft, Look.paper) as Int
-        val r = (10 + 2 * t) * d
-        val x = (16 + 20 * t) * d
+        // The knob grows from 16 off to 24 on as it crosses to the other end.
+        val r = (KNOB_OFF + (KNOB_ON - KNOB_OFF) * t) / 2f * d
+        val x = TALL / 2f * d + (WIDE - TALL) * t * d
         c.drawCircle(x, height / 2f, r, paint)
+    }
+
+    private companion object {
+        const val WIDE = Space.s48
+        const val TALL = Space.s32
+        const val KNOB_ON = Space.s24
+        const val KNOB_OFF = Space.s16
     }
 
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Switch"

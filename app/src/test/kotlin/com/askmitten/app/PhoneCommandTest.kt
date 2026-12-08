@@ -46,6 +46,8 @@ class PhoneCommandTest {
     fun otherProgramsAreRefusedWithAHint() {
         assertTrue(rejected("date").startsWith("only `phone` commands"))
         assertTrue(rejected("sleep 2").contains("phone wait"))
+        assertTrue(rejected("set -e").startsWith("only `phone` commands"))
+        assertEquals("/set", route("set \"Ring volume\" 50").path)
         assertEquals(PhoneCommand.NO_SHELL, rejected("phone intent android.intent.action.INSERT type=vnd.android.cursor.dir/event title=Dentist beginTime:long=\$(date -d '2026-12-24 09:00' +%s000)"))
         assertEquals(PhoneCommand.NO_SHELL, rejected("phone type `whoami`"))
     }
@@ -87,6 +89,8 @@ class PhoneCommandTest {
     fun trailingWordsJoinWithSpacesAsBashDoes() {
         assertEquals(Call.Route("/open", listOf("app" to "Google Maps")), route("phone open Google Maps"))
         assertEquals(Call.Route("/ask", listOf("q" to "Send the message to Kenji?")), route("phone ask \"Send the message to Kenji?\""))
+        assertEquals(Call.Route("/ask", listOf("kind" to "delete", "who" to "6 screenshots")), route("phone ask delete \"6 screenshots\""))
+        assertEquals(Call.Route("/ask", listOf("kind" to "link", "who" to "http://parcel-help.example.com/pay")), route("phone ask link \"http://parcel-help.example.com/pay\""))
         assertEquals(Call.Route("/remember", listOf("text" to "I'm vegetarian")), route("phone remember \"I'm vegetarian\""))
         assertEquals(Call.Route("/remember", listOf("text" to "I like pineapple")), route("phone remember I like pineapple"))
         assertEquals(Call.Route("/when", listOf("app" to "any", "match" to "", "task" to "reply to Mei")), route("phone when any \"\" \"reply to Mei\""))
@@ -98,6 +102,7 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/every", listOf("when" to "daily 07:00", "task" to "check the weather in Lagos")), route("phone every \"daily 07:00\" \"check the weather in Lagos\""))
         assertEquals(Call.Route("/longpress", listOf("sel" to "3")), route("phone longpress 3"))
         assertEquals(Call.Route("/longpress", listOf("x" to "100", "y" to "200")), route("phone longpress 100 200"))
+        assertEquals(Call.Route("/set", listOf("sel" to "Media volume", "to" to "40")), route("phone set \"Media volume\" 40"))
     }
 
     @Test
@@ -115,11 +120,24 @@ class PhoneCommandTest {
     fun builtInsAndTheLeadingWord() {
         assertEquals(Call.Route("/tap", listOf("sel" to "3")), route("tap 3"))
         assertEquals(Call.Done("Your alarm is set for 6:15."), PhoneCommand.parse("phone done \"Your alarm is set for 6:15.\""))
+        assertEquals(Call.Fail("Calendar needs a Google account."), PhoneCommand.parse("phone fail \"Calendar needs a Google account.\""))
         assertEquals(Call.Wait(5.0), PhoneCommand.parse("phone wait 5"))
         assertTrue(rejected("phone wait 90").contains("up to ${PhoneCommand.MAX_WAIT_S}"))
         assertEquals(Call.Help, PhoneCommand.parse("phone help"))
         assertEquals(Call.Help, PhoneCommand.parse("phone"))
         assertEquals(Call.Help, PhoneCommand.parse("phone frobnicate"))
         assertTrue(rejected("").startsWith("empty"))
+    }
+
+    @Test
+    fun sayIsAFlagInAnyPlace() {
+        assertEquals(Call.Done("It's 18 degrees.", say = true), PhoneCommand.parse("phone done --say \"It's 18 degrees.\""))
+        assertEquals(Call.Done("It's 18 degrees.", say = true), PhoneCommand.parse("phone done \"It's 18 degrees.\" --say"))
+        assertEquals(
+            Call.Route("/when", listOf("app" to "Messages", "match" to "", "task" to "read it to me", "from" to "Kenji", "say" to "1")),
+            route("phone when Messages --from Kenji --say \"\" \"read it to me\""),
+        )
+        assertEquals(Call.Route("/once", listOf("when" to "+10m", "task" to "tell me to stretch", "say" to "1")), route("phone once \"+10m\" \"tell me to stretch\" --say"))
+        assertEquals(Call.Route("/every", listOf("when" to "daily 07:00", "task" to "read me the weather", "say" to "1")), route("phone every --say \"daily 07:00\" \"read me the weather\""))
     }
 }

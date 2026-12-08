@@ -20,102 +20,103 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
     private val sky = View(c)
     private val stars = Stars(c)
     private val glow = View(c)
-    private val brand = c.text(Look.Type.BODY, "mitten", Look.face, 800).apply { letterSpacing = -0.01f }
-    private val greeting = c.text(Look.Type.PAGE, "", Look.face).apply { heading() }
-    private val status = c.text(Look.Type.BODY, "", Look.face, 500).apply {
+    private val brand = c.text(Type.text16, "mitten", Look.face, Weight.strong)
+    private val greeting = c.text(Type.text30, "", Look.face, Weight.strong).apply { heading() }
+    private val status = c.text(Type.text16, "", Look.face).apply {
         alpha = 0.72f
-        maxWidth = c.dp(176f)
+        maxWidth = c.dp(Space.s192)
         maxLines = 2
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
     private val hello = c.column {
         addView(greeting)
-        addView(status, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(8f) })
+        addView(status, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8) })
     }
     private val eye = PebbleView(c)
 
-    private val needTitle = c.text(Look.Type.LABEL, "", Look.ink, 700).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
-    private val needLine = c.ellipsized(Look.Type.CAPTION, Look.ember)
+    private val needTitle = c.text(Type.text16, "", Look.ink, Weight.strong).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+    private val needLine = c.ellipsized(Type.text14, Look.ember)
     private val need = c.row {
-        setPadding(c.dp(18f), c.dp(14f), c.dp(14f), c.dp(14f))
+        setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
         addView(c.column {
             addView(needTitle)
             addView(needLine)
-        }, lp(0, WRAP_CONTENT, 1f) { marginEnd = c.dp(12f) })
-        addView(c.button("look", Btn.PRIMARY, small = true) { c.startActivity(AskActivity.look(c)) }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = -c.dp(6f); bottomMargin = -c.dp(6f) })
+        }, lp(0, WRAP_CONTENT, 1f) { marginEnd = c.dp(Space.s12) })
+        val bleed = -c.dp((Size.touch - Size.buttonSmall) / 2f)
+        addView(c.button("look", Btn.PRIMARY, small = true) { c.startActivity(AskActivity.look(c)) }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = bleed; bottomMargin = bleed })
     }
 
-    private val wideTask = c.text(Look.Type.LEAD, "", Look.ink, 600).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
-    private val wideLine = c.ellipsized(Look.Type.CAPTION, Look.soft)
-    private val wideTime = c.text(Look.Type.DISPLAY).apply { fontFeatureSettings = "tnum" }
-    private val wideHalf = c.text(Look.Type.CAPTION, "", Look.soft, 600)
+    private val wideTask = c.text(Type.text18, "", Look.ink, Weight.strong).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+    private val wideLine = c.ellipsized(Type.text14, Look.soft)
+    private val wideTime = c.text(Type.text48, "", Look.ink, Weight.strong).apply { fontFeatureSettings = "tnum" }
+    private val wideHalf = c.text(Type.text14, "", Look.soft, Weight.strong)
     private val wideApp = ImageView(c).apply {
-        background = c.box(Look.well, 13f)
+        background = c.box(Look.well, Radius.row)
         clipToOutline = true
         scaleType = ImageView.ScaleType.CENTER_CROP
     }
     private val wide = c.row {
         gravity = Gravity.NO_GRAVITY
-        background = c.box(Look.card, 24f)
-        setPadding(c.dp(16f), c.dp(16f), c.dp(16f), c.dp(16f))
-        minimumHeight = c.dp(128f)
+        background = c.box(Look.card, Radius.card)
+        setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
+        minimumHeight = c.dp(Space.s128)
         addView(c.column {
             addView(label(R.drawable.ic_repeat, "on my own", Look.soft))
             addView(c.space(), lp(MATCH_PARENT, 0, 1f))
-            addView(wideTask, lp { topMargin = c.dp(8f) })
+            addView(wideTask, lp { topMargin = c.dp(Space.s8) })
             addView(wideLine)
-        }, lp(0, MATCH_PARENT, 1f) { marginEnd = c.dp(12f) })
+        }, lp(0, MATCH_PARENT, 1f) { marginEnd = c.dp(Space.s12) })
         addView(c.column {
             gravity = Gravity.END or Gravity.BOTTOM
-            addView(wideApp, lp(c.dp(40f), c.dp(40f)))
+            addView(wideApp, lp(c.dp(Space.s48), c.dp(Space.s48)))
             addView(wideTime, lp(WRAP_CONTENT, WRAP_CONTENT))
-            addView(wideHalf, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(2f) })
+            addView(wideHalf, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s4) })
         }, lp(WRAP_CONTENT, MATCH_PARENT))
         setOnClickListener { app.push(MittenActivity.Page.SAVED_TASKS) }
         pressable()
     }
 
     private val settingsLabel = c.row()
-    private val settingsValue = c.text(Look.Type.QUOTE)
-    private val settingsLine = c.ellipsized(Look.Type.CAPTION, Look.soft)
+    private val settingsValue = c.text(Type.text30, "", Look.ink, Weight.strong)
+    private val settingsLine = c.ellipsized(Type.text14, Look.soft)
     private val settings = tile(settingsLabel, settingsValue, null, settingsLine).apply {
         setOnClickListener { app.push(MittenActivity.Page.SETTINGS) }
         pressable()
     }
 
-    private val skillsValue = c.text(Look.Type.QUOTE)
-    private val skillsLine = c.ellipsized(Look.Type.CAPTION, Look.soft)
+    private val skillsValue = c.text(Type.text30, "", Look.ink, Weight.strong)
+    private val skillsLine = c.ellipsized(Type.text14, Look.soft)
     private val skills = tile(label(R.drawable.ic_spark, "skills", Look.soft), skillsValue, null, skillsLine).apply {
         setOnClickListener { app.push(MittenActivity.Page.SKILLS) }
         pressable()
     }
 
-    private val activityValue = c.text(Look.Type.QUOTE, "0")
-    private val activityLine = c.ellipsized(Look.Type.CAPTION, Look.soft).apply { text = "nothing yet" }
-    private val memoryValue = c.text(Look.Type.QUOTE, "0")
-    private val memoryUnit = c.text(Look.Type.BODY, "things", Look.soft, 600)
-    private val memoryLine = c.ellipsized(Look.Type.CAPTION, Look.soft).apply { text = "i'll ask before i save" }
+    private val activityValue = c.text(Type.text30, "0", Look.ink, Weight.strong)
+    private val activityLine = c.ellipsized(Type.text14, Look.soft).apply { text = "nothing yet" }
+    private val memoryValue = c.text(Type.text30, "0", Look.ink, Weight.strong)
+    private val memoryUnit = c.text(Type.text16, "things", Look.soft, Weight.strong)
+    private val memoryLine = c.ellipsized(Type.text14, Look.soft).apply { text = "i'll ask before i save" }
     private val memory = tile(label(R.drawable.ic_heart, "memory", Look.soft), memoryValue, memoryUnit, memoryLine).apply {
         setOnClickListener { app.push(MittenActivity.Page.MEMORY) }
         pressable()
     }
 
-    private val activity = tile(label(R.drawable.ic_list, "activity", Look.soft), activityValue, c.text(Look.Type.BODY, "today", Look.soft, 600), activityLine).apply {
+    private val activity = tile(label(R.drawable.ic_list, "activity", Look.soft), activityValue, c.text(Type.text16, "today", Look.soft, Weight.strong), activityLine).apply {
         setOnClickListener { app.push(MittenActivity.Page.ACTIVITY) }
         pressable()
     }
 
     private val tiles = c.column {
-        addView(wide, lp { bottomMargin = c.dp(12f) })
+        addView(wide, lp { bottomMargin = c.dp(Space.s12) })
         addView(pair(
             activity,
             skills,
-        ), lp { bottomMargin = c.dp(12f) })
+        ), lp { bottomMargin = c.dp(Space.s12) })
         addView(pair(memory, settings))
     }
 
     private val list = c.column {
-        addView(need, lp { bottomMargin = c.dp(12f) })
+        addView(need, lp { bottomMargin = c.dp(Space.s12) })
         addView(tiles)
     }
     private val scroll = ScrollView(c).apply {
@@ -124,8 +125,8 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         addView(list)
     }
     private val paper = FrameLayout(c).apply {
-        background = topRounded(Look.paper, c.dp(28f).toFloat())
-        clipTop(c.dp(28f).toFloat())
+        background = topRounded(Look.paper, c.dp(Radius.sheet).toFloat())
+        clipTop(c.dp(Radius.sheet).toFloat())
         addView(scroll)
     }
     private val fade = View(c).apply {
@@ -135,22 +136,18 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         }
     }
     private val dock = c.row {
-        background = c.box(Look.card, 30f)
-        elevation = c.dp(6f).toFloat()
-        if (Build.VERSION.SDK_INT >= 28) {
-            // A shadow stays dark in the dark theme; ink there is light and would glow.
-            outlineSpotShadowColor = Look.face
-            outlineAmbientShadowColor = Look.face
-        }
-        setPadding(c.dp(22f), 0, c.dp(6f), 0)
-        addView(c.text(Look.Type.LABEL, "ask mitten…", Look.soft, 400), lp(0, WRAP_CONTENT, 1f))
+        background = c.box(Look.card, Radius.pill(Size.dock))
+        lift(Shadow.THREE)
+        val gap = (Size.dock - Size.touch) / 2f
+        setPadding(c.dp(Space.s24), 0, c.dp(gap), 0)
+        addView(c.text(Type.text16, "ask mitten…", Look.soft), lp(0, WRAP_CONTENT, 1f))
         addView(FrameLayout(c).apply {
-            background = c.box(Look.accent, 24f)
-            addView(c.glyph(R.drawable.ic_mic, Look.face), FrameLayout.LayoutParams(c.dp(24f), c.dp(24f), Gravity.CENTER))
+            background = c.box(Look.accent, Radius.pill(Size.touch))
+            addView(c.glyph(R.drawable.ic_mic, Look.face), FrameLayout.LayoutParams(c.dp(Size.icon), c.dp(Size.icon), Gravity.CENTER))
             contentDescription = "talk to mitten"
             setOnClickListener { c.startActivity(AskActivity.open(c, AskActivity.OPEN_LISTEN)) }
             pressable()
-        }, lp(c.dp(48f), c.dp(48f)))
+        }, lp(c.dp(Size.touch), c.dp(Size.touch)))
         contentDescription = "ask mitten"
         setOnClickListener { c.startActivity(AskActivity.open(c, AskActivity.OPEN_TYPE)) }
     }
@@ -177,41 +174,39 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
     }
 
     private fun label(icon: Int, text: String, color: Int) = c.row {
-        addView(c.glyph(icon, color), lp(c.dp(16f), c.dp(16f)) { marginEnd = c.dp(6f) })
-        addView(c.text(Look.Type.CAPTION, text, color, 600))
+        addView(c.glyph(icon, color), lp(c.dp(Size.iconSmall), c.dp(Size.iconSmall)) { marginEnd = c.dp(Space.s8) })
+        addView(c.text(Type.text14, text, color, Weight.strong))
     }
 
     private fun setLabel(row: LinearLayout, icon: Int, text: String, color: Int) {
         row.removeAllViews()
-        row.addView(c.glyph(icon, color), lp(c.dp(16f), c.dp(16f)) { marginEnd = c.dp(6f) })
-        row.addView(c.text(Look.Type.CAPTION, text, color, 600))
+        row.addView(c.glyph(icon, color), lp(c.dp(Size.iconSmall), c.dp(Size.iconSmall)) { marginEnd = c.dp(Space.s8) })
+        row.addView(c.text(Type.text14, text, color, Weight.strong))
     }
 
     private fun tile(labelRow: View, value: TextView, unit: TextView?, line: TextView) = c.column {
-        background = c.box(Look.card, 24f)
-        setPadding(c.dp(16f), c.dp(16f), c.dp(16f), c.dp(16f))
-        minimumHeight = c.dp(108f)
+        background = c.box(Look.card, Radius.card)
+        setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
         addView(labelRow)
-        addView(c.space(), lp(MATCH_PARENT, 0, 1f))
         addView(c.row {
             gravity = Gravity.TOP
             addView(value)
-            unit?.let { addView(it, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(6f) }) }
-        }, lp { topMargin = c.dp(8f) })
-        addView(line)
+            unit?.let { addView(it, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s8) }) }
+        }, lp { topMargin = c.dp(Space.s12) })
+        addView(line.apply { maxLines = 2 }, lp { topMargin = c.dp(Space.s4) })
     }
 
     private fun quietTile(icon: Int, name: String, value: String, unit: String?, line: String) = tile(
         label(icon, name, Look.soft),
-        c.text(Look.Type.QUOTE, value),
-        unit?.let { c.text(Look.Type.BODY, it, Look.soft, 600) },
-        c.ellipsized(Look.Type.CAPTION, Look.soft).apply { text = line },
+        c.text(Type.text30, value, Look.ink, Weight.strong),
+        unit?.let { c.text(Type.text16, it, Look.soft, Weight.strong) },
+        c.ellipsized(Type.text14, Look.soft).apply { text = line },
     )
 
     private fun pair(a: View, b: View) = c.row {
         gravity = Gravity.NO_GRAVITY
-        addView(a, lp(0, MATCH_PARENT, 1f) { marginEnd = c.dp(6f) })
-        addView(b, lp(0, MATCH_PARENT, 1f) { marginStart = c.dp(6f) })
+        addView(a, lp(0, MATCH_PARENT, 1f) { marginEnd = c.dp(Space.s12) })
+        addView(b, lp(0, MATCH_PARENT, 1f))
     }
 
     private fun place(v: View, w: Int, h: Int, top: Int, start: Int? = null, end: Int? = null, gravity: Int = Gravity.TOP or Gravity.START) {
@@ -223,31 +218,35 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
     }
 
     override fun inset(top: Int, bottom: Int) {
-        val off = maxOf(0, top - c.dp(28f))
-        place(sky, MATCH_PARENT, c.dp(276f) + off, 0)
-        place(stars, MATCH_PARENT, c.dp(232f) + off, 0)
-        place(glow, c.dp(280f), c.dp(280f), c.dp(72f) + off, end = -c.dp(52f), gravity = Gravity.TOP or Gravity.END)
-        place(brand, WRAP_CONTENT, WRAP_CONTENT, c.dp(44f) + off, start = c.dp(20f))
-        place(hello, MATCH_PARENT, WRAP_CONTENT, c.dp(90f) + off, start = c.dp(20f), end = c.dp(20f))
-        place(eye, c.dp(132f), c.dp(132f), c.dp(126f) + off, end = c.dp(22f), gravity = Gravity.TOP or Gravity.END)
-        place(paper, MATCH_PARENT, MATCH_PARENT, c.dp(232f) + off)
-        fade.layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, c.dp(120f) + bottom, Gravity.BOTTOM)
-        dock.layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, c.dp(60f), Gravity.BOTTOM).apply {
-            leftMargin = c.dp(16f)
-            rightMargin = c.dp(16f)
-            bottomMargin = c.dp(26f) + bottom
+        // Mitten sits behind the paper's edge, which hides his lowest 24 dp; the glow is centred on him.
+        val mitten = c.dp(Space.s128)
+        val mittenTop = top + c.dp(Space.s96)
+        val edge = mittenTop + mitten - c.dp(Space.s24)
+        val glowSize = c.dp(Space.s256)
+        place(sky, MATCH_PARENT, edge + c.dp(Space.s48), 0)
+        place(stars, MATCH_PARENT, edge, 0)
+        place(glow, glowSize, glowSize, mittenTop + (mitten - glowSize) / 2, end = c.dp(Space.s24) + (mitten - glowSize) / 2, gravity = Gravity.TOP or Gravity.END)
+        place(brand, WRAP_CONTENT, WRAP_CONTENT, top + c.dp(Space.s16), start = c.dp(Space.s16))
+        place(hello, MATCH_PARENT, WRAP_CONTENT, top + c.dp(Space.s64), start = c.dp(Space.s16), end = c.dp(Space.s16))
+        place(eye, mitten, mitten, mittenTop, end = c.dp(Space.s24), gravity = Gravity.TOP or Gravity.END)
+        place(paper, MATCH_PARENT, MATCH_PARENT, edge)
+        fade.layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, c.dp(Space.s128) + bottom, Gravity.BOTTOM)
+        dock.layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, c.dp(Size.dock), Gravity.BOTTOM).apply {
+            leftMargin = c.dp(Space.s16)
+            rightMargin = c.dp(Space.s16)
+            bottomMargin = c.dp(Space.s24) + bottom
         }
-        list.setPadding(c.dp(16f), c.dp(20f), c.dp(16f), c.dp(60f + 26f + 24f) + bottom)
+        list.setPadding(c.dp(Space.s16), c.dp(Space.s24), c.dp(Space.s16), c.dp(Size.dock + Space.s24 + Space.s24) + bottom)
     }
 
     private fun arrive() {
         if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return
-        eye.translationY = c.dp(24f).toFloat()
-        eye.animate().translationY(0f).setDuration(Look.POP).setInterpolator(Look.pop())
+        eye.translationY = c.dp(Motion.rise).toFloat()
+        eye.animate().translationY(0f).setDuration(Motion.spring).setInterpolator(Motion.spring())
         hello.alpha = 0f
-        hello.animate().alpha(1f).setStartDelay(60).setDuration(Look.MOVE).setInterpolator(Look.move())
+        hello.animate().alpha(1f).setStartDelay(Motion.stagger).setDuration(Motion.base).setInterpolator(Motion.ease())
         list.alpha = 0f
-        list.animate().alpha(1f).setStartDelay(120).setDuration(Look.MOVE).setInterpolator(Look.move())
+        list.animate().alpha(1f).setStartDelay(2 * Motion.stagger).setDuration(Motion.base).setInterpolator(Motion.ease())
     }
 
     override val lightTop get() = !night
@@ -262,7 +261,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         val g = if (n) Look.glowNight else Look.glowDay
         glow.background = GradientDrawable().apply {
             gradientType = GradientDrawable.RADIAL_GRADIENT
-            gradientRadius = c.dp(140f).toFloat()
+            gradientRadius = c.dp(Space.s128).toFloat()
             colors = intArrayOf(g, g and 0x00FFFFFF)
         }
         stars.visibility = if (n) View.VISIBLE else View.GONE
@@ -296,7 +295,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
                 needTitle.text = if (question) Agent.question else proposal?.second?.substringBefore("\n\n")
                 needLine.text = "waiting for your ok"
                 needLine.setTextColor(Look.ember)
-                need.background = c.box(Look.peach, 24f)
+                need.background = c.box(Look.peach, Radius.card)
                 need.visibility = View.VISIBLE
             }
             Agent.running -> {
@@ -306,13 +305,13 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
                 needTitle.text = Agent.step.ifBlank { "getting started" }
                 needLine.text = "working on it now"
                 needLine.setTextColor(Look.soft)
-                need.background = c.box(Look.card, 24f)
+                need.background = c.box(Look.card, Radius.card)
                 need.visibility = View.VISIBLE
             }
             ended != null -> {
                 val ok = ended.outcome == RunOutcome.DONE
-                eye.mood = if (ok) PebbleView.Mood.HAPPY else PebbleView.Mood.IDLE
-                greeting.text = if (ended.outcome == RunOutcome.DIDNT_FINISH) "that didn't finish." else timeGreeting()
+                eye.mood = if (ok) PebbleView.Mood.HAPPY else if (ended.outcome == RunOutcome.DIDNT_FINISH) PebbleView.Mood.SORRY else PebbleView.Mood.IDLE
+                greeting.text = if (ended.outcome == RunOutcome.DIDNT_FINISH) "i couldn't do it." else timeGreeting()
                 status.text = if (ended.outcome == RunOutcome.STOPPED) "you stopped me." else RunLog.firstSentence(ended.result, 60)
                 need.visibility = View.GONE
             }
@@ -423,7 +422,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         settingsValue.text = if (ok) "all set" else "${fix.size} to fix"
         settingsLine.text = if (ok) "nothing to fix" else fix.first().tag
         settingsLine.setTextColor(tone)
-        settings.background = c.box(if (ok) Look.card else Look.peach, 24f)
+        settings.background = c.box(if (ok) Look.card else Look.peach, Radius.card)
     }
 }
 

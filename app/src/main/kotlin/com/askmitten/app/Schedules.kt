@@ -30,6 +30,8 @@ object Schedules {
         val last: Last? = null,
         // The latest due time already started, missed or skipped, so a later check never repeats it.
         val handled: String? = null,
+        // Saved from a request to read its answer aloud.
+        val say: Boolean = false,
     ) {
         // A one-time task, which the user sees apart from a routine; the spec is the only place that says which.
         val once get() = parse(spec) is When.Once
@@ -58,6 +60,7 @@ object Schedules {
             parts.size == 2 && parts[0] == "daily" -> When.Days(DayOfWeek.values().toSet(), time)
             parts.size == 2 && parts[0] == "weekdays" -> When.Days(WEEKDAYS, time)
             parts.size == 2 && parts[0] == "weekends" -> When.Days(setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY), time)
+            // Whole days only: a routine every few minutes or hours would keep taking over the phone.
             parts.size == 3 && parts[0] == "every" -> Regex("(\\d{1,2})d").matchEntire(parts[1])?.groupValues?.get(1)?.toInt()
                 ?.takeIf { it in 1..60 }?.let { When.Every(it, time) }
             parts.size == 2 && parts[0] == "once" -> When.Once(null, time)
@@ -159,6 +162,7 @@ object Schedules {
                     o.optString("anchor").ifEmpty { null },
                     o.optJSONObject("last")?.let { Last(it.getLong("at"), it.getString("title"), it.getString("text")) },
                     o.optString("handled").ifEmpty { null },
+                    o.optBoolean("say"),
                 )
             }
         }.getOrElse { emptyList() }
@@ -174,7 +178,8 @@ object Schedules {
                 JSONObject().put("id", s.id).put("when", s.spec).put("task", s.task).put("paused", s.paused).put("created", s.created)
                     .apply { s.anchor?.let { put("anchor", it) } }
                     .apply { s.last?.let { put("last", JSONObject().put("at", it.at).put("title", it.title).put("text", it.text)) } }
-                    .apply { s.handled?.let { put("handled", it) } },
+                    .apply { s.handled?.let { put("handled", it) } }
+                    .apply { if (s.say) put("say", true) },
             )
         }
         val f = file(ctx)
@@ -210,14 +215,14 @@ object Schedules {
     fun describe(s: Schedule) = parse(s.spec)?.let(::sentence) ?: s.spec
 
     // Scheduler.plan is always called after this object's lock is released: the scheduler holds its own lock while it reads schedules.
-    fun add(ctx: Context, plan: Plan, task: String): String {
+    fun add(ctx: Context, plan: Plan, task: String, say: Boolean = false): String {
         val s = synchronized(this) {
             if (!plan.first.isAfter(now())) return "error: that time passed while waiting for the user; ask again with a later time"
-            Schedule(UUID.randomUUID().toString().take(6), plan.spec, task.trim(), anchor = plan.anchor?.toString(), handled = now().toString())
+            Schedule(UUID.randomUUID().toString().take(6), plan.spec, task.trim(), anchor = plan.anchor?.toString(), handled = now().toString(), say = say)
                 .also { save(ctx, load(ctx) + it) }
         }
         Scheduler.plan(ctx)
-        return "saved ${Wording.noun(s)} ${s.id}: ${describe(s)}: ${s.task}\n" + SavedTasks.list(ctx)
+        return "saved ${Wording.noun(s)} ${s.id}: ${describe(s)}: ${s.task}\n" + Rules.promise(ctx, s.task) + SavedTasks.list(ctx)
     }
 
     fun remove(ctx: Context, id: String): String {
@@ -262,7 +267,7 @@ object Schedules {
         return load(ctx).filter { it.once == once }.map { s ->
             val next = nextOf(s)?.format(f) ?: "never"
             "${s.id}. ${describe(s)}: ${s.task}" + (if (s.paused) " (paused)" else " · next $next") +
-                (s.last?.let { " · last: ${it.title}" } ?: "")
+                (s.last?.let { " · last: ${it.title}" } ?: "") + Wording.aloud(s.say)
         }
     }
 }

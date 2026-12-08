@@ -8,10 +8,11 @@ object Skills {
     const val BASICS = "android-basics"
     const val NOT_ADDED = "no such skill is added; the user can add skills in Mitten > skills"
 
-    // AGENTS.md, the engine note and android-basics (~14.8k) are never dropped. The rest must hold one task-matched card (up to 2k) and
-    // an index line for every other card in the catalogue (~0.8k for 7), or added skills silently fall out of the index (SkillsTest).
-    // Memories sit outside it with their own fixed budget, so the whole brief stays under CAP + Memory.BUDGET.
-    const val CAP = 18_000
+    // AGENTS.md, the engine note and android-basics are never dropped: ~16.5k chars, ~16.8k at most (2026-12-08). The ~2.9k left
+    // holds one task-matched card (up to CARD_MAX) and an index line (~110 chars) for every other added skill, all 6 others with
+    // the largest card (19.6k at worst), with ~100 to spare. Grow the base and added skills fall out of the index unseen, oldest added first.
+    // Memories have their own budget outside CAP, so the whole brief stays under CAP + Memory.BUDGET.
+    const val CAP = 19_700
     const val CARD_MAX = 2_000
 
     private const val PREFS = "skills"
@@ -166,15 +167,22 @@ object Skills {
         val askFirst = Prefs.askFirst(ctx)
         // Swapped rather than appended: a model given both sets of rules follows the first.
         val agents = ACT.replace(read(ctx, "agent/AGENTS.md")) {
-            if (!askFirst) it.groupValues[1] else it.groups[2]?.value ?: (read(ctx, "agent/ask-first.md").trim() + "\n")
+            if (!askFirst) it.groupValues[1] else it.groups[2]?.value ?: read(ctx, "agent/ask-first.md").trim()
         }
-        val rules = agents.trim() + "\n\n" + read(ctx, if (inApp) "agent/app.md" else "agent/termux.md").trim()
+        val rules = speech(agents.trim() + "\n\n" + read(ctx, if (inApp) "agent/app.md" else "agent/termux.md").trim(), Features.SPEECH).trim()
         return compose(rules, basics(ctx), entries, Memory.load(ctx))
     }
 
     // AGENTS.md's wording for acting without asking, `<!-- act -->A<!-- ask -->B<!-- /act -->`. With "ask before acting" on, B is
-    // used, or agent/ask-first.md for a block with no B. scripts/check-prompt.js applies the same swap.
-    private val ACT = Regex("<!-- act -->\n?(.*?)(?:<!-- ask -->\n?(.*?))?<!-- /act -->\n?", RegexOption.DOT_MATCHES_ALL)
+    // used, or agent/ask-first.md for a block with no B. The newline after a closing marker stays, or the next bullet would join
+    // the line. scripts/check-prompt.js applies the same swap.
+    private val ACT = Regex("<!-- act -->\n?(.*?)(?:<!-- ask -->\n?(.*?))?<!-- /act -->", RegexOption.DOT_MATCHES_ALL)
+
+    // Whole lines about spoken answers, `<!-- speech -->…<!-- /speech -->`: kept without the markers while Features.SPEECH is
+    // on, gone with their newline while it is off. scripts/check-prompt.js applies the same.
+    private val SPEECH = Regex("<!-- speech -->(.*?)<!-- /speech -->(\n?)", RegexOption.DOT_MATCHES_ALL)
+
+    fun speech(text: String, on: Boolean) = SPEECH.replace(text) { if (on) it.groupValues[1] + it.groupValues[2] else "" }
 
     // Labels that name the device rather than an app ("Phone") never count as a match.
     private val GENERIC_LABELS = setOf("phone", "mobile", "device")

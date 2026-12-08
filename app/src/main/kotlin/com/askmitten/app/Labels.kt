@@ -1,0 +1,81 @@
+package com.askmitten.app
+
+// How `phone screen` names a toggle and which element a label tap means: a silent break here is a wrong tap.
+object Labels {
+    val STATE_WORDS = setOf("on", "off", "enabled", "disabled", "checked", "unchecked", "not checked", "selected", "not selected")
+
+    // Empty, the element's own state description, or a state word in English or the phone's language.
+    fun stateOnly(s: String, stateDescription: String?, words: Set<String>): Boolean {
+        val w = s.trim().trimEnd('.', ',').trim().lowercase()
+        return w.isEmpty() || w == stateDescription?.trim()?.lowercase() || w in words
+    }
+
+    // Whether every letter and digit of text, in order, is part of name: "Auto Rotate" is in "Auto-rotate Screen".
+    fun covers(name: String, text: String): Boolean {
+        fun letters(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+        return letters(text).let { it.isNotEmpty() && it in letters(name) }
+    }
+
+    // ColorOS writes "Bluetooth.,Not connected."; that reads as "Bluetooth", "Not connected", without parts that are only a state.
+    fun segments(description: String?, state: (String) -> Boolean): List<String> =
+        description.orEmpty().replace(Regex("\\s+"), " ").split(',')
+            .map { it.trim().trimEnd('.').trim() }
+            .filter { it.isNotEmpty() && !state(it) }
+
+    // The toggle's own texts (state words removed) win only when they name what its description's first part names.
+    fun toggleName(pieces: List<String>, description: List<String>, maxPieces: Int, maxLength: Int): String? {
+        val joined = pieces.joinToString(" · ")
+        val own = when {
+            pieces.isEmpty() -> null
+            pieces.size <= maxPieces && joined.length <= maxLength -> joined
+            else -> pieces[0]
+        }
+        val described = description.joinToString(" · ").ifEmpty { null }
+        if (own == null || described == null) return own ?: described
+        val first = description[0]
+        return if (covers(first, own) || covers(own, first)) own else described
+    }
+
+    // One printed element: borrowed is a toggle named after its row's title; clickable, that the element itself takes a click.
+    class Item(
+        val text: String, val role: String, val acts: Boolean, val borrowed: Boolean = false, val viewId: String? = null,
+        val clickable: Boolean = acts, val slider: Boolean = false,
+    )
+
+    // A row-title name loses to the title's own element if that acts or the toggle taps on its own (`tap "Buy milk"` opens the item).
+    private fun preferOwn(items: List<Item>, hits: List<Int>): List<Int> {
+        val own = hits.filter { !items[it].borrowed }
+        if (own.isEmpty()) return hits
+        val ownActs = own.any { items[it].acts }
+        return hits.filter { !items[it].borrowed || (!ownActs && !items[it].clickable) }
+    }
+
+    fun norm(s: String) = s.removePrefix("(hint) ").replace(Regex("\\s+"), " ").trim().lowercase()
+
+    // A 0-based index into items, or an error. slider: for set, where only a slider can act.
+    fun locate(items: List<Item>, text: String, id: String?, exactOnly: Boolean, slider: Boolean = false): Any {
+        val want = norm(text)
+        val exact = if (id != null) {
+            items.indices.filter { items[it].viewId == id }
+        } else {
+            items.indices.filter { i -> norm(items[i].text) == want || items[i].text.split(" · ").any { norm(it) == want } }
+        }.let { if (id == null) preferOwn(items, it) else it }
+        val partial = exact.isEmpty() && id == null && !exactOnly
+        val hits = if (partial) preferOwn(items, items.indices.filter { want in norm(items[it].text) }) else exact
+        val what = id?.let { "#$it" } ?: "\"$text\""
+        // A page title often repeats the label of the row that opened it; the one you can act on wins.
+        // For set, the slider a row's title names is the one.
+        val acts = hits.filter { if (slider) items[it].slider else items[it].acts }
+        return when {
+            hits.size == 1 -> hits[0]
+            acts.size == 1 && (!partial || slider) -> acts[0]
+            hits.isEmpty() -> "error: nothing on screen matches $what"
+            else -> {
+                val same = hits.map { norm(items[it].text) }.distinct().size == 1
+                "error: ${hits.size} elements match $what: " +
+                    hits.take(8).joinToString(", ") { "[${it + 1}] ${items[it].role} \"${items[it].text}\"" } +
+                    if (same) "; they share a label, so use its number" else "; use a number or a longer label"
+            }
+        }
+    }
+}

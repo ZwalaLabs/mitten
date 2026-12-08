@@ -7,7 +7,8 @@ object PhoneCommand {
 
     sealed class Call {
         data class Route(val path: String, val pairs: List<Pair<String, String>>) : Call()
-        data class Done(val text: String) : Call()
+        data class Done(val text: String, val say: Boolean = false) : Call()
+        data class Fail(val text: String) : Call()
         data class Wait(val seconds: Double) : Call()
         object Help : Call()
     }
@@ -16,11 +17,12 @@ object PhoneCommand {
     const val NO_SHELL = "there is no shell here: `\$(…)` and backticks are not run; write the value itself"
     const val MAX_WAIT_S = 60
 
-    private val CALL_ASKS = setOf("call", "join")
+    // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask link "URL"`.
+    private val KIND_ASKS = setOf("call", "join", "delete", "link")
     private val VERBS = setOf(
-        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "type", "swipe", "back", "home", "recents",
+        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "type", "swipe", "back", "home", "recents",
         "notifications", "key", "open", "do", "intent", "link", "notifs", "ask", "when", "once", "every", "saved", "cancel",
-        "remember", "done", "wait", "help",
+        "remember", "done", "fail", "wait", "help",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
     )
@@ -30,7 +32,9 @@ object PhoneCommand {
         val args = if (words.firstOrNull() == "phone") words.drop(1) else words
         if (words.isEmpty()) throw Rejected("empty command; write a `phone` command such as `phone screen`")
         val verb = args.firstOrNull() ?: return Call.Help
-        if (words[0] != "phone" && verb !in VERBS) {
+        // A bare `set` is the shell's (`set -e`) unless it reads like `set T N`.
+        val shellSet = verb == "set" && (args.size != 3 || args[2].removeSuffix("%").toDoubleOrNull() == null)
+        if (words[0] != "phone" && (verb !in VERBS || shellSet)) {
             throw Rejected("only `phone` commands run here; there is no shell or other program" + if (verb == "sleep") ". To wait, use `phone wait N`" else "")
         }
         return map(args)
@@ -112,6 +116,7 @@ object PhoneCommand {
             "skill" -> route("/skill", "name" to arg(2))
             "tap" -> route("/tap", "sel" to arg(2))
             "tapxy" -> route("/tapxy", "x" to arg(2), "y" to arg(3))
+            "set" -> route("/set", "sel" to arg(2), "to" to arg(3))
             "longpress" -> if (n >= 3) route("/longpress", "x" to arg(2), "y" to arg(3)) else route("/longpress", "sel" to arg(2))
             "type" -> if (n >= 3) route("/type", "sel" to arg(2), "text" to rest(3)) else route("/type", "text" to arg(2))
             "swipe" -> route("/swipe", "dir" to arg(2))
@@ -122,14 +127,17 @@ object PhoneCommand {
             "intent" -> Call.Route("/intent", listOf("action" to arg(2)) + from(3).map { "a" to it })
             "link" -> route("/link", "url" to arg(2))
             "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
-            "ask" -> if (n >= 3 && arg(2) in CALL_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3)) else route("/ask", "q" to rest(2))
+            "ask" -> if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3)) else route("/ask", "q" to rest(2))
             "when" -> rule(args.drop(1))
             "remember" -> route("/remember", "text" to rest(2))
-            "once" -> route("/once", "when" to arg(2), "task" to rest(3))
-            "every" -> route("/every", "when" to arg(2), "task" to rest(3))
+            "once", "every" -> {
+                val a = args.filter { it != SAY }
+                Call.Route("/$verb", listOf("when" to a.getOrElse(1) { "" }, "task" to a.drop(2).joinToString(" ")) + said(args))
+            }
             "cancel" -> route("/cancel", "id" to arg(2))
             "unschedule" -> route("/unschedule", "id" to arg(2))
-            "done" -> Call.Done(rest(2))
+            "done" -> Call.Done(from(2).filter { it != SAY }.joinToString(" "), say = SAY in from(2))
+            "fail" -> Call.Fail(rest(2))
             "wait" -> {
                 val s = arg(2).toDoubleOrNull()?.takeIf { n == 2 && it > 0 && it <= MAX_WAIT_S }
                     ?: throw Rejected("wait needs a number of seconds up to $MAX_WAIT_S, such as `phone wait 5`")
@@ -139,7 +147,7 @@ object PhoneCommand {
         }
     }
 
-    // phone when APP "words" "task", with --from NAME and --if "condition" anywhere after the verb, as phone/phone reads them.
+    // phone when APP "words" "task", with --from NAME, --if "condition" and --say anywhere after the verb, as phone/phone reads them.
     private fun rule(words: List<String>): Call.Route {
         val plain = ArrayList<String>()
         val flags = LinkedHashMap<String, String>()
@@ -148,17 +156,26 @@ object PhoneCommand {
             if (flag != null) {
                 flags[flag] = w
                 flag = null
-            } else if (w == "--from" || w == "--if") flag = w.removePrefix("--") else plain += w
+            } else if (w == "--from" || w == "--if") flag = w.removePrefix("--") else if (w != SAY) plain += w
         }
         return Call.Route(
             "/when",
-            listOf("app" to plain.getOrNull(0).orEmpty(), "match" to plain.getOrNull(1).orEmpty(), "task" to plain.drop(2).joinToString(" ")) + flags.toList(),
+            listOf("app" to plain.getOrNull(0).orEmpty(), "match" to plain.getOrNull(1).orEmpty(), "task" to plain.drop(2).joinToString(" ")) + flags.toList() + said(words),
         )
     }
 
-    const val HELP = """phone screen            list what is on screen, one numbered element per line
+    // --say, anywhere after the verb: read the answer aloud. On a save it is the user's request, kept with the rule or schedule.
+    private const val SAY = "--say"
+
+    private fun said(words: List<String>) = if (SAY in words) listOf("say" to "1") else emptyList()
+
+    // Without spoken answers, the --say lines go.
+    val HELP get() = if (Features.SPEECH) FULL_HELP else FULL_HELP.lines().filterNot { SAY in it }.joinToString("\n")
+
+    private const val FULL_HELP = """phone screen            list what is on screen, one numbered element per line
 phone tap T             tap a target: element number N, exact "label" or #viewId
 phone longpress T       long-press a target (or: phone longpress X Y)
+phone set T N           set slider T to N percent (0-100), such as phone set "Media volume" 40
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,
@@ -183,6 +200,8 @@ phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, newest first (default 15)
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
 phone ask call "NAME"   ask before a tap that starts a call (phone ask join "MEETING" before joining one); Mitten words it
+phone ask delete "WHAT" ask once before deleting files, photos, many items or anything for good; one yes covers this task
+phone ask link "URL"    ask before opening a link from a message whose domain the user didn't type; Mitten shows its real domain; one yes covers that link
 phone once "WHEN" "task"    save a one-time task: it runs the task by itself once, then it is gone;
                         WHEN is +10m (from now), HH:MM (the next one) or YYYY-MM-DD HH:MM (24-hour, local time)
 phone every "WHEN" "task"   save a routine: it runs the task by itself each time; WHEN is one of:
@@ -191,10 +210,13 @@ phone every "WHEN" "task"   save a routine: it runs the task by itself each time
 phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
     [--from "NAME"] [--if "condition"]   only when NAME sent it (group chats too); only when a quick model check says
                         the notification matches the condition, in the user's words (costs a little per notification)
+    [--say]             on once, every or when: read its answer aloud, when the user asks for that
 phone saved             list one-time tasks, routines and rules with their ids, next run and last result
 phone cancel ID         delete the one-time task, routine or rule with that id
 phone remember "fact"   offer to remember a fact the user asked you to keep; returns at once, the user decides
 phone wait N            wait N seconds (up to 60), then print the screen
+phone fail "why"        end the task as not done: what went wrong and what the user can do about it
+phone done --say "answer"   end the task with this answer, read aloud, when the user asked to hear it
 Every action prints the new screen. Element numbers change after each action.
 A label matches exactly (any case); a part of a label matches only if one element has it."""
 }

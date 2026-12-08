@@ -12,7 +12,7 @@ import android.widget.ScrollView
 // Every page below Home: a back button, an optional action on the right, a title, then the page's own rows.
 abstract class PageScreen(app: MittenActivity, action: View? = null) : Screen(app) {
     protected val c = app
-    val content: LinearLayout = c.column { setPadding(c.dp(16f), 0, c.dp(16f), 0); clipToPadding = false }
+    val content: LinearLayout = c.column { setPadding(c.dp(Space.s16), 0, c.dp(Space.s16), 0); clipToPadding = false }
     val body: LinearLayout = c.column()
     private val scroll = Pane(c).apply {
         isVerticalScrollBarEnabled = false
@@ -32,26 +32,26 @@ abstract class PageScreen(app: MittenActivity, action: View? = null) : Screen(ap
 
     init {
         val bar = c.row {
-            addView(c.round(R.drawable.ic_back, "back") { app.back() }, lp(c.dp(48f), c.dp(48f)))
+            addView(c.round(R.drawable.ic_back, "back") { app.back() }, lp(c.dp(Size.round), c.dp(Size.round)))
             addView(c.space(), lp(0, 1, 1f))
-            action?.let { addView(it, lp(c.dp(48f), c.dp(48f))) }
+            action?.let { addView(it, lp(c.dp(Size.round), c.dp(Size.round))) }
         }
-        content.addView(bar, lp(h = c.dp(56f)) { marginStart = -c.dp(8f); marginEnd = -c.dp(8f) })
+        content.addView(bar, lp(h = c.dp(Space.s64)))
         content.addView(body)
     }
 
     fun title(name: String, line: String? = null) {
-        body.addView(c.text(Look.Type.PAGE, name).apply {
-            setPadding(c.dp(4f), c.dp(8f), c.dp(4f), 0)
+        body.addView(c.text(Type.text30, name, Look.ink, Weight.strong).apply {
+            setPadding(c.dp(Space.s4), c.dp(Space.s8), c.dp(Space.s4), 0)
             heading()
         })
         // TalkBack reads a page's name as it arrives.
         if (Build.VERSION.SDK_INT >= 28) view.accessibilityPaneTitle = name
-        line?.let { body.addView(c.text(Look.Type.BODY, it, Look.soft).apply { setPadding(c.dp(4f), c.dp(6f), c.dp(4f), 0) }) }
+        line?.let { body.addView(c.text(Type.text16, it, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }) }
     }
 
     override fun inset(top: Int, bottom: Int) {
-        scroll.setPadding(0, top, 0, bottom + c.dp(24f))
+        scroll.setPadding(0, top, 0, bottom + c.dp(Space.s24))
         scrim.layoutParams = scrim.layoutParams.apply { height = top }
         if (bottom > lift) reveal()
         lift = bottom
@@ -64,7 +64,7 @@ abstract class PageScreen(app: MittenActivity, action: View? = null) : Screen(ap
 
     private fun chase() {
         val f = scroll.findFocus() ?: return
-        val gap = c.dp(16f)
+        val gap = c.dp(Space.s16)
         f.requestRectangleOnScreen(Rect(0, -gap, f.width, f.height + gap))
     }
 

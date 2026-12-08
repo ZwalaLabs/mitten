@@ -10,6 +10,7 @@ AVD="${AVD:-pixel-35}"
 AVD_DIR="$HOME/.android/avd/$AVD.avd"
 IMAGE="system-images/android-35/google_apis_playstore/arm64-v8a"
 SERIAL="${EMU_SERIAL:-emulator-5554}"
+# The GitHub build is debuggable, so run-as com.termux works here as it does on the phone.
 TERMUX_TAG="v0.118.3"
 TERMUX_APK="termux-app_${TERMUX_TAG}+github-debug_arm64-v8a.apk"
 TERMUX_SUMS="termux-app_${TERMUX_TAG}+github-debug_sha256sums"
@@ -101,6 +102,7 @@ termux_apk() {
   local dir="$HOME/.cache/mitten-emulator/termux-$TERMUX_TAG"
   mkdir -p "$dir"
   if ! (cd "$dir" && [ -f "$TERMUX_APK" ] && grep " $TERMUX_APK\$" "$TERMUX_SUMS" | shasum -a 256 -c - >/dev/null 2>&1); then
+    # The sums come from the same release, so this catches a corrupt download, not a forged one.
     local url="https://github.com/termux/termux-app/releases/download/$TERMUX_TAG"
     curl -fsSL -o "$dir/$TERMUX_SUMS" "$url/${TERMUX_SUMS//+/%2B}"
     curl -fsSL -o "$dir/$TERMUX_APK" "$url/${TERMUX_APK//+/%2B}"
@@ -132,6 +134,7 @@ echo 'allow-external-apps = true' >> ~/.termux/termux.properties
 export DEBIAN_FRONTEND=noninteractive
 if ! command -v node >/dev/null; then
   apt-get update
+  # The 2025 bootstrap needs a full upgrade before nodejs installs cleanly.
   apt-get -y -o Dpkg::Options::=--force-confnew full-upgrade
   apt-get -y -o Dpkg::Options::=--force-confnew install nodejs
 fi
@@ -161,6 +164,7 @@ grant_services() {
   a shell cmd role add-role-holder android.app.role.ASSISTANT "$PKG"
   # Long-press power opens the default assistant (5 = LONG_PRESS_POWER_ASSISTANT) instead of the power menu.
   a shell settings put global power_button_long_press 5
+  # Testers aren't on this allowlist until they tap the battery row, so background starts that pass here can fail for them.
   a shell cmd deviceidle whitelist +com.termux +"$PKG" >/dev/null
 }
 

@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 
 // Daily spend per key (an install, or "global"), in US dollars, resetting at 00:00 UTC.
 // The request path sees only this interface, so the store behind it can change without touching the proxy.
+// Any replacement store must be strongly consistent per key (not Workers KV), or concurrent calls overrun the cap.
 export interface Meter {
 	// Holds `amount` against the key's budget when today's spend and live holds are under `cap`; a refusal holds nothing.
 	// Holds make concurrent calls count before they finish, so a key can overshoot its cap by about one call at most.

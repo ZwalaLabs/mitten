@@ -1,0 +1,887 @@
+---
+import Mitten from './Mitten.astro';
+
+type Flow = {
+  key: 'hands' | 'morning' | 'late' | 'forgot';
+  label: string;
+  name: string;
+  role: string;
+  kind: string;
+  ask: string;
+  time: string;
+  steps: string[];
+  result: string;
+  apps: string;
+  got: { t: string; d: string; k: string }[];
+  start: string;
+};
+
+const flows: Flow[] = [
+  {
+    key: 'hands',
+    label: 'timer + text Mei',
+    name: 'Aisha',
+    role: 'home baker, Nairobi',
+    kind: 'said out loud',
+    ask: '“set a 40 minute timer and text Mei her cake is ready at 4”',
+    time: '3:20',
+    steps: ['opening Clock', 'opening Messages', 'tapping “Mei”', 'typing', 'tapping “Send”'],
+    result: 'your 40 minute timer is running. Mei has your text.',
+    apps: 'in Clock and Messages',
+    got: [
+      { t: 'timer set', d: '40 minutes', k: 's2' },
+      { t: 'Mei texted', d: '“your cake is ready at 4”', k: 'end' },
+    ],
+    start: 'Aisha holds the power button. Mitten is listening. she says: “set a 40 minute timer and text Mei her cake is ready at 4”.',
+  },
+  {
+    key: 'morning',
+    label: 'focus mix at 8',
+    name: 'Wei Ling',
+    role: 'product lead, Singapore',
+    kind: 'routine · every weekday, 8:00',
+    ask: '“play my focus mix on spotify”',
+    time: '8:00',
+    steps: ['opening Spotify', 'tapping “Search”', 'typing', 'tapping “focus mix”', 'tapping “Play”'],
+    result: 'your focus mix is playing.',
+    apps: 'in Spotify',
+    got: [{ t: 'focus mix playing', d: 'at 8:00', k: 'end' }],
+    start: 'a routine, every weekday · 8:00: “play my focus mix on spotify”. a notice says: Starting your routine in 10 s, with Skip and Start now.',
+  },
+  {
+    key: 'late',
+    label: 'reply to Kenji',
+    name: 'Tomás',
+    role: 'sales, Mexico City',
+    kind: 'rule',
+    ask: '“when Kenji asks where i am on telegram, reply ‘on my way’”',
+    time: '7:02',
+    steps: ['opening Telegram', 'tapping “Kenji”', 'typing', 'tapping “Send”'],
+    result: "told Kenji you're on your way.",
+    apps: 'in Telegram',
+    got: [{ t: 'Kenji told', d: '“on my way”', k: 'end' }],
+    start: 'a Telegram notification from Kenji, his client: “here! where are you?”, tagged from Kenji · asking where you are. the rule: when Kenji asks where i am on telegram, reply “on my way”.',
+  },
+  {
+    key: 'forgot',
+    label: 'text Binti at 3:30',
+    name: 'Ngozi',
+    role: "shift nurse and Binti's mum, Lagos",
+    kind: 'one-time task · 3:30',
+    ask: "“at 3:30, text Binti to message me when she's home”",
+    time: '3:31',
+    steps: ['opening Messages', 'tapping “Binti”', 'typing', 'tapping “Send”'],
+    result: 'sent to Binti at 3:31.',
+    apps: 'in Messages',
+    got: [{ t: 'Binti texted', d: 'at 3:31', k: 'end' }],
+    start: 'the phone is locked at 3:30. a notice says: Unlock to run your one-time task, “at 3:30, text Binti to message me when she\'s home”, with Run now and Skip. Ngozi taps Run now and unlocks with her fingerprint.',
+  },
+];
+
+const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6"></circle><path d="M8 4.6V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg>';
+---
+
+<div class="fb" data-flows-b1 data-phase="done">
+  <div class="fb-in">
+    <svg class="fb-path" aria-hidden="true"><path class="fb-track"></path><path class="fb-lit"></path></svg>
+    <i class="fb-mark" aria-hidden="true"></i>
+    <i class="fb-node" data-k="in" aria-hidden="true"></i>
+    <i class="fb-node" data-k="out" aria-hidden="true"></i>
+
+    <div class="fb-side fb-who">
+      <div class="fb-tabs" role="tablist" aria-label="four tasks for Mitten">
+        {flows.map((f, i) => (
+          <button
+            type="button"
+            role="tab"
+            class="fb-tab"
+            id={`fb1-tab-${i}`}
+            aria-controls="fb1-panel"
+            aria-selected={i === 0 ? 'true' : 'false'}
+            tabindex={i === 0 ? 0 : -1}
+          ><i class="fb-fill" aria-hidden="true"></i><span>{f.label}</span></button>
+        ))}
+      </div>
+      <div class="fb-asks" aria-hidden="true">
+        <div class="fb-stack">
+          {flows.map((f, i) => (
+            <div class="fb-ask" data-cur={i === 0 ? '' : undefined} data-lay={i === 0 ? '' : undefined}>
+              <p class="fb-quote">{f.ask}</p>
+              <p class="fb-kind">{f.kind}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div class="fb-foot">
+        <div class="fb-stack" aria-hidden="true">
+          {flows.map((f, i) => (
+            <p class="fb-id" data-out={i} data-cur={i === 0 ? '' : undefined} data-lay={i === 0 ? '' : undefined}><b>{f.name}</b> · {f.role}</p>
+          ))}
+        </div>
+        <button type="button" class="fb-toggle" aria-pressed="false">
+          <svg class="i-pause" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5v10M13 5v10"></path></svg>
+          <svg class="i-play" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5l8 5-8 5Z"></path></svg>
+          <span class="visually-hidden">pause the examples</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="fb-panel" role="tabpanel" id="fb1-panel" aria-labelledby="fb1-tab-0" tabindex="0">
+      {flows.map((f, i) => (
+        <div class="fl-say visually-hidden" hidden={i !== 0}>
+          <p>{f.name}, {f.role}. {f.start}</p>
+          <p>Mitten: on it.</p>
+          <ol>{f.steps.map((s) => <li>{s}</li>)}</ol>
+          <p>done. {f.result}</p>
+        </div>
+      ))}
+
+      <div class="fl-stage">
+        <div class="fl-phone" aria-hidden="true" data-flow="hands" data-phase="done">
+          <span class="fl-power"></span>
+          <span class="fl-vol"></span>
+          <div class="fl-screen">
+            <i class="fl-cam"></i>
+            {flows.map((f, i) => (
+              <div class="fl-run" data-flow={f.key} hidden={i !== 0}>
+                <div class="fl-status">
+                  <span>{f.time}</span>
+                  <span class="fl-icons">
+                    <svg viewBox="0 0 16 12"><path d="M8 11.6.4 3.7A11 11 0 0 1 8 .6a11 11 0 0 1 7.6 3.1Z"></path></svg>
+                    <svg viewBox="0 0 12 12"><path d="M12 .5V12H.5Z"></path></svg>
+                    <svg viewBox="0 0 22 12"><rect x="0" y="1" width="19.5" height="10" rx="3.2" opacity="0.32"></rect><path d="M3.2 1h10.3v10H3.2A3.2 3.2 0 0 1 0 7.8V4.2A3.2 3.2 0 0 1 3.2 1Z"></path><rect x="20.3" y="4" width="1.7" height="4" rx="0.85" opacity="0.32"></rect></svg>
+                  </span>
+                </div>
+
+                {f.key === 'hands' && (
+                  <div class="fl-card fl-ctx" data-k="a">
+                    <div class="fl-row">
+                      <Mitten mood="idle" size="2.5em" class="fl-face-listen" />
+                      <div class="fl-col">
+                        <p class="fl-t">listening…</p>
+                        <span class="fl-wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+                      </div>
+                    </div>
+                    <p class="fl-quote fl-echo" data-k="b">“set a 40 minute timer and text Mei her cake is ready at 4”</p>
+                  </div>
+                )}
+
+                {f.key === 'morning' && (
+                  <>
+                    <div class="fl-card fl-echo" data-k="a">
+                      <p class="fl-when"><Fragment set:html={clock} />every weekday · 8:00</p>
+                      <p class="fl-quote">“play my focus mix on spotify”</p>
+                    </div>
+                    <div class="fl-card fl-note" data-k="b">
+                      <p class="fl-nh"><Mitten mood="idle" size="1.35em" />Mitten · now</p>
+                      <p class="fl-nt">Starting your routine in 10 s</p>
+                      <p class="fl-acts"><span>Skip</span><span>Start now</span></p>
+                    </div>
+                  </>
+                )}
+
+                {f.key === 'late' && (
+                  <>
+                    <div class="fl-card fl-note fl-ctx" data-k="a">
+                      <p class="fl-nh"><span class="fl-tg"><svg viewBox="0 0 24 24"><path d="M5 11.6 18.2 6.5c.6-.2 1.1.1.9.9l-2.2 10.5c-.2.7-.6.9-1.2.6l-3.3-2.5-1.6 1.6c-.2.2-.4.3-.7.3l.2-3.4 6.2-5.6c.3-.2-.1-.4-.4-.2l-7.7 4.8-3.3-1c-.7-.2-.7-.7.1-1Z"></path></svg></span>Telegram · now</p>
+                      <p class="fl-nt">Kenji</p>
+                      <p class="fl-nb">here! where are you?</p>
+                      <span class="fl-tag" data-k="b">from Kenji · asking where you are</span>
+                    </div>
+                    <p class="fl-rule fl-echo" data-k="c">
+                      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5v5A2.5 2.5 0 0 0 5.5 10H13m-3-3 3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+                      <span>when Kenji asks where i am on telegram, reply “on my way”</span>
+                    </p>
+                  </>
+                )}
+
+                {f.key === 'forgot' && (
+                  <>
+                    <div class="fl-card fl-after fl-echo">
+                      <p class="fl-when"><Fragment set:html={clock} />one-time task · 3:30</p>
+                      <p class="fl-quote">“at 3:30, text Binti to message me when she's home”</p>
+                    </div>
+                    <div class="fl-lock">
+                      <p class="fl-lock-time">3:30</p>
+                      <div class="fl-card fl-note fl-lock-note" data-k="a">
+                        <p class="fl-nh"><Mitten mood="idle" size="1.35em" />Mitten · now</p>
+                        <p class="fl-nt">Unlock to run your one-time task</p>
+                        <p class="fl-nb fl-echo">at 3:30, text Binti to message me when she's home</p>
+                        <p class="fl-acts"><span class="fl-press">Run now<span class="fl-ripple" data-k="tap"></span></span><span>Skip</span></p>
+                      </div>
+                      <div class="fl-fp" data-k="u">
+                        <svg viewBox="0 0 48 48">
+                          <circle class="fp-track" cx="24" cy="24" r="21"></circle>
+                          <circle class="fp-fill" data-k="fp" cx="24" cy="24" r="21" pathLength="100"></circle>
+                          <path class="fp-lines" d="M14 25c1.4-5.6 5.4-8.8 10-8.8s8.6 3.2 10 8.8M17.5 31c0-5.4 2.8-9.2 6.5-9.2s6.5 3.8 6.5 9.2M21 33c0-4.6.9-6.8 3-6.8s3 2.2 3 6.8M24 29.5v5"></path>
+                        </svg>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div class="fl-card fl-work" data-k="w">
+                  <div class="fl-row">
+                    <Mitten mood="idle" size="1.9em" class="fl-face-work" />
+                    <p class="fl-t fl-now"><span>on it.</span><span>done.</span></p>
+                  </div>
+                  <ol class="fl-steps">
+                    {f.steps.map((s, j) => (
+                      <li data-k={`s${j + 1}`}>
+                        <i class="fl-dot"><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6l4.4-5"></path></svg></i>
+                        <span>{s}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+
+                <div class="fl-card fl-end" data-k="end">
+                  <Mitten mood="happy" size="2.6em" />
+                  <div class="fl-col">
+                    <p class="fl-t">done.</p>
+                    <p class="fl-nb">{f.result}</p>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="fb-side fb-out" aria-hidden="true">
+      <div class="fb-head">
+        <Mitten mood="happy" size="48px" class="fb-face" />
+        <b>Mitten</b>
+      </div>
+      <div class="fb-stack">
+        {flows.map((f, i) => (
+          <div class="fb-res" data-out={i} data-cur={i === 0 ? '' : undefined} data-lay={i === 0 ? '' : undefined}>
+            <ul class="fb-got">
+              {f.got.map((g) => (
+                <li data-k={g.k}>
+                  <i class="fb-tick"><svg viewBox="0 0 12 12"><path d="M2.6 6.3 5 8.6l4.4-5"></path></svg></i>
+                  <b class="fb-got-t">{g.t}</b>
+                  <span class="fb-got-d">{g.d}</span>
+                </li>
+              ))}
+            </ul>
+            <p class="fb-id">{f.apps}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .fb { width: 100%; container: fb / inline-size; }
+  .fb-in {
+    --pw: min(304px, 80cqw);
+    position: relative; isolation: isolate;
+    display: flex; flex-direction: column; align-items: center; gap: var(--s16);
+  }
+
+  .fb-side { position: relative; display: grid; grid-template-columns: auto auto; justify-content: center; align-items: center; gap: var(--s12) var(--s8); min-width: 0; }
+  .fb-out, .fb-asks, .fb-path, .fb-mark, .fb-node { display: none; }
+  .fb-tabs { grid-area: 1 / 1; display: grid; grid-template-columns: auto auto; gap: var(--s16) var(--s8); }
+  .fb-tab {
+    position: relative; display: grid; place-items: center;
+    height: var(--s32); padding: 0 var(--s12); border: 0; border-radius: var(--r-pill);
+    background: #fff; color: var(--ink); cursor: pointer; white-space: nowrap;
+    font: inherit; font-size: var(--text-14); font-weight: var(--w-strong);
+    box-shadow: var(--shadow-1);
+    transition: background-color var(--fast), color var(--fast), transform var(--fast) var(--ease-out);
+  }
+  .fb-tab::after { content: ''; position: absolute; inset: calc(-1 * var(--s8)) 0; }
+  @container fb (max-width: 319px) {
+    .fb-tab { padding: 0 var(--s8); }
+  }
+  .fb-tab:active, .fb-toggle:active { transform: scale(0.97); }
+  .fb-tab[aria-selected='true'] { background: var(--ink-2); color: var(--page); box-shadow: none; }
+  .fb-tab span { position: relative; }
+  .fb-fill { position: absolute; inset: 0; border-radius: inherit; background: var(--ink); opacity: 0; }
+  .fb-tab[aria-selected='true'] .fb-fill { opacity: 1; }
+
+  .fb-foot { display: contents; }
+  .fb-foot .fb-stack { grid-area: 2 / 1 / auto / -1; text-align: center; }
+  .fb-toggle { grid-area: 1 / 2; }
+  .fb-foot .fb-id { align-self: center; }
+  .fb-toggle {
+    position: relative; display: grid; place-items: center; width: var(--s32); height: var(--s32); padding: 0; flex: none;
+    border: 0; border-radius: 50%; cursor: pointer;
+    background: #fff; color: var(--ink); box-shadow: var(--shadow-1);
+    transition: background-color var(--fast), transform var(--fast) var(--ease-out);
+  }
+  .fb-toggle::after { content: ''; position: absolute; inset: calc(-1 * var(--s8)); }
+  .fb-toggle svg { width: var(--s16); height: var(--s16); fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .fb-toggle .i-play { display: none; fill: currentColor; }
+  .fb-toggle[aria-pressed='true'] .i-play { display: block; }
+  .fb-toggle[aria-pressed='true'] .i-pause { display: none; }
+
+  .fb-stack { display: grid; min-width: 0; }
+  .fb-stack > * { grid-area: 1 / 1; min-width: 0; transition: opacity var(--base) var(--fast); }
+  .fb-stack > :not([data-cur]) { opacity: 0; visibility: hidden; transition: opacity var(--fast), visibility 0s var(--fast); }
+  @media (prefers-reduced-motion: reduce) {
+    .fb *, .fb *::before, .fb *::after { transition: none !important; }
+  }
+  .fb-id { font-size: var(--text-14); color: var(--ink-2); line-height: var(--lh-text); }
+  .fb-id b { font-weight: var(--w-strong); color: var(--ink); }
+
+  .fb-panel { width: 100%; border-radius: var(--r32); }
+  .fb-panel:focus-visible { border-radius: var(--r32); outline-offset: -2px; box-shadow: none; }
+  .fl-stage { position: relative; display: flex; justify-content: center; height: calc(var(--pw) * 1.64); }
+
+  .fl-phone {
+    flex: none;
+    position: relative;
+    width: var(--pw);
+    aspect-ratio: 9 / 18.5;
+    padding: calc(var(--pw) * 0.026);
+    border-radius: calc(var(--pw) * 0.105);
+    background: #141311;
+    box-shadow: inset 0 0 0 1.5px #3a3732, var(--shadow-3);
+    font-size: calc(var(--pw) * 0.06);
+    line-height: var(--lh-snug);
+  }
+  .fl-power {
+    position: absolute; right: -0.2em; top: 21%;
+    width: 0.26em; height: 2.6em; border-radius: 0 0.2em 0.2em 0;
+    background: #2b2925;
+    transition: background-color var(--base), box-shadow var(--base);
+  }
+  .fl-vol {
+    position: absolute; right: -0.2em; top: 33%;
+    width: 0.26em; height: 4.6em; border-radius: 0 0.2em 0.2em 0; background: #2b2925;
+  }
+  .fl-phone[data-flow='hands'][data-phase='start'] .fl-power { background: var(--tangerine); box-shadow: 0 0 0 0.3em rgb(255 106 61 / 0.3); }
+
+  .fl-screen {
+    position: relative; height: 100%; overflow: hidden;
+    border-radius: calc(var(--pw) * 0.08);
+    background: linear-gradient(180deg, #fffdf9 0%, var(--paper) 100%);
+    color: var(--ink);
+  }
+  .fl-run { position: relative; height: 100%; display: flex; flex-direction: column; gap: 0.6em; padding: 0 0.8em 1em; }
+  .fl-run[hidden] { display: none; }
+  .fl-cam {
+    position: absolute; z-index: 5; left: 50%; top: 0.75em;
+    width: 0.78em; height: 0.78em; margin-left: -0.39em; border-radius: 50%;
+    background: #141311; box-shadow: inset 0 0 0 0.14em #26241f;
+  }
+  .fl-status {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 0.85em 0.75em 0.35em 0.9em;
+    font-size: 0.74em; font-weight: var(--w-text); letter-spacing: 0;
+  }
+  .fl-icons { display: flex; gap: 0.35em; align-items: center; }
+  .fl-status svg { fill: currentColor; width: auto; height: 0.82em; }
+
+  .fl-card {
+    background: #fff; border-radius: 1.05em; padding: 0.75em 0.85em;
+    box-shadow: var(--shadow-2);
+  }
+  .fl-row { display: flex; align-items: center; gap: 0.6em; }
+  .fl-col { display: grid; gap: 0.2em; min-width: 0; }
+  .fl-t { font-size: 1.12em; font-weight: var(--w-strong); letter-spacing: var(--track-head); line-height: var(--lh-tight); }
+  .fl-now span + span { display: none; }
+  .fl-quote { margin-top: 0.5em; font-size: 0.86em; font-weight: var(--w-strong); line-height: var(--lh-snug); text-wrap: pretty; }
+  .fl-when { display: flex; align-items: center; gap: 0.4em; font-size: 0.74em; font-weight: var(--w-strong); color: var(--rust); }
+  .fl-when :global(svg) { width: 1.1em; height: 1.1em; }
+  .fl-when + .fl-quote { margin-top: 0.3em; }
+  .fl-card[data-k='a'] > :is(.fl-row, .fl-quote) { transition: max-height var(--slow) var(--ease-out), opacity var(--base), margin-top var(--slow) var(--ease-out); }
+  .fl-card[data-k='a'] > .fl-row { max-height: 4em; }
+  .fl-phone:not([data-phase='start']) .fl-card[data-k='a'] > .fl-row { max-height: 0; opacity: 0; overflow: hidden; }
+  .fl-phone:not([data-phase='start']) .fl-card[data-k='a'] > .fl-quote { margin-top: 0; }
+
+  .fl-wave { display: flex; gap: 0.18em; align-items: center; height: 1em; }
+  .fl-wave i { width: 0.2em; height: 30%; border-radius: 1em; background: var(--tangerine); transition: height var(--slow); }
+  .fl-phone[data-phase='start'] .fl-wave i:nth-child(2n) { height: 80%; }
+  .fl-phone[data-phase='start'] .fl-wave i:nth-child(3n) { height: 100%; }
+  .fl-phone[data-phase='start'] .fl-wave i:nth-child(4n + 1) { height: 55%; }
+
+  .fl-note { display: grid; gap: 0.2em; }
+  .fl-nh { display: flex; align-items: center; gap: 0.4em; font-size: 0.68em; font-weight: var(--w-strong); color: var(--ink-3); margin-bottom: 0.15em; }
+  .fl-nt { font-size: 0.9em; font-weight: var(--w-strong); line-height: var(--lh-tight); }
+  .fl-nb { font-size: 0.82em; color: var(--ink-2); line-height: var(--lh-snug); text-wrap: pretty; }
+  .fl-acts { display: flex; gap: 0.4em; margin-top: 0.45em; }
+  .fl-acts > span {
+    position: relative; overflow: hidden;
+    display: inline-flex; align-items: center; height: 2em; padding: 0 0.85em;
+    border-radius: 999px; background: var(--well); font-size: 0.74em; font-weight: var(--w-strong);
+  }
+  .fl-tg { display: grid; place-items: center; width: 1.35em; height: 1.35em; border-radius: 50%; background: #2a9fd8; }
+  .fl-tg svg { width: 0.95em; height: 0.95em; fill: #fff; }
+  .fl-tag {
+    justify-self: start; margin-top: 0.35em;
+    padding: 0.25em 0.65em; border-radius: 999px;
+    background: var(--peach); color: var(--rust); font-size: 0.7em; font-weight: var(--w-strong);
+  }
+  .fl-rule { display: flex; gap: 0.4em; align-items: flex-start; padding: 0 0.5em; font-size: 0.72em; color: var(--ink-2); line-height: var(--lh-snug); }
+  .fl-rule svg { flex: none; width: 1.2em; height: 1.2em; margin-top: 0.05em; color: var(--ink-3); }
+
+  .fl-work { display: grid; gap: 0.45em; }
+  .fl-steps { display: grid; gap: 0.1em; padding-left: 0.15em; }
+  .fl-steps li { display: flex; align-items: center; gap: 0.55em; padding: 0.22em 0; font-size: 0.82em; color: var(--ink-2); }
+  .fl-dot {
+    display: grid; place-items: center; flex: none;
+    width: 1.25em; height: 1.25em; border-radius: 50%;
+    background: #e3efe4; color: #2f6b3a;
+  }
+  .fl-dot svg { width: 0.85em; height: 0.85em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .fl-phone[data-phase='work'] .fl-steps li[data-on]:not(:has(+ li[data-on])) { color: var(--ink); font-weight: var(--w-strong); }
+  .fl-phone[data-phase='work'] .fl-steps li[data-on]:not(:has(+ li[data-on])) .fl-dot { background: var(--tangerine); box-shadow: 0 0 0 0.25em rgb(255 106 61 / 0.2); }
+  .fl-phone[data-phase='work'] .fl-steps li[data-on]:not(:has(+ li[data-on])) .fl-dot svg { opacity: 0; }
+
+  .fl-end { display: flex; align-items: center; gap: 0.7em; }
+
+  .fl-lock {
+    position: absolute; inset: 0; z-index: 3;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 3.2em 0.8em 0;
+    background: var(--sky-night); color: var(--night-ink);
+    opacity: 0; visibility: hidden; transform: translateY(-6%);
+    transition: opacity var(--slow), transform var(--slow) var(--ease-out), visibility 0s var(--slow);
+  }
+  .fl-phone[data-phase='start'] .fl-lock { opacity: 1; visibility: visible; transform: none; transition: none; }
+  .fl-lock-time { font-size: 3.4em; font-weight: var(--w-text); letter-spacing: var(--track-display); line-height: var(--lh-display); margin-bottom: 0.9em; }
+  .fl-lock-note { align-self: stretch; background: rgb(255 255 255 / 0.13); box-shadow: none; color: #fff; }
+  .fl-lock-note .fl-nh { color: var(--night-2); }
+  .fl-lock-note .fl-nb { color: var(--night-2); }
+  .fl-lock-note .fl-acts > span { background: rgb(255 255 255 / 0.16); }
+  .fl-lock-note .fl-acts .fl-press { background: #fff; color: var(--ink); transition: background-color var(--base); }
+  .fl-lock-note .fl-acts .fl-press:has(.fl-ripple[data-on]) { background: var(--peach); }
+  .fl-ripple {
+    position: absolute; left: 50%; top: 50%; width: 2.6em; height: 2.6em; margin: -1.3em;
+    border-radius: 50%; background: rgb(255 106 61 / 0.7); opacity: 0;
+  }
+  .fl-fp { position: absolute; bottom: 2.6em; left: 50%; margin-left: -1.9em; width: 3.8em; height: 3.8em; }
+  .fl-fp svg { width: 100%; height: 100%; overflow: visible; }
+  .fp-track { fill: rgb(255 255 255 / 0.06); stroke: rgb(255 255 255 / 0.22); stroke-width: 2; }
+  .fl-fp .fp-fill {
+    fill: none; stroke: var(--tangerine); stroke-width: 2.6; stroke-linecap: round;
+    stroke-dasharray: 100; stroke-dashoffset: 0;
+    transform: rotate(-90deg); transform-origin: 24px 24px;
+    transition: stroke-dashoffset 0.9s ease-in-out;
+  }
+  .fp-lines { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; opacity: 0.85; }
+
+  [data-k] { transition: opacity var(--base), transform var(--slow) var(--ease-out); }
+  .fl-run[data-flow='morning'] .fl-note { max-height: 8em; transition: max-height var(--slow) var(--ease-out), margin var(--slow) var(--ease-out), padding var(--slow) var(--ease-out), opacity var(--base), transform var(--slow) var(--ease-out); }
+  .fl-phone:not([data-phase='start']) .fl-run[data-flow='morning'] .fl-note[data-on] { max-height: 0; margin-top: -0.6em; padding-block: 0; opacity: 0; overflow: hidden; }
+  .fl-phone[data-anim] [data-k]:not([data-on], .fp-fill, .fl-ripple) { opacity: 0; transform: translateY(0.5em); }
+  .fl-phone[data-anim] .fp-fill:not([data-on]) { stroke-dashoffset: 100; }
+  @media (prefers-reduced-motion: no-preference) {
+    .fl-phone[data-anim] .fl-ripple[data-on] { animation: fl-tap 0.9s var(--ease-out); }
+    .fl-phone[data-phase='start'] .fl-wave i { animation: fl-wave 1.2s ease-in-out infinite; }
+    .fl-phone[data-phase='start'] .fl-wave i:nth-child(2n) { animation-delay: -0.4s; }
+    .fl-phone[data-phase='start'] .fl-wave i:nth-child(3n) { animation-delay: -0.8s; }
+    .fl-phone[data-phase='work'] .fl-steps li[data-on]:not(:has(+ li[data-on])) .fl-dot { animation: fl-pulse 1.2s ease-in-out infinite; }
+  }
+  @keyframes fl-tap { 0% { transform: scale(0.2); opacity: 1; } 100% { transform: scale(1.8); opacity: 0; } }
+  @keyframes fl-wave { 50% { transform: scaleY(0.45); } }
+  @keyframes fl-pulse { 50% { box-shadow: 0 0 0 0.4em rgb(255 106 61 / 0.08); } }
+
+  @media (min-width: 1200px) {
+    .fb { display: flex; flex-direction: column; }
+    .fb-in {
+      /* 472px is the header plus everything above the phone, so the phone grows only with spare height */
+      --pw: clamp(288px, (100svh - 472px) * 0.8, 384px);
+      --cp: var(--s24);
+      flex: 1;
+      display: grid; grid-template-columns: minmax(0, 1fr) var(--pw) minmax(0, 1fr); align-content: start; align-items: start; gap: 0 var(--s64);
+    }
+    .fb-panel { position: relative; z-index: 3; align-self: stretch; }
+    .fl-stage { position: absolute; inset: 0 0 auto; height: auto; }
+    .fl-end, .fl-echo { display: none; }
+    .fl-power { top: 34%; }
+    .fl-vol { top: 44%; }
+
+    .fl-ctx { max-height: 12em; transition: max-height var(--slow) var(--ease-out), margin var(--slow) var(--ease-out), padding var(--slow) var(--ease-out), opacity var(--base), transform var(--slow) var(--ease-out); }
+    .fl-phone:not([data-phase='start']) .fl-ctx { max-height: 0; margin-top: -0.6em; padding-block: 0; opacity: 0; overflow: hidden; }
+    .fl-now { display: grid; }
+    .fl-now span { grid-area: 1 / 1; transition: opacity var(--base); }
+    .fl-now span + span { display: block; opacity: 0; }
+    .fl-phone[data-phase='done'] .fl-now span { opacity: 0; }
+    .fl-phone[data-phase='done'] .fl-now span + span { opacity: 1; }
+
+    .fb-side {
+      z-index: 1; width: min(100%, 384px); margin-top: var(--s32); padding: var(--cp);
+      grid-template-columns: minmax(0, 1fr); gap: var(--s16);
+      border-radius: var(--r24);
+      background: #fff;
+      box-shadow: var(--shadow-2);
+    }
+    .fb-who { justify-self: end; }
+    .fb-out { display: grid; justify-self: start; }
+
+    /* the first row of chips centres on the connector, level with Mitten's face in the other card */
+    .fb-tabs { justify-content: start; row-gap: var(--s8); padding-top: var(--s8); }
+    .fb-tab, .fb-toggle { background-color: var(--tile); box-shadow: none; }
+    .fb-tab:not([aria-selected='true']):hover, .fb-toggle:hover { background-color: var(--well); }
+    .fb-asks { display: block; position: relative; }
+    .fb-ask { display: grid; gap: var(--s12); align-content: start; }
+    .fb-quote {
+      font-size: var(--text-24); font-weight: var(--w-strong); line-height: var(--lh-snug); letter-spacing: var(--track-head);
+      text-wrap: pretty;
+    }
+    .fb-kind {
+      display: inline-flex; align-items: center; justify-self: start; height: var(--s24); padding: 0 var(--s12);
+      border-radius: var(--r-pill); background: var(--peach); color: var(--rust);
+      font-size: var(--text-14); font-weight: var(--w-strong);
+    }
+    .fb-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--s12); min-height: var(--s32); }
+    .fb-foot .fb-stack { flex: 1; text-align: left; }
+    .fb-stack { position: relative; }
+    .fb-stack > :not([data-lay]) { position: absolute; inset: 0 0 auto; }
+    .fb-tabs, .fb-toggle, .fb-foot .fb-stack { grid-area: auto; }
+
+    .fb-head { display: flex; align-items: center; gap: var(--s12); height: var(--s48); font-size: var(--text-16); font-weight: var(--w-strong); }
+    .fb-res { display: grid; gap: var(--s16); align-content: start; }
+    .fb-got { display: grid; gap: var(--s12); align-content: start; }
+    .fb-got li { position: relative; display: grid; grid-template-columns: var(--s24) minmax(0, 1fr); column-gap: var(--s12); align-items: start; }
+    .fb-tick {
+      display: grid; place-items: center; width: var(--s24); height: var(--s24); margin-top: var(--s4); border-radius: 50%;
+      color: transparent; box-shadow: inset 0 0 0 2px var(--line);
+      transition: background-color var(--base), box-shadow var(--base), color var(--base);
+    }
+    .fb-tick svg { width: var(--s16); height: var(--s16); fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .fb-got-t {
+      font-size: var(--text-24); font-weight: var(--w-strong); line-height: var(--lh-snug); letter-spacing: var(--track-head);
+      color: var(--ink-3); transition: color var(--base);
+    }
+    .fb-got-d { grid-column: 2; font-size: var(--text-14); line-height: var(--lh-text); color: var(--ink-2); opacity: 0; transition: opacity var(--base); }
+    .fb-got li[data-on] .fb-tick { background: #2f6b3a; box-shadow: none; color: #fff; }
+    .fb-got li[data-on] .fb-got-t { color: var(--ink); }
+    .fb-got li[data-on] .fb-got-d { opacity: 1; }
+
+    .fb-path { display: block; position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; max-width: none; overflow: visible; pointer-events: none; }
+    .fb-path path { fill: none; stroke: var(--tangerine); stroke-width: 2; stroke-linecap: round; }
+    .fb-track { stroke-dasharray: 2 6; opacity: 0.5; }
+    .fb-mark {
+      display: block; position: absolute; left: 0; top: 0; z-index: 2; width: var(--s12); height: var(--s12); border-radius: 50%;
+      background: var(--tangerine); box-shadow: 0 0 0 2px #fff, 0 0 0 6px rgb(255 106 61 / 0.2);
+      offset-rotate: 0deg; opacity: 0; pointer-events: none;
+    }
+    .fb-mark[data-on] { opacity: 1; }
+    .fb-node {
+      display: block; position: absolute; z-index: 5; width: var(--s8); height: var(--s8); border-radius: 50%; translate: -50% -50%;
+      background: color-mix(in srgb, var(--tangerine) 40%, #fff); box-shadow: 0 0 0 2px #fff;
+      transition: background-color var(--fast); pointer-events: none;
+    }
+    .fb-node[data-on] { background: var(--tangerine); }
+    .fb-node[data-k='out'][data-on] { width: var(--s12); height: var(--s12); box-shadow: 0 0 0 2px #fff, 0 0 0 6px rgb(255 106 61 / 0.2); }
+    .fb:not([data-laid]) :is(.fb-node, .fb-path) { opacity: 0; }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .fb-node[data-pop] { animation: fb-pop var(--spring-time) var(--spring); }
+      .fb[data-anim] .fb-got li[data-on] .fb-tick { animation: fb-pop var(--spring-time) var(--spring); }
+    }
+  }
+  @media (min-width: 1400px) {
+    .fb-in { column-gap: var(--s96); }
+  }
+  @media (min-width: 1200px) and (max-height: 859px) {
+    .fb-in { --cp: var(--s16); }
+    .fb-side { margin-top: var(--s24); gap: var(--s12); }
+    .fb-ask { gap: var(--s8); }
+    .fb-quote, .fb-got-t { font-size: var(--text-20); }
+    .fb-tick { margin-top: 1px; }
+  }
+  @keyframes fb-pop { from { transform: scale(0.4); } }
+</style>
+
+<script>
+  const STEP = 700;
+  const HOLD = 3200;
+  const IN = 800;
+  const OUT = 400;
+  const plans: Record<string, [number, string][]> = {
+    hands: [[150, 'a'], [500, 'in'], [650, 'b'], [2100, 'work']],
+    morning: [[150, 'a'], [300, 'b'], [500, 'in'], [2100, 'work']],
+    late: [[200, 'a'], [1000, 'b'], [1100, 'in'], [1500, 'c'], [2500, 'work']],
+    forgot: [[300, 'a'], [1500, 'tap'], [1600, 'in'], [1750, 'u'], [1950, 'fp'], [3100, 'work']],
+  };
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-flows-b1]')) {
+    const list = root.querySelector<HTMLElement>('[role=tablist]')!;
+    const tabs = [...list.querySelectorAll<HTMLButtonElement>('[role=tab]')];
+    const fills = tabs.map((t) => t.querySelector<HTMLElement>('.fb-fill')!);
+    const panel = root.querySelector<HTMLElement>('[role=tabpanel]')!;
+    const says = [...panel.querySelectorAll<HTMLElement>('.fl-say')];
+    const box = root.querySelector<HTMLElement>('.fb-in')!;
+    const who = root.querySelector<HTMLElement>('.fb-who')!;
+    const out = root.querySelector<HTMLElement>('.fb-out')!;
+    const asks = [...root.querySelectorAll<HTMLElement>('.fb-ask')];
+    const face = root.querySelector<SVGElement>('.fb-face')!;
+    const phone = root.querySelector<HTMLElement>('.fl-phone')!;
+    const runs = [...phone.querySelectorAll<HTMLElement>('.fl-run')];
+    const track = root.querySelector<SVGPathElement>('.fb-track')!;
+    const lit = root.querySelector<SVGPathElement>('.fb-lit')!;
+    const mark = root.querySelector<HTMLElement>('.fb-mark')!;
+    const nodeIn = root.querySelector<HTMLElement>('.fb-node[data-k=in]')!;
+    const nodeOut = root.querySelector<HTMLElement>('.fb-node[data-k=out]')!;
+    const still = matchMedia('(prefers-reduced-motion: reduce)');
+    const wide = matchMedia('(min-width: 1200px)');
+    const token = (name: string) => getComputedStyle(root).getPropertyValue(name).trim();
+    const easeOut = token('--ease-out') || 'ease-out';
+    const fast = parseFloat(token('--fast')) || 150;
+    const base = parseFloat(token('--base')) || 250;
+    const slow = parseFloat(token('--slow')) || 400;
+    const stacks = [...root.querySelectorAll<HTMLElement>('.fb-stack')];
+    let timers: number[] = [];
+    let moves: Animation[] = [];
+    let started = false;
+    let cur = 0;
+    let reach = 2;
+    let geo = { d: '', len: 0, a: 0, b: 0 };
+
+    const paint = () => {
+      moves.forEach((m) => m.cancel());
+      moves = [];
+      mark.removeAttribute('data-on');
+      lit.style.strokeDasharray = `${geo.len} ${geo.len}`;
+      lit.style.strokeDashoffset = `${geo.len - [0, geo.a, geo.len][reach]}`;
+      nodeIn.toggleAttribute('data-on', reach > 0);
+      nodeOut.toggleAttribute('data-on', reach > 1);
+    };
+
+    const layout = () => {
+      if (!wide.matches) {
+        geo = { d: '', len: 0, a: 0, b: 0 };
+        root.removeAttribute('data-laid');
+        return;
+      }
+      const o = box.getBoundingClientRect();
+      const at = (e: Element) => {
+        const r = e.getBoundingClientRect();
+        return { l: r.left - o.left, r: r.right - o.left, y: r.top - o.top + r.height / 2 };
+      };
+      const n = (v: number) => Math.round(v * 2) / 2;
+      const w = at(who);
+      const p = at(phone);
+      const g = at(out);
+      const y0 = n(at(face).y);
+      const y1 = y0 + 48;
+      const k1 = n((p.l - w.r) / 2);
+      const k2 = n((g.l - p.r) / 2);
+      const head = `M${n(w.r)} ${y0}C${n(w.r) + k1} ${y0} ${n(p.l) - k1} ${y1} ${n(p.l)} ${y1}`;
+      const d = `${head}H${n(p.r)}C${n(p.r) + k2} ${y1} ${n(g.l) - k2} ${y0} ${n(g.l)} ${y0}`;
+      if (d === geo.d) return;
+      track.setAttribute('d', head);
+      const a = track.getTotalLength();
+      track.setAttribute('d', d);
+      lit.setAttribute('d', d);
+      geo = { d, len: track.getTotalLength(), a, b: a + p.r - p.l };
+      mark.style.offsetPath = `path('${d}')`;
+      nodeIn.style.left = `${w.r}px`;
+      nodeIn.style.top = `${y0}px`;
+      nodeOut.style.left = `${g.l}px`;
+      nodeOut.style.top = `${y0}px`;
+      root.setAttribute('data-laid', '');
+      paint();
+    };
+
+    const settle = (i: number, animate: boolean) => {
+      for (const s of stacks) {
+        const from = s.offsetHeight;
+        s.getAnimations().forEach((a) => a.cancel());
+        [...s.children].forEach((c, j) => c.toggleAttribute('data-lay', j === i));
+        const to = s.offsetHeight;
+        if (!animate || from === to) continue;
+        s.style.overflow = 'hidden';
+        const grow = s.animate({ height: [`${from}px`, `${to}px`] }, { duration: slow, easing: easeOut });
+        grow.onfinish = grow.oncancel = () => { s.style.overflow = ''; };
+      }
+    };
+
+    const pop = (e: HTMLElement) => {
+      e.removeAttribute('data-pop');
+      void e.offsetWidth;
+      e.setAttribute('data-pop', '');
+    };
+    const later = (ms: number, fn: () => void) => timers.push(window.setTimeout(fn, ms));
+    const outs = (i: number) => [...root.querySelectorAll<HTMLElement>(`[data-out="${i}"]`)];
+    const got = (i: number) => outs(i).flatMap((s) => [...s.querySelectorAll<HTMLElement>('[data-k]')]);
+    const keyed = (i: number) => [...runs[i].querySelectorAll<HTMLElement>('[data-k]')];
+    const mood = (run: HTMLElement, sel: string, m: string) => run.querySelector(sel)?.setAttribute('data-mood', m);
+    const on = (i: number, k: string) => keyed(i).filter((e) => e.dataset.k === k).forEach((e) => e.setAttribute('data-on', ''));
+    const phase = (run: HTMLElement, p: 'start' | 'work' | 'done') => {
+      phone.dataset.phase = root.dataset.phase = p;
+      mood(run, '.fl-face-listen', p === 'start' ? 'listening' : 'idle');
+      mood(run, '.fl-face-work', p === 'work' ? 'working' : p === 'done' && wide.matches ? 'happy' : 'idle');
+      if (p !== 'done') face.setAttribute('data-mood', p === 'work' ? 'working' : run.dataset.flow === 'hands' ? 'listening' : 'idle');
+    };
+
+    const send = () => {
+      const { len, a } = geo;
+      reach = 1;
+      paint();
+      if (!len) return;
+      pop(nodeIn);
+      mark.setAttribute('data-on', '');
+      mark.style.offsetDistance = `${a + 16}px`;
+      // the marker keeps its speed for 16px more, so it slides under the phone instead of stopping at its edge
+      moves.push(mark.animate({ offsetDistance: ['0px', `${a}px`, `${a + 16}px`], offset: [0, a / (a + 16), 1] }, { duration: (IN * (a + 16)) / a, easing: 'linear' }));
+      moves.push(lit.animate({ strokeDashoffset: [len, len - a] }, { duration: IN, easing: 'linear' }));
+    };
+
+    const deliver = (i: number, k: string) => {
+      const { len, b } = geo;
+      const ms = len - b < 8 ? 0 : OUT;
+      if (ms) {
+        moves.forEach((m) => m.cancel());
+        mark.setAttribute('data-on', '');
+        mark.style.offsetDistance = `${len}px`;
+        moves = [mark.animate({ offsetDistance: [`${b}px`, `${len}px`] }, { duration: ms, easing: easeOut })];
+        if (reach < 2) {
+          lit.style.strokeDashoffset = '0';
+          moves.push(lit.animate({ strokeDashoffset: [len - b, 0] }, { duration: ms, easing: easeOut }));
+        }
+      }
+      later(ms, () => {
+        reach = 2;
+        paint();
+        if (ms) pop(nodeOut);
+        got(i).filter((e) => e.dataset.k === k).forEach((e) => e.setAttribute('data-on', ''));
+        if (k === 'end') face.setAttribute('data-mood', 'happy');
+      });
+    };
+
+    const play = (i: number, animate: boolean) => {
+      timers.forEach(clearTimeout);
+      timers = [];
+      const run = runs[i];
+      runs.forEach((r, j) => (r.hidden = j !== i));
+      root.querySelectorAll('.fb-ask, [data-out]').forEach((e) => e.removeAttribute('data-cur'));
+      [asks[i], ...outs(i)].forEach((e) => e.setAttribute('data-cur', ''));
+      phone.dataset.flow = run.dataset.flow;
+      const n = run.querySelectorAll('.fl-steps li').length;
+      if (!animate) {
+        [...keyed(i), ...got(i)].forEach((e) => e.setAttribute('data-on', ''));
+        phone.removeAttribute('data-anim');
+        root.removeAttribute('data-anim');
+        phase(run, 'done');
+        face.setAttribute('data-mood', 'happy');
+        reach = 2;
+        paint();
+        settle(i, false);
+        return;
+      }
+      // the old text fades out where it stands before the cards take the new task's height
+      later(fast, () => settle(i, true));
+      [...keyed(i), ...got(i)].forEach((e) => e.removeAttribute('data-on'));
+      phone.setAttribute('data-anim', '');
+      root.setAttribute('data-anim', '');
+      phase(run, 'start');
+      const was = geo.len - [0, geo.a, geo.len][reach];
+      reach = 0;
+      paint();
+      if (was < geo.len) moves.push(lit.animate({ opacity: [1, 0], strokeDashoffset: [was, was] }, { duration: base, easing: 'linear' }));
+      const results = new Set(got(i).map((e) => e.dataset.k));
+      for (const [ms, k] of plans[run.dataset.flow!]) {
+        if (k === 'in') { later(ms, send); continue; }
+        if (k !== 'work') { later(ms, () => on(i, k)); continue; }
+        later(ms, () => { phase(run, 'work'); on(i, 'w'); });
+        for (let s = 1; s <= n; s++) {
+          later(ms + 450 + (s - 1) * STEP, () => {
+            on(i, `s${s}`);
+            if (results.has(`s${s}`)) deliver(i, `s${s}`);
+          });
+        }
+        later(ms + 450 + n * STEP, () => { phase(run, 'done'); on(i, 'end'); deliver(i, 'end'); });
+      }
+    };
+
+    const toggle = root.querySelector<HTMLButtonElement>('.fb-toggle')!;
+    const length = (i: number) => {
+      const w = plans[runs[i].dataset.flow!].find(([, k]) => k === 'work')![0];
+      return w + 450 + runs[i].querySelectorAll('.fl-steps li').length * STEP + OUT;
+    };
+    let auto = !still.matches;
+    let visible = false;
+    let due = false;
+    let endsAt = 0;
+    let cycle = 0;
+    let bar: Animation | undefined;
+    let barFrom = 0;
+
+    const progress = () => {
+      const p = bar?.effect?.getComputedTiming().progress;
+      return bar && p != null ? barFrom + (1 - barFrom) * p : 1;
+    };
+    const schedule = (from: number) => {
+      clearTimeout(cycle);
+      bar?.cancel();
+      bar = undefined;
+      toggle.setAttribute('aria-pressed', String(!auto));
+      const left = Math.max(endsAt - performance.now(), 0);
+      const ms = left + (auto ? HOLD : 0);
+      if (ms > 0 && from < 1 && !still.matches) {
+        barFrom = from;
+        bar = fills[cur].animate({ clipPath: [`inset(0 ${(1 - from) * 100}% 0 0)`, 'inset(0 0% 0 0)'] }, { duration: ms, easing: 'linear' });
+      }
+      if (!auto) return;
+      cycle = window.setTimeout(() => {
+        if (visible && !document.hidden) select((cur + 1) % tabs.length, false, false);
+        else due = true;
+      }, ms);
+    };
+
+    const select = (i: number, focus: boolean, byUser: boolean) => {
+      started = true;
+      cur = i;
+      if (byUser) auto = false;
+      tabs.forEach((t, j) => {
+        t.setAttribute('aria-selected', String(j === i));
+        t.tabIndex = j === i ? 0 : -1;
+      });
+      panel.setAttribute('aria-labelledby', tabs[i].id);
+      says.forEach((s, j) => (s.hidden = j !== i));
+      if (focus) tabs[i].focus();
+      const animate = !still.matches;
+      play(i, animate);
+      endsAt = performance.now() + (animate ? length(i) : 0);
+      schedule(0);
+    };
+
+    tabs.forEach((t, i) => t.addEventListener('click', () => select(i, false, true)));
+    list.addEventListener('keydown', (e) => {
+      const i = tabs.indexOf(document.activeElement as HTMLButtonElement);
+      if (i < 0) return;
+      const step: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+      const n = e.key in step ? (i + step[e.key] + tabs.length) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+      if (n < 0) return;
+      e.preventDefault();
+      select(n, true, true);
+    });
+
+    toggle.addEventListener('click', () => {
+      auto = !auto;
+      due = false;
+      if (!started) { select(cur, false, false); return; }
+      schedule(progress());
+    });
+
+    toggle.setAttribute('aria-pressed', String(!auto));
+    layout();
+    new ResizeObserver(layout).observe(box);
+    document.fonts.ready.then(layout);
+    if (!still.matches) {
+      play(0, true);
+      timers.forEach(clearTimeout);
+      timers = [];
+    } else {
+      play(0, false);
+    }
+    new IntersectionObserver(([e]) => {
+      visible = e.isIntersecting;
+      if (!visible) return;
+      if (!started && auto) select(0, false, false);
+      else if (due && auto) { due = false; select((cur + 1) % tabs.length, false, false); }
+    }, { threshold: 0.2 }).observe(phone);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && visible && due && auto) { due = false; select((cur + 1) % tabs.length, false, false); }
+    });
+  }
+</script>

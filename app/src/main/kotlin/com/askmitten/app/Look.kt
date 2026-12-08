@@ -6,9 +6,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.util.TypedValue
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
-import android.view.animation.PathInterpolator
 import android.widget.TextView
 
 object Look {
@@ -33,9 +30,13 @@ object Look {
         "well" to Tone("#ECE5D9", "#2C2823"),
         "line" to Tone("#DDD4C5", "#3B352E"),
         "ink" to Tone("#1E1C19", "#F4EFE7"),
+        // Text tones must hold 4.5:1 on paper, card, well and peach in both themes; no test checks it (#776F65 failed at 4.47:1).
         "soft" to Tone("#6B635A", "#A89F93"),
+        // White on Tangerine is 2.9:1, so what sits on it is `face`.
         "accent" to Tone("#FF6A3D", "#FF6A3D"),
+        // Tangerine for text. There is no red: a destructive action is marked by its words, its place and the confirm sheet.
         "ember" to Tone("#A63C17", "#FFB199"),
+        // Peach means "this needs you" and nothing else.
         "peach" to Tone("#FFE4D6", "#3A2118"),
         "cheek" to Tone("#FFB199", "#FFB199"),
         "good" to Tone("#2F7A4D", "#7CC79A"),
@@ -61,6 +62,7 @@ object Look {
     val drop = hex("#7CC8FF")
     const val white = 0xFFFFFFFF.toInt()
 
+    // The landing page's gradient stopped a step early at pale peach, so Mitten stays the only full Tangerine on Home.
     val skyDay = intArrayOf(hex("#9EA8F4"), hex("#C9B3EF"), hex("#F2A7B4"), hex("#FFD3B5"))
     val skyDayStops = floatArrayOf(0f, 0.42f, 0.76f, 1f)
     val skyNight = intArrayOf(hex("#0B1B3A"), hex("#1E2F5C"), hex("#3A3F73"))
@@ -113,51 +115,24 @@ object Look {
 
     fun night(hour: Int = java.time.LocalTime.now().hour) = dark || hour >= 20 || hour < 5
 
-    enum class Type(val size: Float, val line: Float, val weight: Int, val spacing: Float) {
-        DISPLAY(44f, 44f, 800, -0.03f),
-        PAGE(32f, 36f, 800, -0.02f),
-        QUOTE(28f, 33f, 800, -0.02f),
-        VOICE(24f, 28f, 700, -0.01f),
-        HEAD(19f, 26f, 700, -0.005f),
-        QUESTION(18f, 25f, 600, 0f),
-        LEAD(17f, 25f, 500, 0f),
-        LABEL(16f, 21f, 600, 0f),
-        BODY(15f, 22f, 400, 0f),
-        SMALL(14f, 20f, 500, 0f),
-        CAPTION(13f, 18f, 500, 0f),
-        MICRO(12f, 16f, 600, 0f),
-    }
-
     private val faces = HashMap<Int, Typeface>()
 
     fun font(ctx: Context, weight: Int): Typeface = synchronized(faces) {
         faces.getOrPut(weight) {
             runCatching {
                 Typeface.Builder(ctx.assets, "fonts/figtree.ttf").setFontVariationSettings("'wght' $weight").setWeight(weight).build()
-            }.getOrNull() ?: if (weight >= 600) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            }.getOrNull() ?: if (weight >= Weight.strong) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
     }
 
-    fun type(v: TextView, t: Type, weight: Int = t.weight, color: Int? = null) {
+    fun type(v: TextView, t: Text, weight: Int = Weight.text, color: Int? = null) {
         v.typeface = font(v.context, weight)
         v.setTextSize(TypedValue.COMPLEX_UNIT_SP, t.size)
-        v.letterSpacing = t.spacing
-        val line = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, t.line, v.resources.displayMetrics).toInt()
+        v.letterSpacing = t.tracking
+        val line = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, t.size * t.line, v.resources.displayMetrics).toInt()
         if (Build.VERSION.SDK_INT >= 28) v.lineHeight = line else v.setLineSpacing((line - v.paint.getFontMetricsInt(null)).toFloat(), 1f)
         color?.let(v::setTextColor)
     }
-
-    const val QUICK = 120L
-    const val MOVE = 220L
-    const val ENTER = 320L
-    const val EXIT = 180L
-    const val POP = 380L
-
-    fun quick() = DecelerateInterpolator()
-    fun move() = PathInterpolator(0.2f, 0f, 0f, 1f)
-    fun enter() = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
-    fun exit() = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
-    fun pop() = OvershootInterpolator(1.6f)
 
     fun dp(ctx: Context, v: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, ctx.resources.displayMetrics).toInt()
@@ -170,7 +145,7 @@ object Look {
 
     fun sheet(ctx: Context) = GradientDrawable().apply {
         setColor(paper)
-        val r = dp(ctx, 28f).toFloat()
+        val r = dp(ctx, Radius.sheet).toFloat()
         cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
     }
 }

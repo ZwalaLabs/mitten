@@ -223,11 +223,11 @@ class MittenActivity : Activity() {
             old?.let(host::removeView)
             return
         }
-        val shift = dp(24f) * direction.toFloat()
+        val shift = dp(Motion.rise) * direction.toFloat()
         next.view.alpha = 0f
         next.view.translationX = shift
-        next.view.animate().alpha(1f).translationX(0f).setDuration(Look.ENTER).setInterpolator(Look.enter())
-        old.animate().alpha(0f).translationX(-shift / 2).setDuration(Look.EXIT).setInterpolator(Look.exit())
+        next.view.animate().alpha(1f).translationX(0f).setDuration(Motion.slow).setInterpolator(Motion.ease())
+        old.animate().alpha(0f).translationX(-shift / 2).setDuration(Motion.leave(Motion.slow)).setInterpolator(Motion.ease())
             .withEndAction { host.removeView(old) }
     }
 

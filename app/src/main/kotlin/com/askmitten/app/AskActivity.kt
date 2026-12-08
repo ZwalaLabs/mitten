@@ -62,6 +62,8 @@ class AskActivity : Activity() {
     private lateinit var source: TextView
     private lateinit var slide: Slide
     private lateinit var deny: LinearLayout
+    private lateinit var choiceRow: LinearLayout
+    private var choicesShown: List<Pair<String, String>> = emptyList()
     private lateinit var memoCard: LinearLayout
     private lateinit var memoText: TextView
     private lateinit var memoError: TextView
@@ -92,7 +94,7 @@ class AskActivity : Activity() {
     private var wasRunning = false
     // An intent that arrived while this sheet was about to be rebuilt for a new look; the rebuilt sheet handles it instead.
     private var replay = false
-    private var pendingPrompt: String? = null
+    private var pendingPrompt: Agent.Retry? = null
     private var askedNotify = false
     private var pendingListen = false
     private var approveShown = 0L
@@ -102,16 +104,29 @@ class AskActivity : Activity() {
     private var approveFor = ""
     private var readAll = false
     private var assisted = false
+    @Volatile
     private var resumed = false
     private var trouble: Trouble? = null
     private var troubleLine = ""
     private var troubleFix: (() -> Unit)? = null
+    // What the primary button under the state does: the trouble's fix, or Try again after a task that couldn't be done.
+    private var fixGo: (() -> Unit)? = null
+
+    // A Try again tapped while another task runs: the sheet shows that task and says the retry has to wait.
+    private var busy = false
     private var troubleGone: () -> Boolean = { false }
     private var chipsWanted = false
     private var chipsFor = ""
     private var loud = false
     private var armed = ""
     private var roseAt = 0L
+    private var sentAt = 0L
+    // An addition that couldn't join the run stays in the field, and the line under the title says so.
+    private var missed = false
+    // Text put in the field by the sheet itself (a draft coming back, words heard) is not the user typing.
+    private var restoring = false
+    // Listening that began mid-run; if the run ends first, the words wait in the field rather than start a new task.
+    private var heardInRun = false
 
     private val closer = {
         runOnUiThread { finish() }
@@ -132,6 +147,7 @@ class AskActivity : Activity() {
         window.setGravity(Gravity.BOTTOM)
         setFinishOnTouchOutside(true)
         setContentView(build())
+        sheets += this
         showResult = savedInstanceState?.getBoolean(STATE_RESULT) ?: (intent?.getBooleanExtra(EXTRA_RESULT, false) == true)
         wasRunning = savedInstanceState?.getBoolean(STATE_RUNNING) ?: Agent.running
         assisted = fromAssistant(intent)
@@ -178,6 +194,11 @@ class AskActivity : Activity() {
         if (Look.stale(this)) return recreate()
         resumed = true
         showing = true
+        // What the user was writing survives a sheet that closed or was replaced, and the end of the run it was meant for.
+        if (field.text.isEmpty() && draft.isNotEmpty()) put(draft)
+        // The power button opens the sheet in the assistant's own task, so a question or an answer started from the app opens a
+        // second one over it; the one underneath would keep showing what it last drew, such as a question already answered.
+        sheets.filter { it !== this }.forEach { it.finish() }
         resumedAt = SystemClock.elapsedRealtime()
         Agent.onChange = { runOnUiThread { render() } }
         Agent.sheet = Agent.Sheet(userOpened = Agent.running, close = closer)
@@ -207,6 +228,8 @@ class AskActivity : Activity() {
         super.onPause()
         Agent.onChange = null
         Agent.sheet = null
+        Agent.typing(false)
+        draft = field.text.toString()
         resumed = false
         showing = false
         rendered = false
@@ -215,10 +238,13 @@ class AskActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
+        // Closing the sheet closes its answer too.
+        if (!isChangingConfigurations) Speaker.stop(this)
         if (assisted && !awake() && !Agent.running && !Agent.waiting && Agent.proposal() == null && Agent.memory() == null) finish()
     }
 
     override fun onDestroy() {
+        sheets -= this
         stopMic()
         super.onDestroy()
     }
@@ -230,18 +256,19 @@ class AskActivity : Activity() {
 
         steps = Steps(this)
         stopBtn = button("stop", Btn.LINE, R.drawable.ic_stop) {
-            // Stop takes the mic's place when a spoken task starts, so a tap meant for the mic must not end the run.
-            if (SystemClock.uptimeMillis() - stopShown >= 1500) { Agent.stop(this); render() }
+            // Stop appears as a spoken task starts, so a tap meant for something else must not end the run.
+            if (!Agent.running) { Speaker.stop(this); render() }
+            else if (SystemClock.uptimeMillis() - stopShown >= 1500) { Agent.stop(this); render() }
         }
 
-        question = text(Look.Type.QUESTION)
+        question = text(Type.text18, "", Look.ink, Weight.strong)
         // About six lines tall, so a long question scrolls inside its card and never pushes the slide or "no" off screen.
         questionScroll = object : ScrollView(this) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
                 super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(question.lineHeight * 6, View.MeasureSpec.AT_MOST))
         }.apply {
             isVerticalFadingEdgeEnabled = true
-            setFadingEdgeLength(dp(28f))
+            setFadingEdgeLength(dp(Space.s24))
             isScrollbarFadingEnabled = false
             defaultFocusHighlightEnabled = false
             addView(question)
@@ -249,43 +276,44 @@ class AskActivity : Activity() {
         }
         question.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> checkRead() }
         readHint = row {
-            addView(glyph(R.drawable.ic_chev, Look.ember).apply { rotation = 90f }, lp(dp(16f), dp(16f)) { marginEnd = dp(4f) })
-            addView(text(Look.Type.CAPTION, "scroll to read it all", Look.ember, 600))
+            addView(glyph(R.drawable.ic_chev, Look.ember).apply { rotation = 90f }, lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s4) })
+            addView(text(Type.text14, "scroll to read it all", Look.ember, Weight.strong))
         }
         sourceIcon = glyph(R.drawable.ic_clock, Look.soft)
-        source = text(Look.Type.CAPTION, "", Look.soft).apply {
+        source = text(Type.text14, "", Look.soft).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
         askCard = column {
-            background = box(Look.peach, 22f)
-            setPadding(dp(18f), dp(16f), dp(18f), dp(16f))
+            background = box(Look.peach, Radius.card)
+            setPadding(dp(Space.s16), dp(Space.s16), dp(Space.s16), dp(Space.s16))
             // A focused scroller would carry its own ring along as it scrolls, so the card wears it.
             setAddStatesFromChildren(true)
-            ring(22f)
+            ring(Radius.card)
             addView(questionScroll)
-            addView(readHint, lp { topMargin = dp(6f) })
+            addView(readHint, lp { topMargin = dp(Space.s8) })
             addView(row {
-                addView(sourceIcon, lp(dp(16f), dp(16f)) { marginEnd = dp(6f) })
+                addView(sourceIcon, lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s8) })
                 addView(source, lp(0, WRAP_CONTENT, 1f))
-            }, lp { topMargin = dp(8f) })
+            }, lp { topMargin = dp(Space.s8) })
         }
         slide = Slide(this).apply { onYes = { decide(true) } }
         deny = button("no, don't", Btn.LINE) { decide(false) }
-        memoText = text(Look.Type.QUESTION)
+        choiceRow = row()
+        memoText = text(Type.text18, "", Look.ink, Weight.strong)
         memoCard = column {
-            background = box(Look.card, 22f)
-            setPadding(dp(18f), dp(16f), dp(18f), dp(16f))
+            background = box(Look.card, Radius.card)
+            setPadding(dp(Space.s16), dp(Space.s16), dp(Space.s16), dp(Space.s16))
             addView(memoText)
-            memoError = text(Look.Type.CAPTION, "", Look.ember).apply { visibility = View.GONE }
-            addView(memoError, lp { topMargin = dp(8f) })
+            memoError = text(Type.text14, "", Look.ember).apply { visibility = View.GONE }
+            addView(memoError, lp { topMargin = dp(Space.s8) })
         }
         memoButtons = row {
-            addView(button("don't save", Btn.LINE) { keepMemo(false) }.apply { filterTouchesWhenObscured = true }, lp(0, WRAP_CONTENT, 1f) { marginEnd = dp(5f) })
-            addView(button("save", Btn.PRIMARY) { keepMemo(true) }.apply { filterTouchesWhenObscured = true }, lp(0, WRAP_CONTENT, 1f) { marginStart = dp(5f) })
+            addView(button("don't save", Btn.LINE) { keepMemo(false) }.apply { filterTouchesWhenObscured = true }, lp(0, WRAP_CONTENT, 1f) { marginEnd = dp(Space.s12) })
+            addView(button("save", Btn.PRIMARY) { keepMemo(true) }.apply { filterTouchesWhenObscured = true }, lp(0, WRAP_CONTENT, 1f))
         }
 
-        result = text(Look.Type.LEAD).apply {
+        result = text(Type.text18).apply {
             maxLines = 8
             // Focusable through its movement method, so keys can scroll a long answer.
             movementMethod = ScrollingMovementMethod()
@@ -294,8 +322,8 @@ class AskActivity : Activity() {
         // Wears the answer's focus ring, which would scroll with the text, a little clear of it.
         resultBox = FrameLayout(this).apply {
             setAddStatesFromChildren(true)
-            setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
-            ring(20f)
+            setPadding(dp(Space.s12), dp(Space.s8), dp(Space.s12), dp(Space.s8))
+            ring(Radius.inner)
             addView(result)
         }
 
@@ -306,11 +334,11 @@ class AskActivity : Activity() {
             clipToPadding = false
             addView(chipRow)
         }
-        fix = button("set me up", Btn.PRIMARY) { troubleFix?.invoke() }
+        fix = button("set me up", Btn.PRIMARY) { if (!settling()) fixGo?.invoke() }
 
         field = EditText(this).apply {
             hint = "ask me anything…"
-            Look.type(this, Look.Type.LABEL, 400)
+            Look.type(this, Type.text16)
             setTextColor(Look.ink)
             setHintTextColor(Look.soft)
             background = null
@@ -318,7 +346,12 @@ class AskActivity : Activity() {
             defaultFocusHighlightEnabled = false
             imeOptions = EditorInfo.IME_ACTION_SEND
             inputType = EditorInfo.TYPE_CLASS_TEXT or EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES or EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT
-            setPadding(dp(20f), 0, dp(8f), 0)
+            setPadding(dp(Space.s24), 0, dp(Space.s8), 0)
+            // A tap on the field mid-run holds the agent's next tap too, so the sheet stays while the keyboard comes up.
+            setOnTouchListener { _, e ->
+                if (e.actionMasked == MotionEvent.ACTION_DOWN && Agent.running) Agent.typing(true)
+                false
+            }
             setOnEditorActionListener { _, id, e ->
                 val enter = id == EditorInfo.IME_ACTION_SEND || (e?.keyCode == KeyEvent.KEYCODE_ENTER && e.action == KeyEvent.ACTION_DOWN)
                 enter.also { if (it) send(text.toString()) }
@@ -328,19 +361,25 @@ class AskActivity : Activity() {
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 // Typing ends listening, or the recogniser's result would replace the typed words and send them.
                 override fun afterTextChanged(s: Editable?) {
+                    if (restoring) return renderAction()
+                    missed = false
                     if (listening && !s.isNullOrEmpty()) {
                         stopMic()
                         head.eye.hear(-2f)
                         render()
                     } else renderAction()
+                    Agent.typing(Agent.running && !s.isNullOrBlank())
                 }
             })
         }
         action = ImageButton(this).apply {
             defaultFocusHighlightEnabled = false
-            scaleType = ImageView.ScaleType.CENTER
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            val pad = dp((Size.round - Size.icon) / 2f)
+            setPadding(pad, pad, pad, pad)
             setOnClickListener {
-                if (settling()) return@setOnClickListener
+                // A second tap on send lands on the mic that replaces it; it mustn't start listening.
+                if (settling() || SystemClock.uptimeMillis() - sentAt < 800) return@setOnClickListener
                 val t = field.text.toString()
                 when {
                     t.isNotBlank() -> send(t)
@@ -352,43 +391,45 @@ class AskActivity : Activity() {
         val input = LinearLayout(this).apply {
             inputRow = this
             gravity = Gravity.CENTER_VERTICAL
-            background = Look.pill(Look.well, dp(28f).toFloat())
-            setPadding(0, dp(6f), dp(6f), dp(6f))
-            clipToPadding = false
-            addView(field, LinearLayout.LayoutParams(0, dp(44f), 1f))
-            // A Tangerine ring on the Tangerine button would not show, so it circles the button with a gap, in the bar's padding.
+            // The same bar as Home's dock: a 64 pill holding a 48 round button.
+            background = Look.pill(Look.well, dp(Radius.pill(Size.input)).toFloat())
+            // A Tangerine ring on the Tangerine button would not show, so it circles the button with a gap, at the bar's edge.
+            addView(field, LinearLayout.LayoutParams(0, dp(Size.input), 1f))
             addView(FrameLayout(this@AskActivity).apply {
                 setAddStatesFromChildren(true)
-                ring(28f)
-                addView(action, FrameLayout.LayoutParams(dp(44f), dp(44f), Gravity.CENTER))
-            }, LinearLayout.LayoutParams(dp(56f), dp(56f)).apply { setMargins(0, -dp(6f), -dp(6f), -dp(6f)) })
+                ring(Radius.pill(Size.input))
+                addView(action, FrameLayout.LayoutParams(dp(Size.round), dp(Size.round), Gravity.CENTER))
+            }, LinearLayout.LayoutParams(dp(Size.input), dp(Size.input)))
         }
 
-        val grabber = View(this).apply { background = Look.pill(Look.line, dp(2f).toFloat()) }
+        val grabber = View(this).apply { background = Look.pill(Look.line, dp(Radius.pill(Space.s4)).toFloat()) }
         val handle = FrameLayout(this).apply {
-            addView(grabber, FrameLayout.LayoutParams(dp(36f), dp(4f), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = dp(10f) })
+            addView(grabber, FrameLayout.LayoutParams(dp(Space.s32), dp(Space.s4), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = dp(Space.s12) })
             setOnTouchListener { _, e -> swipe(e) }
         }
         home = round(R.drawable.ic_home, "open mitten") { if (!settling()) openHome() }
         // Everything under the Head, so a change of state can move it as one piece while the Head stays put.
         block = column {
-            addView(steps, lp { topMargin = dp(20f) })
-            addView(askCard, lp { topMargin = dp(20f) })
-            addView(memoCard, lp { topMargin = dp(20f) })
-            addView(resultBox, lp { topMargin = dp(10f); bottomMargin = -dp(8f); marginStart = -dp(12f); marginEnd = -dp(12f) })
-            addView(chips, lp { topMargin = dp(11f); bottomMargin = -dp(5f) })
-            addView(slide, lp { topMargin = dp(14f) })
-            addView(deny, lp { topMargin = dp(10f) })
-            addView(memoButtons, lp { topMargin = dp(16f) })
-            addView(stopBtn, lp { topMargin = dp(14f) })
-            addView(fix, lp { topMargin = dp(20f) })
-            addView(input, lp { topMargin = dp(16f) })
+            // The answer's box and the chips' touch targets reach past what they draw, so their margins take that back.
+            val chipBleed = dp((Size.touch - Size.chip) / 2f)
+            addView(steps, lp { topMargin = dp(Space.s24) })
+            addView(askCard, lp { topMargin = dp(Space.s24) })
+            addView(memoCard, lp { topMargin = dp(Space.s24) })
+            addView(resultBox, lp { topMargin = dp(Space.s8); bottomMargin = -dp(Space.s8); marginStart = -dp(Space.s12); marginEnd = -dp(Space.s12) })
+            addView(chips, lp { topMargin = dp(Space.s16) - chipBleed; bottomMargin = -chipBleed })
+            addView(slide, lp { topMargin = dp(Space.s16) })
+            addView(choiceRow, lp { topMargin = dp(Space.s16) })
+            addView(deny, lp { topMargin = dp(Space.s12) })
+            addView(memoButtons, lp { topMargin = dp(Space.s16) })
+            addView(stopBtn, lp { topMargin = dp(Space.s16) })
+            addView(fix, lp { topMargin = dp(Space.s24) })
+            addView(input, lp { topMargin = dp(Space.s16) })
         }
         sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = Look.sheet(this@AskActivity)
-            setPadding(dp(24f), 0, dp(24f), dp(28f))
-            addView(handle, LinearLayout.LayoutParams(MATCH_PARENT, dp(32f)))
+            setPadding(dp(Space.s24), 0, dp(Space.s24), dp(Space.s24))
+            addView(handle, LinearLayout.LayoutParams(MATCH_PARENT, dp(Space.s32)))
             addView(head.view)
             addView(block)
             // The answer's focus ring reaches into this padding.
@@ -403,7 +444,7 @@ class AskActivity : Activity() {
         // The sheet and its home button move as one layer, so a growing sheet never leaves the button behind.
         pane = FrameLayout(this).apply {
             addView(sheet)
-            addView(home, FrameLayout.LayoutParams(dp(48f), dp(48f), Gravity.TOP or Gravity.END).apply { topMargin = dp(8f); rightMargin = dp(10f) })
+            addView(home, FrameLayout.LayoutParams(dp(Size.round), dp(Size.round), Gravity.TOP or Gravity.END).apply { topMargin = dp(Space.s16); rightMargin = dp(Space.s16) })
         }
         return pane
     }
@@ -413,7 +454,7 @@ class AskActivity : Activity() {
         if (settling()) return true
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> swipeFrom = e.rawY
-            MotionEvent.ACTION_MOVE -> if (swipeFrom >= 0 && swipeFrom - e.rawY >= dp(48f)) {
+            MotionEvent.ACTION_MOVE -> if (swipeFrom >= 0 && swipeFrom - e.rawY >= dp(Space.s48)) {
                 swipeFrom = -1f
                 openHome()
             }
@@ -428,8 +469,29 @@ class AskActivity : Activity() {
         finish()
     }
 
-    // Only Mitten's own pages know the key, so no other app can open the sheet listening or with words in it.
+    // Only Mitten's own pages know the key, and only Try again's notification or page holds a nonce, so no other app can
+    // open the sheet listening, with words in it, or starting a task.
     private fun fromApp(i: Intent?) {
+        val nonce = i?.getStringExtra(EXTRA_RETRY)
+        if (nonce != null) {
+            // The agent's own tap in the shade must not start work; nothing is spent, so the user's own tap still works.
+            if (!Agent.userTap()) {
+                Log.i(TAG, "try again ignored right after injected input")
+                return
+            }
+            val nid = i.getIntExtra(EXTRA_NOTIFICATION, -1)
+            val prompt = i.getStringExtra(EXTRA_PROMPT).orEmpty()
+            val source = RunSource.entries.firstOrNull { it.name == i.getStringExtra(EXTRA_SOURCE) }
+            val r = Agent.Retry(prompt, i.getStringExtra(EXTRA_TEXT) ?: prompt, i.getStringExtra(EXTRA_ORIGIN), i.getBooleanExtra(EXTRA_TRUSTED, false), source)
+            // Posted so it starts after onResume, as a task sent from an open sheet does. Each nonce starts one run; one that
+            // couldn't start (busy, setup) keeps its nonce and its notification.
+            if (prompt.isNotBlank()) sheet.post {
+                if (!Prefs.takeRetry(this, nonce)) Log.i(TAG, "try again already used")
+                else if (start(r)) Agent.cancel(this, nid)
+                else Prefs.keepRetry(this, nonce)
+            }
+            return
+        }
         if (i?.getStringExtra(EXTRA_APP) != MittenActivity.KEY) return
         when (i.getStringExtra(EXTRA_OPEN)) {
             OPEN_LISTEN -> if (!Agent.running && awake()) autoListen()
@@ -474,7 +536,7 @@ class AskActivity : Activity() {
     private fun loudLine(on: Boolean) {
         if (on == loud) return
         loud = on
-        if (on) Look.type(head.line, Look.Type.HEAD, 500, Look.ink) else Look.type(head.line, Look.Type.BODY, color = Look.soft)
+        if (on) Look.type(head.line, Type.text20, color = Look.ink) else Look.type(head.line, Type.text16, color = Look.soft)
     }
 
     // What the open question is about; an answer meant for one question must never land on the next.
@@ -491,6 +553,7 @@ class AskActivity : Activity() {
         rendered = true
         wasRunning = Agent.running
         val running = Agent.running
+        if (!running) busy = false
         val proposal = if (!running) Agent.proposal() else null
         val memo = Agent.memory()
         var memoVisible = false
@@ -506,6 +569,12 @@ class AskActivity : Activity() {
         loudLine(false)
         // TalkBack reading the title aloud while the mic is open would be heard as the task.
         head.title.accessibilityLiveRegion = if (listening) View.ACCESSIBILITY_LIVE_REGION_NONE else View.ACCESSIBILITY_LIVE_REGION_POLITE
+        // A question outranks the mic: it can't be answered by voice, and words heard so far wait in the field.
+        if (Agent.waiting && listening) {
+            val kept = heard
+            stopMic()
+            if (kept.isNotBlank() && field.text.isEmpty()) put(kept)
+        }
         when {
             listening -> {
                 state = "listening"
@@ -513,18 +582,24 @@ class AskActivity : Activity() {
                 head.title.say("listening…")
                 loudLine(heard.isNotBlank())
                 head.line.text = heard.ifBlank { "go ahead, i'm all ears." }
+                // Listening for an addition mid-run, the run's steps and stop stay in reach.
+                if (running) {
+                    steps.show(Agent.steps)
+                    stepsVisible = true
+                    stopVisible = true
+                }
             }
             Agent.waiting -> {
                 state = "waiting"
                 head.eye.mood = PebbleView.Mood.ASKING
-                head.title.say("can i go ahead?")
+                head.title.say(Agent.title ?: "can i go ahead?")
                 head.line.text = "i've stopped until you say."
-                question.say(Agent.question)
+                question.say(linkShown(Agent.question))
                 val (icon, from) = origin()
                 sourceIcon.setImageResource(icon)
                 source.text = from
                 slideLabel = "slide to say yes"
-                deny.relabel("no, don't")
+                deny.relabel(if (Agent.choices.isEmpty()) "no, don't" else "cancel")
                 approveVisible = true
             }
             memo != null && !running -> {
@@ -551,8 +626,12 @@ class AskActivity : Activity() {
                 state = "running"
                 trouble = null
                 head.eye.mood = PebbleView.Mood.WORKING
-                head.title.say(if (Agent.stopped) "stopping…" else "on it.")
-                head.line.text = "“${Agent.task}”"
+                head.title.say(if (Agent.stopped) "stopping…" else if (busy) "still on this one." else "on it.")
+                head.line.text = when {
+                    busy -> "try again once “${Agent.task}” is done."
+                    missed && Agent.inApp -> "i couldn't add that to the task. it's still below."
+                    else -> "“${Agent.task}”"
+                }
                 steps.show(Agent.steps)
                 stepsVisible = true
                 stopVisible = true
@@ -574,31 +653,47 @@ class AskActivity : Activity() {
                     else -> "open settings"
                 })
                 fixVisible = troubleFix != null
+                fixGo = troubleFix
             }
             showResult && Agent.result.isNotEmpty() -> {
                 state = "result"
                 answerShown()
                 Agent.answerSeen(this)
-                val stopped = Agent.result.startsWith("Stopped")
-                head.eye.mood = if (Agent.resultOk) PebbleView.Mood.HAPPY else PebbleView.Mood.IDLE
+                val stopped = Agent.outcome == RunOutcome.STOPPED
+                val failed = Agent.outcome == RunOutcome.DIDNT_FINISH
+                head.eye.mood = when {
+                    Agent.resultOk -> PebbleView.Mood.HAPPY
+                    failed -> PebbleView.Mood.SORRY
+                    else -> PebbleView.Mood.IDLE
+                }
                 head.title.say(when {
                     Agent.resultOk -> "done."
                     stopped -> "stopped."
-                    else -> "that didn't finish."
+                    else -> "i couldn't do it."
                 })
                 head.line.text = "“${Agent.task}”"
+                val fresh = shownState != "result" || result.text.toString() != Agent.result
                 result.text = Agent.result
+                // With a movement method a TextView keeps its scroll across new text, so an answer would open where the
+                // last one was scrolled to: blank when it's shorter.
+                if (fresh) result.scrollTo(0, 0)
                 resultVisible = true
-                // Only a task the user started here gets a retry; a one-time task, routine or rule decides its own runs.
-                val mine = Agent.task == asked
+                // A stopped task starts over only if the user started it here; one that couldn't be done can always be tried again.
+                // A Try again of a routine or rule is still that routine's or rule's run, so it isn't "mine".
+                val mine = Agent.task == asked && Agent.userTask
                 val run = Agent.logId
                 val what = run?.let { id -> listOf(Chip("what did you do?", R.drawable.ic_list) { openHome(MittenActivity.Page.RUN, id) }) }.orEmpty()
                 chipList = when {
                     Agent.resultOk && mine -> listOf(Chip("do this every day", R.drawable.ic_clock) { fill(everyDay(Agent.task)) })
-                    Agent.resultOk || !mine -> emptyList()
-                    stopped -> listOf(Chip("start over") { send(Agent.task) })
-                    else -> listOf(Chip("try again") { send(Agent.task) })
+                    stopped && mine -> listOf(Chip("start over") { send(Agent.task) })
+                    else -> emptyList()
                 } + what
+                val again = if (failed) run?.let { Agent.retryFor(it) } else null
+                if (again != null) {
+                    fix.relabel("try again")
+                    fixGo = { start(again) }
+                    fixVisible = true
+                }
                 resting = true
             }
             oops -> {
@@ -618,8 +713,11 @@ class AskActivity : Activity() {
                 resting = true
             }
         }
+        // An answer being read out can be stopped from whatever the sheet shows next.
+        if (Speaker.speaking && !running) stopVisible = true
         home.visibility = if (resting) View.VISIBLE else View.GONE
-        head.title.setPadding(0, 0, if (resting) dp(36f) else 0, 0)
+        // Clear of the home button, which reaches this far past the sheet's padding.
+        head.title.setPadding(0, 0, if (resting) dp(Space.s16 + Size.round - Space.s24) else 0, 0)
         if (justStarted) stopShown = SystemClock.uptimeMillis()
         steps.visibility = if (stepsVisible) View.VISIBLE else View.GONE
         // The next run starts from an empty list, not from where the last one left off.
@@ -656,12 +754,24 @@ class AskActivity : Activity() {
         memoCard.visibility = if (memoVisible) View.VISIBLE else View.GONE
         memoButtons.visibility = memoCard.visibility
         askCard.visibility = if (approveVisible) View.VISIBLE else View.GONE
-        slide.visibility = askCard.visibility
+        val picks = if (approveVisible && Agent.waiting) Agent.choices else emptyList()
+        if (picks != choicesShown) {
+            choicesShown = picks
+            choiceRow.removeAllViews()
+            // Saving is a button, not a slide; the last choice is the primary one.
+            picks.forEachIndexed { i, (answer, label) ->
+                val b = button(label, if (i == picks.lastIndex) Btn.PRIMARY else Btn.LINE) { choose(answer) }.apply { filterTouchesWhenObscured = true }
+                choiceRow.addView(b, lp(0, WRAP_CONTENT, 1f) { if (i > 0) marginStart = dp(Space.s12) })
+            }
+        }
+        choiceRow.visibility = if (picks.isEmpty()) View.GONE else View.VISIBLE
+        slide.visibility = if (approveVisible && picks.isEmpty()) View.VISIBLE else View.GONE
         deny.visibility = askCard.visibility
         resultBox.visibility = if (resultVisible) View.VISIBLE else View.GONE
         fix.visibility = if (fixVisible) View.VISIBLE else View.GONE
-        // Mid-run or mid-question the only useful controls are stop and yes/no; a new task here would just be refused.
-        inputRow.visibility = if ((running || approveVisible || memoVisible) && !listening) View.GONE else View.VISIBLE
+        // Mid-question the only useful controls are yes and no. Mid-run the field stays under stop, so more words can go to
+        // the built-in engine's run; Termux's can't take them.
+        inputRow.visibility = if ((approveVisible || memoVisible || running && !Agent.inApp) && !listening) View.GONE else View.VISIBLE
         setChips(chipList)
         renderAction()
         if (state != shownState) {
@@ -675,15 +785,15 @@ class AskActivity : Activity() {
         shownState = state
     }
 
-    // A new state's block rises 12 dp into place as it fades in, and a sheet that grows rises to its new height.
+    // A new state's block rises into place as it fades in, and a sheet that grows rises to its new height.
     // A sheet that shrinks drops at once: its window is only as tall as what it shows.
     private fun changed(animate: Boolean) {
         if (!animate || !ValueAnimator.areAnimatorsEnabled() || !sheet.isLaidOut) return
         val was = sheet.height
         block.animate().cancel()
         block.alpha = 0f
-        block.translationY = dp(12f).toFloat()
-        block.animate().alpha(1f).translationY(0f).setDuration(Look.MOVE).setInterpolator(Look.move())
+        block.translationY = dp(Motion.rise).toFloat()
+        block.animate().alpha(1f).translationY(0f).setDuration(Motion.spring).setInterpolator(Motion.spring())
         sheet.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 sheet.viewTreeObserver.removeOnPreDrawListener(this)
@@ -691,7 +801,8 @@ class AskActivity : Activity() {
                 if (grew <= 0) return true
                 pane.animate().cancel()
                 pane.translationY = grew.toFloat()
-                pane.animate().translationY(0f).setDuration(Look.MOVE).setInterpolator(Look.move())
+                // The sheet sits on the bottom edge; a spring's overshoot would show a gap under it.
+                pane.animate().translationY(0f).setDuration(Motion.slow).setInterpolator(Motion.ease())
                 return true
             }
         })
@@ -721,7 +832,7 @@ class AskActivity : Activity() {
         stopFaded = stopShown
         stopBtn.animate().cancel()
         stopBtn.alpha = 0.45f
-        stopBtn.animate().alpha(1f).setStartDelay(left).setDuration(Look.QUICK).start()
+        stopBtn.animate().alpha(1f).setStartDelay(left).setDuration(Motion.fast).setInterpolator(Motion.ease()).start()
     }
 
     private fun origin(): Pair<Int, String> = when {
@@ -762,7 +873,7 @@ class AskActivity : Activity() {
             chipsFor = key
             chipRow.removeAllViews()
             list.orEmpty().forEach { c ->
-                chipRow.addView(chip(c.label, c.icon) { if (!settling()) c.go() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(48f)).apply { marginEnd = dp(8f) })
+                chipRow.addView(chip(c.label, c.icon) { if (!settling()) c.go() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(Size.touch)).apply { marginEnd = dp(Space.s8) })
             }
         }
     }
@@ -778,15 +889,24 @@ class AskActivity : Activity() {
         val age = now - (i?.getLongExtra(EXTRA_AT, 0L) ?: 0L)
         val sincePresent = now - Agent.presentAt
         val awake = awake()
+        // Both windows are unmeasured guesses; the log line below is there to tune them on a PIN-locked phone.
         val ok = awake && age < 2000 && sincePresent > 1500
         Log.i(TAG, "assist age=${age}ms sincePresent=${sincePresent}ms awake=$awake listen=$ok")
         return ok
+    }
+
+    private fun put(text: String) {
+        restoring = true
+        field.setText(text)
+        field.setSelection(field.text.length)
+        restoring = false
     }
 
     // cancel() leaves Google's recogniser recording for seconds; destroy() closes the mic.
     private fun stopMic() {
         recognizer?.destroy()
         recognizer = null
+        if (listening) Agent.typing(false)
         listening = false
     }
 
@@ -802,6 +922,15 @@ class AskActivity : Activity() {
         render()
         // A yes the agent refused (too soon after its own input, or behind the lock screen) leaves the question open: offer the slide again.
         if (yes) slide.postDelayed({ if (askCard.visibility == View.VISIBLE && approvalKey() == approveFor) slide.arm(armed) }, 1000)
+    }
+
+    private fun choose(answer: String) {
+        if (System.currentTimeMillis() - approveShown < 700) return
+        if (approvalKey() != approveFor) return render()
+        if (!readAll) return
+        Agent.sheet = Agent.Sheet(userOpened = false, close = closer)
+        if (Agent.waiting) Agent.answer(this, answer)
+        render()
     }
 
     private fun keepMemo(save: Boolean) {
@@ -824,14 +953,18 @@ class AskActivity : Activity() {
                 else -> R.drawable.ic_mic
             },
         )
-        action.background = Look.pill(if (accent) Look.accent else Look.ink, dp(22f).toFloat())
+        action.background = Look.pill(if (accent) Look.accent else Look.ink, dp(Radius.pill(Size.round)).toFloat())
         action.imageTintList = ColorStateList.valueOf(if (accent) Look.face else Look.paper)
         action.contentDescription = when {
             typed -> "send"
             listening -> "stop listening"
             else -> "talk"
         }
-        field.hint = if (listening) "or type it…" else "ask me anything…"
+        field.hint = when {
+            listening -> "or type it…"
+            Agent.running -> "add to this task…"
+            else -> "ask me anything…"
+        }
         chips.visibility = if (chipsWanted && !typed) View.VISIBLE else View.GONE
     }
 
@@ -861,6 +994,8 @@ class AskActivity : Activity() {
             return
         }
         hideKeyboard()
+        // The mic would hear the answer being read out as the next task.
+        Speaker.stop(this)
         recognizer?.destroy()
         recognizer = SpeechRecognizer.createSpeechRecognizer(this, service).apply {
             setRecognitionListener(object : RecognitionListener {
@@ -871,6 +1006,7 @@ class AskActivity : Activity() {
                 override fun onEndOfSpeech() {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onPartialResults(partial: Bundle?) {
+                    if (Agent.running) Agent.typing(true)
                     words(partial)?.let { heard = it; render() }
                 }
                 override fun onResults(results: Bundle?) {
@@ -878,12 +1014,18 @@ class AskActivity : Activity() {
                     val said = words(results).orEmpty().ifBlank { heard }
                     head.eye.hear(-2f)
                     if (said.isBlank()) { oops = true; render(); return }
+                    if (heardInRun && !Agent.running) {
+                        Agent.typing(false)
+                        put(said)
+                        return render()
+                    }
                     field.setText(said)
                     // A mic left open in a pocket must not start a run on its own.
-                    if (awake() && resumed) send(said) else render()
+                    if (awake() && resumed) send(said, voice = true) else render()
                 }
                 override fun onError(error: Int) {
                     listening = false
+                    Agent.typing(false)
                     head.eye.hear(-2f)
                     oops = true
                     render()
@@ -892,9 +1034,11 @@ class AskActivity : Activity() {
         }
         heard = ""
         oops = false
-        showResult = false
+        if (!Agent.running) showResult = false
         trouble = null
         listening = true
+        heardInRun = Agent.running
+        Agent.typing(Agent.running)
         render()
         recognizer?.startListening(
             Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -920,47 +1064,90 @@ class AskActivity : Activity() {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(field.windowToken, 0)
     }
 
-    private fun send(text: String) {
+    private fun send(text: String, voice: Boolean = false) {
         val prompt = text.trim()
         if (prompt.isEmpty()) return
+        if (listening) stopMic()
+        // Mid-run, the words join the task under way; the model reads them before its next step.
+        if (Agent.running) {
+            if (!Agent.follow(this, prompt, voice)) {
+                missed = true
+                return render()
+            }
+            Agent.typing(false)
+            sentAt = SystemClock.uptimeMillis()
+            draft = ""
+            field.setText("")
+            hideKeyboard()
+            render()
+            return
+        }
+        // Only words sent from the field clear it; a Try again leaves the user's draft alone.
+        if (start(Agent.Retry(prompt, prompt, null, interactive = true), voice)) clearSent(prompt)
+    }
+
+    private fun clearSent(prompt: String) {
+        if (field.text.toString().trim() != prompt) return
+        draft = ""
+        field.setText("")
+    }
+
+    // After a permission dialog, a task that was typed is still in the field; a Try again's never is.
+    private fun startPending(p: Agent.Retry) {
+        if (start(p) && p.origin == null && p.interactive) clearSent(p.prompt.trim())
+    }
+
+    // A task typed here, or a Try again: a rule's or routine's run comes back with its own words, origin and trust,
+    // and only "watched" changes, since the user is here to see it.
+    private fun start(r: Agent.Retry, voice: Boolean = false): Boolean {
+        val prompt = r.prompt
+        val task = r.display.trim().ifEmpty { prompt }
+        // A Try again while another task runs must not join it as added words: the sheet says it has to wait.
+        if (Agent.running) {
+            hideKeyboard()
+            busy = true
+            render()
+            return false
+        }
         val at = SystemClock.elapsedRealtime()
         if (listening) stopMic()
         if (Checks.blocking(this) != null) {
             hideKeyboard()
             setupFailed()
             render()
-            return
+            return false
         }
         if (!Prefs.inApp(this) && checkSelfPermission(Agent.RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
-            pendingPrompt = prompt
+            pendingPrompt = r
             requestPermissions(arrayOf(Agent.RUN_PERMISSION), REQ_RUN)
-            return
+            return false
         }
         // Android 13+ hides the Stop button and every question until notifications are allowed.
         // The run waits for the answer, so the permission dialog never sits over a screen the agent is driving.
         if (!askedNotify && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             askedNotify = true
-            pendingPrompt = prompt
+            pendingPrompt = r
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
-            return
+            return false
         }
         AgentLoop.submitAt = at
-        val error = Agent.run(this, prompt, prompt, interactive = true)
+        val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, voice = voice)
         if (error != null) {
             Log.w(TAG, "could not start: $error")
             hideKeyboard()
             if (Checks.blocking(this) != null) setupFailed()
             else fail(Trouble.START, ENGINE_LINE) { openHome(MittenActivity.Page.SETTINGS) }
             render()
-            return
+            return false
         }
-        asked = prompt
+        asked = task
         trouble = null
         Agent.sheet = Agent.Sheet(userOpened = false, close = closer)
-        field.setText("")
+        sentAt = SystemClock.uptimeMillis()
         hideKeyboard()
         oops = false
         render()
+        return true
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -970,7 +1157,7 @@ class AskActivity : Activity() {
                 val p = pendingPrompt ?: return
                 pendingPrompt = null
                 if (granted) {
-                    send(p)
+                    startPending(p)
                 } else {
                     fail(Trouble.START, "i need your ok to use my engine.", { checkSelfPermission(Agent.RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED }) {
                         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
@@ -981,7 +1168,7 @@ class AskActivity : Activity() {
             REQ_NOTIFY -> {
                 val p = pendingPrompt ?: return
                 pendingPrompt = null
-                send(p)
+                startPending(p)
             }
             REQ_MIC -> {
                 if (pendingListen && granted) listen()
@@ -998,6 +1185,17 @@ class AskActivity : Activity() {
         }
     }
 
+    // A link question's domain line is what the user must check, so it stands out; a link whose site can't be seen has none.
+    private fun linkShown(q: String): CharSequence {
+        val r = Gate.domainLine(q) ?: return q
+        return android.text.SpannableString(q).apply {
+            val flags = android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            // The question is already at emphasis weight, so the line stands out by one type step and colour, not a third weight.
+            setSpan(android.text.style.RelativeSizeSpan(Type.text20.size / Type.text18.size), r.first, r.last + 1, flags)
+            setSpan(android.text.style.ForegroundColorSpan(Look.ember), r.first, r.last + 1, flags)
+        }
+    }
+
     companion object {
         const val EXTRA_RESULT = "result"
         const val EXTRA_KEY = "key"
@@ -1007,6 +1205,12 @@ class AskActivity : Activity() {
         private const val EXTRA_APP = "app"
         private const val EXTRA_OPEN = "open"
         private const val EXTRA_TEXT = "text"
+        private const val EXTRA_RETRY = "retry"
+        private const val EXTRA_PROMPT = "prompt"
+        private const val EXTRA_ORIGIN = "origin"
+        private const val EXTRA_TRUSTED = "trusted"
+        private const val EXTRA_SOURCE = "source"
+        private const val EXTRA_NOTIFICATION = "notification"
         const val OPEN_LISTEN = "listen"
         const val OPEN_TYPE = "type"
         const val OPEN_FILL = "fill"
@@ -1022,10 +1226,19 @@ class AskActivity : Activity() {
         @Volatile
         private var asked: String? = null
 
+        // Agent.show() reads this from service threads.
+        private val sheets = java.util.concurrent.CopyOnWriteArrayList<AskActivity>()
+
+        // The field's text while no sheet shows it.
+        private var draft = ""
+
         // Whether the sheet is on screen, which Agent.sheet can't tell: Mitten's own pages set that too.
         @Volatile
         var showing = false
             private set
+
+        // On screen and staying: a sheet finishing or being rebuilt can't show what comes next, so a new one must open.
+        fun open() = showing && sheets.any { it.resumed && !it.isFinishing && !it.isChangingConfigurations }
 
         @Volatile
         var resumedAt = 0L
@@ -1038,5 +1251,10 @@ class AskActivity : Activity() {
             .putExtra(EXTRA_APP, MittenActivity.KEY).putExtra(EXTRA_OPEN, how).putExtra(EXTRA_TEXT, text)
 
         fun look(ctx: Context): Intent = Intent(ctx, AskActivity::class.java)
+
+        // The task goes in the intent, so Try again works even after this app was restarted; the nonce keeps other apps from starting a task this way.
+        fun retry(ctx: Context, r: Agent.Retry, notification: Int = -1): Intent = Intent(ctx, AskActivity::class.java)
+            .putExtra(EXTRA_RETRY, Prefs.retryNonce(ctx)).putExtra(EXTRA_PROMPT, r.prompt).putExtra(EXTRA_TEXT, r.display)
+            .putExtra(EXTRA_ORIGIN, r.origin).putExtra(EXTRA_TRUSTED, r.interactive).putExtra(EXTRA_SOURCE, r.source?.name).putExtra(EXTRA_NOTIFICATION, notification)
     }
 }

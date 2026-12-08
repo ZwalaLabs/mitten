@@ -1,11 +1,12 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # Reads and drives the phone's screen through the Mitten accessibility service.
 TOKEN=$(cat "$HOME/.phone_token" 2>/dev/null)
-call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -H "X-Phone: 3" -G "http://127.0.0.1:8765/$1" "${@:2}" || echo "error: Mitten is not reachable; is Mitten on in Accessibility settings?"; }
+call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -H "X-Phone: 5" -G "http://127.0.0.1:8765/$1" "${@:2}" || echo "error: Mitten is not reachable; is Mitten on in Accessibility settings?"; }
 case "${1:-}" in
   screen|apps|brief|ping) call "$1" ;;
   skill) call skill --data-urlencode "name=${2:-}" ;;
   tap) call tap --data-urlencode "sel=${2:-}" ;;
+  set) call set --data-urlencode "sel=${2:-}" --data-urlencode "to=${3:-}" ;;
   tapxy) call tapxy --data-urlencode "x=${2:-}" --data-urlencode "y=${3:-}" ;;
   longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "sel=${2:-}"; fi ;;
   type) if [ $# -ge 3 ]; then call type --data-urlencode "sel=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
@@ -18,23 +19,27 @@ case "${1:-}" in
   link) WAIT=200 call link --data-urlencode "url=${2:-}" ;;
   wait) if [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
-  ask) if [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else WAIT=200 call ask --data-urlencode "q=${*:2}"; fi ;;
-  when) a=(); k=; f=; c=; for x in "${@:2}"; do if [ "$k" = --from ]; then f=$x; k=; elif [ "$k" = --if ]; then c=$x; k=; elif [ "$x" = --from ] || [ "$x" = --if ]; then k=$x; else a+=("$x"); fi; done
-    WAIT=200 call when --data-urlencode "app=${a[0]:-}" --data-urlencode "match=${a[1]:-}" --data-urlencode "task=${a[*]:2}" --data-urlencode "from=$f" --data-urlencode "if=$c" ;;
+  ask) if [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ] || [ "$2" = delete ] || [ "$2" = link ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else WAIT=200 call ask --data-urlencode "q=${*:2}"; fi ;;
+  when) a=(); k=; f=; c=; s=; for x in "${@:2}"; do if [ "$k" = --from ]; then f=$x; k=; elif [ "$k" = --if ]; then c=$x; k=; elif [ "$x" = --from ] || [ "$x" = --if ]; then k=$x; elif [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done
+    WAIT=200 call when --data-urlencode "app=${a[0]:-}" --data-urlencode "match=${a[1]:-}" --data-urlencode "task=${a[*]:2}" --data-urlencode "from=$f" --data-urlencode "if=$c" --data-urlencode "say=$s" ;;
   saved) call saved ;;
   cancel) WAIT=200 call cancel --data-urlencode "id=${2:-}" ;;
   remember) call remember --data-urlencode "text=${*:2}" ;;
   # Old verbs, kept working but no longer taught.
   rules) call rules ;;
-  once) WAIT=200 call once --data-urlencode "when=${2:-}" --data-urlencode "task=${*:3}" ;;
-  every) WAIT=200 call every --data-urlencode "when=${2:-}" --data-urlencode "task=${*:3}" ;;
+  once|every) a=(); s=; for x in "${@:2}"; do if [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done
+    WAIT=200 call "$1" --data-urlencode "when=${a[0]:-}" --data-urlencode "task=${a[*]:1}" --data-urlencode "say=$s" ;;
   schedules) call schedules ;;
   unschedule) WAIT=200 call unschedule --data-urlencode "id=${2:-}" ;;
-  done) call done --data-urlencode "text=${*:2}" --data-urlencode "run=${RUN_ID:-}" --data-urlencode "exit=${EXIT:-0}" ;;
+  fail) call fail --data-urlencode "text=${*:2}" ;;
+  # Speaking a watched task's answer is the in-app agent's; here the reply is the answer.
+  done) for x in "${@:2}"; do if [ "$x" = --say ]; then echo "error: phone done --say works only in the app's own agent; end with a plain reply"; exit 0; fi; done
+    call done --data-urlencode "text=${*:2}" --data-urlencode "run=${RUN_ID:-}" --data-urlencode "exit=${EXIT:-0}" ;;
   *) cat <<'USAGE'
 phone screen            list what is on screen, one numbered element per line
 phone tap T             tap a target: element number N, exact "label" or #viewId
 phone longpress T       long-press a target (or: phone longpress X Y)
+phone set T N           set slider T to N percent (0-100), such as phone set "Media volume" 40
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,
@@ -59,6 +64,8 @@ phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, newest first (default 15)
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
 phone ask call "NAME"   ask before a tap that starts a call (phone ask join "MEETING" before joining one); Mitten words it
+phone ask delete "WHAT" ask once before deleting files, photos, many items or anything for good; one yes covers this task
+phone ask link "URL"    ask before opening a link from a message whose domain the user didn't type; Mitten shows its real domain; one yes covers that link
 phone once "WHEN" "task"    save a one-time task: it runs the task by itself once, then it is gone;
                         WHEN is HH:MM (the next one) or YYYY-MM-DD HH:MM (24-hour, local time)
 phone every "WHEN" "task"   save a routine: it runs the task by itself each time; WHEN is one of:
@@ -67,10 +74,12 @@ phone every "WHEN" "task"   save a routine: it runs the task by itself each time
 phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
     [--from "NAME"] [--if "condition"]   only when NAME sent it (group chats too); only when a quick model check says
                         the notification matches the condition, in the user's words (costs a little per notification)
+    [--say]             on once, every or when: read its answer aloud, when the user asks for that
 phone saved             list one-time tasks, routines and rules with their ids, next run and last result
 phone cancel ID         delete the one-time task, routine or rule with that id
 phone remember "fact"   offer to remember a fact the user asked you to keep; returns at once, the user decides
 phone wait N            wait N seconds (up to 60), then print the screen
+phone fail "why"        end the task as not done: what went wrong and what the user can do about it
 Every action prints the new screen. Element numbers change after each action.
 A label matches exactly (any case); a part of a label matches only if one element has it.
 USAGE

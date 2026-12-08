@@ -6,9 +6,10 @@ import java.util.TreeMap
 
 // OpenAI-style Chat Completions for the in-app loop: the request body, the message shapes, and a reply read from SSE lines.
 object Chat {
+    // The -1017 suffix matters: without it OpenRouter serves the older 0910 snapshot.
     const val MODEL = "deepseek/deepseek-v4.1-flash-1017"
     const val MAX_TOKENS = 1024
-    // Excludes fp4 by allowlist; "unknown" keeps endpoints that don't say. Routing stays OpenRouter's default (docs/research/agent-harness.md §9).
+    // Excludes fp4 hosts, which default routing picked for about 1 run in 3; "unknown" keeps hosts that don't say. Routing stays OpenRouter's default.
     val QUANTIZATIONS = listOf("fp8", "bf16", "fp16", "fp32", "int8", "unknown")
 
     val TOOLS: JSONArray = JSONArray().put(
@@ -16,7 +17,7 @@ object Chat {
             "function",
             JSONObject()
                 .put("name", "phone")
-                .put("description", "Run one `phone` command on the user's Android phone and return what it prints. Write it as on a command line, quoting arguments the way a shell would, for example: phone do 'open Settings' 'tap \"Wi-Fi\"'. `phone help` lists every command.")
+                .put("description", "Run one `phone` command on the user's Android phone and return what it prints. Write it as on a command line, quoting arguments the way a shell would, for example: phone do 'open Settings' 'tap \"Wi-Fi\"'. `phone help` lists every command. When you couldn't do the task, end with phone fail \"what went wrong and what the user can do\" instead of a plain reply.")
                 .put(
                     "parameters",
                     JSONObject().put("type", "object")
@@ -26,14 +27,18 @@ object Chat {
         ),
     )
 
+    // Nothing else goes in: under require_parameters an extra parameter can narrow the hosts (parallel_tool_calls left 4 of 55).
     fun body(messages: JSONArray, session: String, model: String = MODEL): JSONObject = JSONObject()
         .put("model", model)
         .put("messages", messages)
         .put("tools", TOOLS)
         .put("stream", true)
         .put("max_tokens", MAX_TOKENS)
+        // Off held T1–T3 at 9 of 9 through pi and 8 of 9 in-app, and saved about 1.3 s a long turn against "high".
         .put("reasoning", JSONObject().put("effort", "none"))
+        // No sort or order: they bypass default routing, which drops session stickiness and its cache, and latency sort measured no faster.
         .put("provider", JSONObject().put("require_parameters", true).put("quantizations", JSONArray(QUANTIZATIONS)))
+        // One per task keeps its turns on one host, whose prompt cache then answers (99.6% hit, first token ~0.55 s against ~1 s cold).
         .put("session_id", session)
 
     // A rule's condition check: a system and a user message, no tools, room for one word.
@@ -169,6 +174,7 @@ object Chat {
                 }
                 is String -> error = e
             }
+            // OpenRouter sends no provider header; the routed host is only in each chunk.
             o.str("provider")?.takeIf { it.isNotEmpty() }?.let { provider = it }
             o.optJSONObject("usage")?.let { u ->
                 usage = Usage(

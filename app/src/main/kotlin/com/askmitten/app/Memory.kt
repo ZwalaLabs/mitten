@@ -53,7 +53,7 @@ object Memory {
         return words.containsMatchIn(s) || card.containsMatchIn(s) || near.containsMatchIn(s)
     }
 
-    // A run nobody watches fails closed: any lone 4-8 digit group or 3+3 digits is hidden, whatever the words around it.
+    // A lone 4-8 digit group or 3+3 digits, a code glued to its word, or a CVV.
     private val number = Regex(
         "(?<![\\p{L}\\d])(?:\\d{4,8}|\\d{3}[ -]\\d{3})(?![\\p{L}\\d])|(?<!\\p{L})(?:otps?|pins?|codes?|tan)\\d{3,8}(?!\\d)|" +
             "(?<!\\p{L})cvvs?\\W{0,6}(?:is\\s+)?\\d{3,4}(?!\\d)",
@@ -84,12 +84,40 @@ object Memory {
         return phoneNumber.matches(t) && digits >= 7 && (digits > 8 || t.any { !it.isDigit() })
     }
 
-    // A notification's title and text, with a phone-number title left out of the check.
-    fun leaks(title: String, text: String): Boolean = leaks(if (phoneShaped(title)) text else "$title $text")
+    const val NUMBER = "[number]"
+    const val CODE_VALUE = "[code]"
+    // Digit groups joined by up to 3 characters that are neither letters nor digits are one number: "482 913", "48·29·13",
+    // "(482) 913", "4111 1111 1111 1111". Masking a time or a date with them is the price of never splitting a code.
+    private const val JOINED = "\\p{Nd}+(?:[^\\p{L}\\p{Nd}]{1,3}\\p{Nd}+)*"
+    private val digits = Regex(JOINED)
+    // A short code or PIN right after its word, with or without a space, all of its digit groups: "OTP123", "PIN 1 2 3", "cvv: 123".
+    private val shortCode = Regex("(?<!\\p{L})((?:otps?|pins?|codes?|cvvs?|cvc|tan)[^\\p{L}\\p{Nd}]{0,3}(?:is\\s+)?)$JOINED", RegexOption.IGNORE_CASE)
+    // "+1 (650) 555-0111": an unsaved sender's number, which names the conversation and is no code. ASCII only: on Android (ICU) \d and \s match any script.
+    private val phoneTitle = Regex("[+(][0-9 ().-]*")
 
-    fun leaks(text: String): Boolean =
-        card.containsMatchIn(text) || number.containsMatchIn(text) ||
-            given.findAll(text).any { codeLike(it.groups[1]?.value ?: it.groups[2]?.value ?: "") }
+    // Notification text for a rule's condition check and for runs nobody watches, from text Memory.clean already joined:
+    // a code or password after its word becomes [code], and every number of 4 or more digits becomes [number], whatever the
+    // words or script around it. 1 to 3 digit numbers stay. With a card number in it, every number goes, so its expiry and
+    // CVV go with it wherever they are. Numbers go first, so a code split into groups ("482 913", "123-456") is masked whole.
+    fun maskNumbers(text: String): String {
+        val groups = digits.findAll(text).map { it to it.value.codePoints().filter(Character::isDigit).count() }.toList()
+        val card = groups.any { it.second >= 13 }
+        val out = StringBuilder()
+        var at = 0
+        for ((m, n) in groups) {
+            out.append(text, at, m.range.first).append(if (n >= 4 || card) NUMBER else m.value)
+            at = m.range.last + 1
+        }
+        val numbers = out.append(text, at, text.length).toString()
+        return shortCode.replace(maskGiven(numbers, CODE_VALUE)) { it.groupValues[1] + CODE_VALUE }
+    }
+
+    // A heading that is only a phone number with + or brackets, as an SMS from an unsaved number has: kept, so a run opens the
+    // right conversation. "+482913", "(482) 913" and short codes like "22395" are too short and stay masked.
+    fun maskTitle(title: String): String {
+        val t = title.trim()
+        return if (phoneTitle.matches(t) && t.count { it in '0'..'9' } in 9..15) t else maskNumbers(t)
+    }
 
     private val keyWord = Regex(
         "(?<!\\p{L})(?:codes?|otps?|pins?|passwords?|passcodes?|pwd|cvvs?|verification|verify|passwort|mot de passe|contraseña|senha|" +
@@ -104,19 +132,20 @@ object Memory {
 
     // Code-shaped values out, the rest kept: card numbers, 4 to 8 digit groups, and code-like words after "code:" or "password is".
     fun maskCodes(text: String): String {
-        val s = given.replace(text) { m ->
-            val g = m.groups[1] ?: m.groups[2]
-            if (g == null || !codeLike(g.value)) m.value
-            else {
-                val tail = g.value.length - g.value.trimEnd('.', ',', '!', '?', ';', ':', ')', '"', '\'').length
-                m.value.substring(0, g.range.first - m.range.first) + CODE_HIDDEN + m.value.substring(g.range.last + 1 - tail - m.range.first)
-            }
-        }
-        val t = card.replace(s, CODE_HIDDEN)
+        val t = card.replace(maskGiven(text, CODE_HIDDEN), CODE_HIDDEN)
         val dates = date.findAll(t).map { it.range }.toList()
         return number.replace(t) { m ->
             val r = m.range
             if (dates.any { r.first >= it.first && r.last <= it.last } || amount(t, r)) m.value else CODE_HIDDEN
+        }
+    }
+
+    private fun maskGiven(text: String, with: String) = given.replace(text) { m ->
+        val g = m.groups[1] ?: m.groups[2]
+        if (g == null || !codeLike(g.value)) m.value
+        else {
+            val tail = g.value.length - g.value.trimEnd('.', ',', '!', '?', ';', ':', ')', '"', '\'').length
+            m.value.substring(0, g.range.first - m.range.first) + with + m.value.substring(g.range.last + 1 - tail - m.range.first)
         }
     }
 

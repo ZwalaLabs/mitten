@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
@@ -32,6 +33,7 @@ object Scheduler {
     private const val UNLOCK_WAIT_MS = 30 * 60_000L
     private const val WINDOW_MS = 10 * 60_000L
     private const val COUNTDOWN_MS = 10_000L
+    // Longer than the 40 s halt after a stop (Agent.HALT_MS), so the retry finds it over.
     private const val HALT_RETRY_MS = 45_000L
     private const val WAKE_MS = 12_000L
     private const val ASKED_MS = 60_000L
@@ -51,8 +53,10 @@ object Scheduler {
     // on time. Kept in prefs and covered by the alarm, so a process restart still runs or reports them.
     private val offline = HashMap<String, Long>()
     private var netWatch: ConnectivityManager.NetworkCallback? = null
-    // Run now from the app: the user is there, so an offline run fails at once and says why instead of waiting.
+    // Run now from the app or Start now on the notice: the user is there, so an offline run fails at once and says why instead of waiting.
     private val byUser = HashSet<String>()
+    // When the user started a schedule by hand (run now, Start now): if it starts soon after, a delete in it asks them.
+    private val byHandAt = HashMap<String, Long>()
     // When the user tapped Run now on the unlock notice; the unlock that follows skips the countdown.
     private var askedAt = 0L
 
@@ -79,7 +83,8 @@ object Scheduler {
                     Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
-            return "error: exact timing is off for Mitten, so a one-time task or routine could run late or not at all; the setting is open now: ask the user to allow it, then try again"
+            return "error: exact timing is off for Mitten, and a one-time task or routine can't be saved without it. Android's \"Alarms & reminders\" page for Mitten is open now: " +
+                "tell the user to turn on \"Allow setting alarms and reminders\" (also under Mitten's settings, \"start on the minute\"), then try again"
         }
         return null
     }
@@ -90,7 +95,7 @@ object Scheduler {
         val am = ctx.getSystemService(AlarmManager::class.java)
         val due = Schedules.load(ctx).mapNotNull { Schedules.nextOf(it, Schedules.now()) }.minOrNull()
             ?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
-        // A schedule waiting for an unlock is recorded as missed at the end of its wait, not whenever the phone is next unlocked.
+        // The alarm also ends an unlock wait on time: a main-thread timer stalls while the phone sleeps (the emulator never does, so test on a phone).
         val expiry = waiting.values.minOrNull()?.let { it + UNLOCK_WAIT_MS + 1000 }
         val pi = broadcast(ctx, ACTION_FIRE, 0)
         val target = listOfNotNull(due, expiry, offline.values.minOrNull()).minOrNull()
@@ -169,7 +174,7 @@ object Scheduler {
             main.postDelayed({ synchronized(this) { if (retrying.remove(id)) start(ctx, id) } }, HALT_RETRY_MS)
             return drain(ctx)
         }
-        when (Agent.queue(ctx, ORIGIN + id)) {
+        when (Agent.queue(ctx, ORIGIN + id, confirmed)) {
             Agent.Queued.YES -> return
             Agent.Queued.FULL -> return settle(ctx, id, "Missed", "Other tasks were running and waiting, so it was skipped.")
             Agent.Queued.IDLE -> Unit
@@ -188,6 +193,7 @@ object Scheduler {
             km.isKeyguardLocked || !pm.isInteractive -> {
                 waking += id
                 main.postDelayed({ woke(ctx, id, "The screen didn't wake in time, so it didn't run.") }, WAKE_MS)
+                Agent.waking()
                 // A distinct data URI per schedule, or Android reuses the first wake screen and the second schedule never starts.
                 ctx.startActivity(
                     Intent(ctx, WakeActivity::class.java).setData(Uri.parse("mitten-schedule:$id")).putExtra("id", id)
@@ -226,9 +232,14 @@ object Scheduler {
         val ctx = context.applicationContext
         waking -= id
         val s = Schedules.load(ctx).firstOrNull { it.id == id } ?: return drain(ctx)
-        if (!byUser.remove(id) && Endpoint.offline(ctx)) return awaitNetwork(ctx, id)
-        val error = Agent.run(ctx, prompt(s, Prefs.askFirst(ctx)), s.task, interactive = false, origin = ORIGIN + id)
+        val byHand = byUser.remove(id)
+        if (!byHand && Endpoint.offline(ctx)) return awaitNetwork(ctx, id)
+        val handAt = byHandAt.remove(id)
+        val watched = handAt != null && SystemClock.elapsedRealtime() - handAt < Agent.WATCHED_MS
+        val error = Agent.run(ctx, prompt(s, Prefs.askFirst(ctx)), s.task, interactive = false, origin = ORIGIN + id, watched = watched)
         if (error != null) {
+            if (byHand) byUser += id
+            if (handAt != null) byHandAt[id] = handAt
             if (Agent.running) start(ctx, id) else settle(ctx, id, "Missed", "Couldn't start: $error")
         }
     }
@@ -278,8 +289,9 @@ object Scheduler {
         "\n\nThe user's ${Wording.noun(s)} \"${Schedules.describe(s)}\" started this task; the user saved it and may not be watching. " +
         (if (askFirst) "Sending the exact message this task spells out, to the person it names, is already approved: do not ask. " +
             "Anything else needs an approved phone ask first: placing any order (cash on delivery too), paying, " +
-            "sending anything whose words the task does not give, or deleting. "
-        else "Do what it asks without phone ask, and nothing beyond it. It may place an order paid cash on delivery; " +
+            "sending anything whose words the task does not give, or deleting (phone ask delete). "
+        else "Do what it asks without phone ask, and nothing beyond it, except that deleting many things at once or for good " +
+            "still needs phone ask delete first. It may place an order paid cash on delivery; " +
             "if the order needs card, UPI or wallet payment, stop and tell the user. ") +
         "Do not save or cancel one-time tasks, routines or rules."
 
@@ -352,6 +364,7 @@ object Scheduler {
         retrying -= id
         offline.remove(id)
         byUser += id
+        byHandAt[id] = SystemClock.elapsedRealtime()
         // A run asked for now is not late, however long ago the schedule was last due.
         cleared[id] = Schedules.now()
         save(ctx)
@@ -367,6 +380,8 @@ object Scheduler {
         counting.clear()
         save(ctx)
         Agent.cancel(ctx, Agent.ID_UNLOCK)
+        byUser += ids
+        ids.forEach { byHandAt[it] = SystemClock.elapsedRealtime() }
         ids.forEach { start(ctx, it, confirmed = true) }
     }
 
@@ -375,7 +390,10 @@ object Scheduler {
         val ctx = context.applicationContext
         // The activity and the scheduler's own timer both report; only the first counts.
         if (!waking.remove(id)) return
-        if (error == null) run(ctx, id) else settle(ctx, id, "Missed", error)
+        if (error == null) {
+            Agent.woke(ORIGIN + id)
+            run(ctx, id)
+        } else settle(ctx, id, "Missed", error)
     }
 
     // Locked phone or countdown: one notice for everything waiting, named by kind when it is just one.
@@ -396,6 +414,7 @@ object Scheduler {
         cleared.remove(id)
         retrying -= id
         byUser -= id
+        byHandAt -= id
         Schedules.finished(ctx, id, title, text)
         drain(ctx)
     }

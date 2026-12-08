@@ -1,8 +1,23 @@
 {
   "name": "askmitten",
   "compatibility_date": "2026-12-01",
+  "main": "./worker/index.ts",
+  "routes": [
+    { "pattern": "askmitten.com", "custom_domain": true },
+    { "pattern": "www.askmitten.com", "custom_domain": true }
+  ],
+  "observability": { "enabled": true },
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "404-page"
-  }
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/api/*"]
+  },
+  // Local dev uses a SQLite file under .wrangler/state (pnpm db:migrate:local, pnpm db:signups).
+  "d1_databases": [
+    { "binding": "DB", "database_name": "askmitten-waitlist", "database_id": "9da38d70-3f61-45a8-a01b-ebe09a560b5f", "migrations_dir": "./migrations" }
+  ],
+  "ratelimits": [
+    { "name": "JOIN_LIMIT", "namespace_id": "8101", "simple": { "limit": 5, "period": 60 } }
+  ]
 }
