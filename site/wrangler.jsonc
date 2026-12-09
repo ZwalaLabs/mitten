@@ -11,12 +11,15 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "404-page",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/dl/*", "/ev/*"]
   },
   // Local dev uses a SQLite file under .wrangler/state (pnpm db:migrate:local, pnpm db:signups).
   "d1_databases": [
     { "binding": "DB", "database_name": "askmitten-waitlist", "database_id": "9da38d70-3f61-45a8-a01b-ebe09a560b5f", "migrations_dir": "./migrations" }
   ],
+  // The HN download: APK_KEY names the object in the private bucket; upload a new release, then bump both values.
+  "r2_buckets": [{ "binding": "APK", "bucket_name": "askmitten-apk" }],
+  "vars": { "APK_KEY": "mitten-0.0.1.apk", "APK_VERSION": "0.0.1" },
   "ratelimits": [
     { "name": "JOIN_LIMIT", "namespace_id": "8101", "simple": { "limit": 5, "period": 60 } }
   ]

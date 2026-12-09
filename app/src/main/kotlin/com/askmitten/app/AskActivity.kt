@@ -710,7 +710,6 @@ class AskActivity : Activity() {
                 head.eye.mood = PebbleView.Mood.IDLE
                 head.title.say("didn't catch that.")
                 head.line.text = "tap the mic and try again, or type it."
-                chipList = suggestions()
                 resting = true
             }
             else -> {
@@ -718,7 +717,6 @@ class AskActivity : Activity() {
                 head.eye.mood = PebbleView.Mood.IDLE
                 head.title.say("what should i do?")
                 head.line.text = "say it or type it. i'll use your apps for you."
-                chipList = suggestions()
                 resting = true
             }
         }
@@ -854,19 +852,6 @@ class AskActivity : Activity() {
             Rules.load(this).firstOrNull { it.task == Agent.task }?.let { "from your rule: " + Wording.spoken(it) }
                 ?: "from your rule: “${Agent.task}”"
             )
-    }
-
-    private fun suggestions(): List<Chip> {
-        val none = Schedules.load(this).isEmpty() && Rules.load(this).isEmpty()
-        return listOf("turn on wi-fi", "read my notifications", "set an alarm for 7 am").map { s -> Chip(s) { send(s) } } +
-            if (none) Chip("every day at 7, …") { fill("every day at 7, ") } else Chip("what's my battery at?") { send("what's my battery at?") }
-    }
-
-    private fun fill(s: String) {
-        field.setText(s)
-        field.setSelection(field.text.length)
-        field.requestFocus()
-        getSystemService(InputMethodManager::class.java).showSoftInput(field, 0)
     }
 
     private fun setChips(list: List<Chip>?) {

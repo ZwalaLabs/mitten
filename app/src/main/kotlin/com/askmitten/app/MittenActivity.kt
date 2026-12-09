@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
 import android.view.WindowInsets
 import android.widget.FrameLayout
@@ -149,6 +150,7 @@ class MittenActivity : Activity() {
         // Self setup has Android's pages open on top of setup; that isn't leaving it.
         if (current is SetupScreen && !isChangingConfigurations && !SelfSetup.running) Analytics.Funnel.left("background")
         if (shown?.get() === this) shown = null
+        if (!isChangingConfigurations) SelfSetup.stopped()
     }
 
     fun push(page: Page, arg: Any? = null) {
@@ -169,28 +171,73 @@ class MittenActivity : Activity() {
         }
     }
 
+    // Android's prompt when it will still show one; otherwise (it answers "no" without showing anything) App info, the only
+    // place left to allow it. Watched rather than guessed: a dismissed prompt, an expired one-time grant or an auto-revoke
+    // all look like a refusal from the outside but still prompt.
     fun ask(permission: String, otherwise: () -> Unit = { Checks.openAppInfo(this) }) {
         if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return current?.refresh() ?: Unit
-        if (!prompt(permission)) otherwise()
+        request(permission, otherwise)
     }
 
-    // Shows Android's prompt, unless it won't show any more.
-    fun prompt(permission: String): Boolean {
-        val asked = getSharedPreferences("mitten", MODE_PRIVATE)
-        // Asked before and no rationale means Android won't show its prompt again; App info is the only place left to allow it.
-        if (asked.getBoolean("asked:$permission", false) && !shouldShowRequestPermissionRationale(permission)) return false
-        request(permission)
-        return true
-    }
+    // Something took the screen since the last request: the prompt, or Android's prompt screen passing through on its way
+    // to answering by itself.
+    @Volatile
+    var promptUp = false
+        private set
+    @Volatile
+    private var lostAt = 0L
+    @Volatile
+    private var awayMs = 0L
+    private var unshown: (() -> Unit)? = null
+    private var requesting = false
+    private var doubled = false
+    // The last answer was a "no" without a rationale; a second one in a row means Android has stopped asking.
+    private var refused: String? = null
 
-    // Asks whether or not Android will show its prompt; self setup watches for it instead of guessing.
-    fun request(permission: String) {
-        getSharedPreferences("mitten", MODE_PRIVATE).edit().putBoolean("asked:$permission", true).apply()
+    fun request(permission: String, otherwise: (() -> Unit)? = null) {
+        doubled = false
+        requesting = true
         requestPermissions(arrayOf(permission), REQ_PERMISSION)
+        requesting = false
+        // A prompt is already up: Android answered this request at once, empty, and the prompt keeps its own state.
+        if (doubled) return
+        promptUp = false
+        lostAt = 0L
+        awayMs = 0L
+        unshown = otherwise
+    }
+
+    // Android's prompt screen takes focus even when it answers without showing anything, but only for a moment; a prompt
+    // the user answered held it far longer.
+    fun promptShown() = maxOf(awayMs, if (lostAt > 0) SystemClock.elapsedRealtime() - lostAt else 0L) >= SHOWN_MS
+
+    fun unfocused() = lostAt > 0
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            promptUp = true
+            lostAt = SystemClock.elapsedRealtime()
+        } else if (lostAt > 0) {
+            awayMs = maxOf(awayMs, SystemClock.elapsedRealtime() - lostAt)
+            lostAt = 0L
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         if (requestCode != REQ_PERMISSION) return
+        if (requesting) {
+            doubled = true
+            return
+        }
+        val otherwise = unshown
+        unshown = null
+        // Empty when the prompt was closed without an answer, as when another screen opened over it.
+        val denied = grantResults.isNotEmpty() && grantResults.all { it != PackageManager.PERMISSION_GRANTED }
+        val permission = permissions.firstOrNull()
+        val again = denied && permission != null && refused == permission && !shouldShowRequestPermissionRationale(permission)
+        refused = permission?.takeIf { denied && !shouldShowRequestPermissionRationale(it) }
+        if (denied && (!promptShown() || again)) otherwise?.invoke()
         SelfSetup.answered()
         if (permissions.firstOrNull() == Agent.RUN_PERMISSION) Engine.probe(this)
         current?.refresh()
@@ -310,6 +357,7 @@ class MittenActivity : Activity() {
         private const val EXTRA_PAGE = "page"
         private const val EXTRA_RUN = "run"
         private const val REQ_PERMISSION = 1
+        private const val SHOWN_MS = 700L
         private const val STATE_PAGES = "pages"
         private const val STATE_ARGS = "args"
 

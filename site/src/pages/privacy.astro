@@ -10,7 +10,7 @@ import Mitten from '../components/Mitten.astro';
         <Mitten mood="idle" size={72} />
         <h1>privacy.</h1>
         <p class="lede">Mitten collects only what helps us make it better. the app has no account and never asks for your name or email: each install gets a random id.</p>
-        <a class="btn btn-quiet" href="/">back to the home page</a>
+        <a class="btn btn-quiet" href="/" data-cta="back_home">back to the home page</a>
       </header>
 
       <div class="body">
@@ -36,6 +36,11 @@ import Mitten from '../components/Mitten.astro';
           <h2>the waitlist.</h2>
           <p>we keep your email, and anything you add (what you’d use Mitten for, your phone model, and a social link), plus the country your request came from. we use it only to send your invite, pick who goes first, and help you set up during the alpha. it’s stored with Cloudflare, and nobody else gets it.</p>
           <p>want off the waitlist, or want your waitlist details deleted? email <a href="mailto:hi@askmitten.com">hi@askmitten.com</a> or use the link in any email from us. we delete the list 12 months after the alpha ends.</p>
+        </section>
+
+        <section>
+          <h2>this site.</h2>
+          <p>we use PostHog in the EU, without cookies and without knowing who you are. it sees things like visits, pages, where visits come from, the country you visit from (never your IP address), basic device and browser info, which buttons and links get clicked, and whether the sign-up forms worked. it never gets what you type into a form.</p>
         </section>
       </div>
     </article>

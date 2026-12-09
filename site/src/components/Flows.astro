@@ -96,6 +96,7 @@ const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8"
             role="tab"
             class="fb-tab"
             id={`fb1-tab-${i}`}
+            data-key={f.key}
             aria-controls="fb1-panel"
             aria-selected={i === 0 ? 'true' : 'false'}
             tabindex={i === 0 ? 0 : -1}
@@ -592,6 +593,7 @@ const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8"
 </style>
 
 <script>
+  import { track as report } from '../scripts/track';
   const STEP = 700;
   const HOLD = 3200;
   const IN = 800;
@@ -845,7 +847,10 @@ const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8"
       schedule(0);
     };
 
-    tabs.forEach((t, i) => t.addEventListener('click', () => select(i, false, true)));
+    tabs.forEach((t, i) => t.addEventListener('click', () => {
+      report('flow_selected', { flow: t.dataset.key ?? '' });
+      select(i, false, true);
+    }));
     list.addEventListener('keydown', (e) => {
       const i = tabs.indexOf(document.activeElement as HTMLButtonElement);
       if (i < 0) return;
@@ -853,11 +858,13 @@ const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8"
       const n = e.key in step ? (i + step[e.key] + tabs.length) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
       if (n < 0) return;
       e.preventDefault();
+      report('flow_selected', { flow: tabs[n].dataset.key ?? '' });
       select(n, true, true);
     });
 
     toggle.addEventListener('click', () => {
       auto = !auto;
+      report('flow_autoplay', { state: auto ? 'on' : 'off' });
       due = false;
       if (!started) { select(cur, false, false); return; }
       schedule(progress());

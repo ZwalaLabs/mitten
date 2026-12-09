@@ -31,11 +31,11 @@ const verdicts = [
     { '@context': 'https://schema.org', '@type': 'WebSite', name: 'Mitten', url: 'https://askmitten.com/' },
   ])} />
   <header class="top">
-    <a class="brand" href="/" aria-label="Mitten, home">
+    <a class="brand" href="/" aria-label="Mitten, home" data-cta="header_logo">
       <Mitten size={30} />
       <span>mitten</span>
     </a>
-    <a class="btn btn-ink btn-sm" href="#join" data-join>join the waitlist</a>
+    <a class="btn btn-ink btn-sm" href="#join" data-join data-cta="header_join">join the waitlist</a>
   </header>
 
   <main id="main">

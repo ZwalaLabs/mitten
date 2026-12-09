@@ -16,7 +16,7 @@ const { title, description, mood, noindex } = Astro.props;
     <div class="card">
       <Mitten mood={mood} size={96} />
       <slot />
-      <a class="btn btn-quiet" href="/">back to the home page</a>
+      <a class="btn btn-quiet" href="/" data-cta="back_home">back to the home page</a>
     </div>
   </main>
 </Base>

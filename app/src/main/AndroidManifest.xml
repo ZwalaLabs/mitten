@@ -16,6 +16,9 @@
     <queries>
         <package android:name="com.termux" />
         <intent>
+            <action android:name="android.content.pm.action.REQUEST_PERMISSIONS" />
+        </intent>
+        <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
         <intent>

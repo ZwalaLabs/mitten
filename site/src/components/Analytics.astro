@@ -1,0 +1,15 @@
+<script>
+  import { start } from '../scripts/posthog';
+  import { outboundTarget, track } from '../scripts/track';
+
+  start();
+
+  document.addEventListener('click', (event) => {
+    const el = (event.target as Element | null)?.closest?.('a, [data-cta]');
+    if (!el) return;
+    const cta = el.getAttribute('data-cta');
+    if (cta) track('cta_clicked', { cta });
+    const target = el instanceof HTMLAnchorElement ? outboundTarget(el.href) : null;
+    if (target) track('outbound_clicked', { target });
+  });
+</script>

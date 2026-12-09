@@ -2,6 +2,8 @@
 import '@fontsource-variable/figtree/wght.css';
 import '../styles/global.css';
 import figtreeLatin from '@fontsource-variable/figtree/files/figtree-latin-wght-normal.woff2?url';
+import Analytics from '../components/Analytics.astro';
+import { enabled as analytics } from '../scripts/posthog';
 
 interface Props {
   title: string;
@@ -14,7 +16,7 @@ const image = new URL('/og.png', Astro.site);
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" data-analytics={analytics || undefined}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -46,5 +48,6 @@ const image = new URL('/og.png', Astro.site);
   <body>
     <a class="skip" href="#main">Skip to content</a>
     <slot />
+    {analytics && <Analytics />}
   </body>
 </html>

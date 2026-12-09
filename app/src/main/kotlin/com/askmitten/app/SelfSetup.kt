@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -31,10 +32,12 @@ object SelfSetup {
     private const val SETTLE_MS = 600L
     // Settings can draw the page's header a moment after the page itself.
     private const val NAME_MS = 3000L
-    // Android's prompt shows within this, or it isn't coming.
-    private const val PROMPT_MS = 2000L
+    // A slow phone took 2.3 s to draw the prompt; Android answers at once when it won't show one.
+    private const val PROMPT_MS = 6000L
     // How long a step that needs the user's own tap stays open before setup moves on.
     private const val USER_MS = 45_000L
+    // Backstop for a prompt left up; the run ends rather than open anything over it.
+    private const val MIC_MS = 60_000L
     private const val AWAY_MS = 1500L
 
     @Volatile
@@ -52,6 +55,10 @@ object SelfSetup {
     @Volatile
     private var answered = false
 
+    // The user left Mitten with the microphone prompt up; the run ends rather than work on without them.
+    @Volatile
+    private var gone = false
+
     // What the last run turned on and what it left; read once by the page it returned to.
     @Volatile
     var report: Pair<Int, Int>? = null
@@ -67,6 +74,10 @@ object SelfSetup {
         answered = true
     }
 
+    fun stopped() {
+        if (running && waiting == Checks.Id.MIC) gone = true
+    }
+
     // only: the steps this run may turn on; null for every step still off.
     fun start(a: MittenActivity, back: MittenActivity.Page, only: Collection<Checks.Id>? = null) {
         val svc = MittenService.service() ?: return
@@ -79,10 +90,13 @@ object SelfSetup {
         val act = WeakReference(a)
         thread(name = "mitten-self-setup") {
             val t0 = SystemClock.elapsedRealtime()
-            val todo = todo(app).filter { only == null || it in only }
+            gone = false
+            var todo = emptyList<Checks.Id>()
             val on = mutableListOf<Checks.Id>()
             try {
+                todo = todo(app).filter { only == null || it in only }
                 for (id in todo) {
+                    if (gone) break
                     val s = SystemClock.elapsedRealtime()
                     // Running in the background turns on exact timing too.
                     val ok = Checks.one(app, id)?.state == Checks.State.ON || runCatching { step(svc, act, id) }.onFailure { Log.w(TAG, "$id failed", it) }.getOrDefault(false)
@@ -96,7 +110,8 @@ object SelfSetup {
                 running = false
                 waiting = null
                 Log.i(TAG, "done in ${SystemClock.elapsedRealtime() - t0} ms: on=$on left=${todo - on.toSet()}")
-                runCatching { app.startActivity(MittenActivity.open(app, back)) }
+                if (gone) Log.i(TAG, "stopped: the user left the microphone prompt")
+                else runCatching { app.startActivity(MittenActivity.open(app, back)) }
                 Handler(Looper.getMainLooper()).post {
                     Agent.next(app)
                     Rules.ended(app, null)
@@ -175,6 +190,14 @@ object SelfSetup {
 
     private val DIALOG_TEXT = setOf("android:id/message", "android:id/alertTitle")
 
+    // Android stops Mitten seconds after the user goes Home; another app on top, or the screen off, says so at once.
+    // With no known permission controller, the prompt itself would look like another app, so only the screen counts.
+    private fun left(svc: MittenService, prompt: String?) = svc.getSystemService(PowerManager::class.java)?.isInteractive == false ||
+        prompt != null && top(svc)?.root?.packageName?.toString()?.let { it != svc.packageName && it != prompt } == true
+
+    private fun promptPackage(ctx: Context) =
+        ctx.packageManager.resolveActivity(Intent("android.content.pm.action.REQUEST_PERMISSIONS"), 0)?.activityInfo?.packageName
+
     // The topmost app window, when it is the active one: what a tap lands on.
     private fun top(svc: MittenService): AccessibilityWindowInfo? =
         svc.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.maxByOrNull { it.layer }?.takeIf { it.isActive }
@@ -243,17 +266,23 @@ object SelfSetup {
         waiting = Checks.Id.MIC
         onChange?.invoke()
         answered = false
-        val before = svc.windows.map { it.id }.toSet()
         val asked = CountDownLatch(1)
         a.runOnUiThread {
             a.request(Manifest.permission.RECORD_AUDIO)
             asked.countDown()
         }
         asked.await(2, TimeUnit.SECONDS)
-        // Android shows no prompt once it decides the user said no for good; then App info is where it's allowed.
-        waitFor(PROMPT_MS) { top(svc)?.takeIf { it.id !in before && it.root?.packageName?.toString() != svc.packageName } }
-            ?: return false.also { Log.i(TAG, "no microphone prompt came up") }
-        waitFor(USER_MS) { answered }
+        // Android answers at once, without a prompt, when it won't ask any more; then the item's button leads to App info.
+        // Once the prompt is up, nothing opens over it until the user answers, however long they take.
+        waitFor(PROMPT_MS) { answered || a.promptUp } ?: return false.also { Log.i(TAG, "no microphone prompt came up") }
+        val prompt = promptPackage(svc)
+        Log.i(TAG, "microphone prompt up ($prompt), waiting for the user")
+        waitFor(MIC_MS) {
+            if (left(svc, prompt)) gone = true
+            answered || gone || !a.unfocused() || a.isDestroyed
+        } ?: run { gone = true }
+        if (gone) return false
+        Log.i(TAG, "microphone prompt ${if (a.promptShown()) "answered" else "not shown"}")
         return turnedOn(svc, Checks.Id.MIC, 1000)
     }
 
