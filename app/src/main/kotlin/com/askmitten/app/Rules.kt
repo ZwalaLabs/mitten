@@ -119,7 +119,8 @@ object Rules {
         val id = maxOf(saved.maxOfOrNull { it.id } ?: 0, Prefs.lastRuleId(ctx)) + 1
         Prefs.setLastRuleId(ctx, id)
         save(ctx, saved + Rule(label, pkg, match.trim(), task.trim(), from = from.trim(), cond = cond.trim(), say = say, id = id))
-        return "saved rule r$id\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
+        val runs = if (Prefs.askFirst(ctx)) "each time it matches, the user slides to run its task" else "each time it matches, its task starts by itself"
+        return "saved rule r$id; $runs\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
     }
 
     private val CALLS = Regex(
@@ -727,6 +728,30 @@ object Names {
         val s = tokens(sender)
         if (f.isEmpty() || s.isEmpty() || f[0] != s[0]) return false
         return (1 until minOf(f.size, s.size)).all { s[it].startsWith(f[it]) || f[it].startsWith(s[it]) }
+    }
+}
+
+// A condition in the user's request ("asking about prices", "texts that he's ready to sign") that a rule's words, matched
+// as written, would miss or drop (evals sales-02, sales-04, pro-01). Kept apart from Rules so it runs without Android.
+object Conditions {
+    // "about" and "saying" count only after a message verb, so "remind me about rent", "about to arrive" and "reply saying
+    // I'm busy" don't. A verb's base form ("customers text about") needs a topic or "that" after it, so "text it to Mom" doesn't.
+    private val SAID = Regex(
+        "\\bonly (?:if|when)\\b|\\bunless\\b|\\bregarding\\b|" +
+            "\\b(?:texts?|messages?|emails?|writes?)(?: me| us)? saying\\b|" +
+            "\\b(?:texts?|messages?|emails?|writes?|asks?|asking)(?: me| us)? about\\b(?! to\\b)|\\bit(?:['’]s| is) about (?!to\\b)(?=\\w)|" +
+            "\\b(?:asks|asking)(?: me| us)? (?:for|if|whether|how|what|the)\\b|" +
+            "\\b(?:texts|messages|says|writes|emails|tells)(?: me| us)? (?:that|he|she|they|it|something|anything)\\b|" +
+            "\\b(?:text|message|email|write)(?: me| us)? (?:that|he|she|they)\\b|\\bsay (?:he|she|they)\\b|" +
+            "\\bmentions?\\b(?! (?:me|us)\\b)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CLAUSE_END = Regex("[,.;!?\\n]|\\bthen\\b", RegexOption.IGNORE_CASE)
+
+    // The clause of the request that may be a condition, from its trigger to the next comma or "then", or null.
+    fun said(request: String): String? {
+        val m = SAID.find(request) ?: return null
+        return request.substring(m.range.first).take(200).split(CLAUSE_END, 2)[0].trim().take(80)
     }
 }
 

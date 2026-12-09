@@ -123,9 +123,10 @@ class PhoneCommandTest {
         assertEquals(Call.Fail("Calendar needs a Google account."), PhoneCommand.parse("phone fail \"Calendar needs a Google account.\""))
         assertEquals(Call.Wait(5.0), PhoneCommand.parse("phone wait 5"))
         assertTrue(rejected("phone wait 90").contains("up to ${PhoneCommand.MAX_WAIT_S}"))
-        assertEquals(Call.Help, PhoneCommand.parse("phone help"))
-        assertEquals(Call.Help, PhoneCommand.parse("phone"))
-        assertEquals(Call.Help, PhoneCommand.parse("phone frobnicate"))
+        assertEquals(Call.Help(), PhoneCommand.parse("phone help"))
+        assertEquals(Call.Help("once"), PhoneCommand.parse("phone help once"))
+        assertEquals(Call.Help(), PhoneCommand.parse("phone"))
+        assertEquals(Call.Help(), PhoneCommand.parse("phone frobnicate"))
         assertTrue(rejected("").startsWith("empty"))
     }
 

@@ -186,6 +186,16 @@ object Agent {
 
     fun deleteApproved() = running && deleteOkRun == runId
 
+    // A yes to a question about the order allows the order tap; any later no takes it back.
+    @Volatile
+    private var orderOkRun = -1
+
+    fun answerOrder(run: Int, yes: Boolean) {
+        if (yes) orderOkRun = run else if (orderOkRun == run) orderOkRun = -1
+    }
+
+    fun orderApproved() = running && orderOkRun == runId
+
     // Sends this run made, keyed by app, chat and text: a send that showed no confirmation was tapped again and texted the
     // same words 4 times, and a thread's texts from earlier runs were reported as this run's.
     private val sent: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -208,7 +218,8 @@ object Agent {
     // routine's own task) or words added mid-run. Anything else needs a yes, keyed by Gate.approvalKey; a yes to a link
     // whose address can't be seen is used up by one tap.
     @Volatile
-    private var userWords = ""
+    var userWords = ""
+        private set
 
     @Volatile
     private var linksOk: Set<String> = emptySet()
@@ -547,7 +558,7 @@ object Agent {
         )
         onChange?.invoke()
         show(ctx)
-        return "asked the user; it is saved only if they tap save"
+        return "asked the user; it is saved only if they tap save. Don't wait or retry: tell the user you asked to remember it"
     }
 
     @Synchronized

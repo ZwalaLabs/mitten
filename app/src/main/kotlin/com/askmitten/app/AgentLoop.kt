@@ -393,7 +393,7 @@ object AgentLoop {
 
     private fun run(r: Run, c: PhoneCommand.Call): String = when (c) {
         is PhoneCommand.Call.Route -> timed(r, c.path, if (c.path in SLOW) 200 else if (c.path == "/do") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
-        is PhoneCommand.Call.Help -> PhoneCommand.HELP
+        is PhoneCommand.Call.Help -> PhoneCommand.help(c.topic)
         is PhoneCommand.Call.Wait -> {
             Agent.note("waiting")
             val until = SystemClock.elapsedRealtime() + (c.seconds * 1000).toLong()

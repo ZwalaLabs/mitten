@@ -270,6 +270,64 @@ object Gate {
         return viewName(id)?.let { DELETE_ID.containsMatchIn(it) } == true
     }
 
+    // The final step of an order or a payment. "Add to cart", "Checkout", "Payment methods", "Pay bills", "Order history",
+    // "Reorder", "Order now" and "Order" only lead there, and the step they lead to trips this.
+    private val ORDER_TAP = Regex(
+        "^(?:place (?:your |my |the )?order(?: and pay)?|(?:pay|confirm) and place (?:your |my |the )?order|" +
+            "confirm (?:your |my |the )?(?:order|purchase|payment)|confirm and pay|" +
+            "(?:complete|finish) (?:your |my |the )?(?:order|purchase|payment)|(?:submit|send) (?:your |my |the )?order|" +
+            "order and pay|checkout and pay|proceed to (?:pay|payment|buy)|(?:swipe|slide) to (?:pay|order|place (?:the )?order|buy)|" +
+            "make (?:a )?payment|(?:click|tap|continue) to pay|(?:securely )?pay(?: now)?(?: securely)?(?: now)?|pay (?:with|using|via|by|through) .+|" +
+            "buy(?: now)?(?: for| at)?|buy (?:now )?with (?:one )?click|purchase(?: now)?|" +
+            "(?:अभी )?(?:ऑर्डर (?:प्लेस |कन्फर्म )?(?:करें|दें)|ऑर्डर की पुष्टि करें|(?:का )?(?:भुगतान|पेमेंट) करें|खरीदें|पे करें))$",
+    )
+    private val AMOUNT = Regex("[₹₦\$€£]\\s*\\d[\\d,.]*k?|\\d[\\d,.]*k?|/-")
+    private val CURRENCY = Regex("\\b(?:rs|inr|ksh|kes|ugx|tzs|ngn|zar|usd|eur|gbp|r)\\b")
+    private val SEPARATOR = Regex("[\\n·•|,;:›»▶→–—]")
+    // Card, UPI, a wallet, bank transfer, pay later or mobile money.
+    private val PAY_METHOD = Regex(
+        "\\b(?:cards?|debit|visa|master ?card|rupay|amex|american express|maestro|upi|bhim|wallet|net ?banking|" +
+            "internet banking|bank transfer|pay later|paytm|phonepe|mobikwik|g ?pay|google pay|apple pay|amazon pay|paypal|klarna|" +
+            "m[- ]?pesa|mobile money|airtel money|mtn momo)\\b|कार्ड|यूपीआई|वॉलेट",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ON_DELIVERY = Regex("\\bcash\\b|on delivery|\\bcod\\b|नकद|कैश", RegexOption.IGNORE_CASE)
+    private val ORDER_START = Regex(
+        "^(?:order\\b|place (?:the |my |your |this )?order\\b|buy\\b|purchase\\b|pay\\b|check ?out\\b|ऑर्डर|खरीद|मंगव|mangwa|" +
+            "(?:shall|can|should|may) i (?:go ahead and )?(?:order|buy|place (?:the |your |this )?order)\\b|" +
+            "kya (?:main|mai|mein|hum) .{0,40}?(?:order|mangwa)|क्या (?:मैं|हम) .{0,40}?(?:ऑर्डर|मंगव))",
+        RegexOption.IGNORE_CASE,
+    )
+    private val PRICE = Regex(
+        "[₹₦\$€£]\\s*\\d|\\b(?:rs\\.?|inr|ksh\\.?|kes|ugx|tzs|ngn|zar|usd|eur|gbp|r)\\s*\\d|" +
+            "\\d[\\d,.]*\\s*(?:/-|(?:rs|inr|ksh|kes|ugx|usd|eur|rupees?|rupaye|shillings?)\\b|रुपये|रुपए)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ORDER_WORD = Regex("\\b(?:(?:re)?order|buy|purchas|pay|checkout|check out|cod\\b|mangwa)|on delivery|ऑर्डर|खरीद|भुगतान|मंगव", RegexOption.IGNORE_CASE)
+
+    // label is a control's text; the part of it that is the order or payment step ("₹450 · TOTAL · Place Order" gives
+    // "Place Order"), amounts and arrows aside ("Pay ₹450 →"), or null.
+    fun orderStep(label: String): String? = (SEPARATOR.split(label) + label).firstOrNull { part ->
+        val l = part.lowercase()
+        val s = (if (l.any { it.isDigit() }) l.replace(AMOUNT, " ").replace(CURRENCY, " ") else l).replace("&", " and ")
+            .replace(Regex("[^\\p{L}\\p{M}\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        s.isNotEmpty() && s.length <= MAX_BUTTON && ORDER_TAP.matches(s)
+    }
+
+    fun payMethod(label: String) = PAY_METHOD.containsMatchIn(label) && !ON_DELIVERY.containsMatchIn(label)
+
+    // A chosen option's texts name card, UPI or a wallet, and none says cash or delivery.
+    fun paidBy(texts: List<String>) = texts.none { ON_DELIVERY.containsMatchIn(it) } && texts.any { PAY_METHOD.containsMatchIn(it) }
+
+    // A yes allows the order tap only when the question was about an order: it starts as one ("Order 1 prawn biryani…",
+    // "Shall I order…") or names a price and an order word ("Get 2 pizzas from Domino's for ₹598, cash on delivery?").
+    // A question naming card, UPI or a wallet never counts: those the user pays themselves.
+    fun orderQuestion(q: String): Boolean {
+        if (payMethod(q)) return false
+        val t = q.trim()
+        return ORDER_START.containsMatchIn(t) || PRICE.containsMatchIn(t) && ORDER_WORD.containsMatchIn(t)
+    }
+
     // A plain confirm in a dialog about a bulk or permanent delete.
     private val CONFIRM = Regex(
         "^(?:delete|delete all|delete forever|delete permanently|ok|okay|allow|yes|confirm|erase|remove|clear|empty|empty (?:the )?(?:trash|bin)|move to (?:the )?(?:trash|bin))$",

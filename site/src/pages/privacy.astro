@@ -2,9 +2,15 @@
 import Notice from '../components/Notice.astro';
 ---
 
-<Notice title="Mitten: waitlist privacy" description="What the Mitten waitlist keeps about you, why, and how to delete it." mood="idle">
-  <h1><strong>the waitlist, in plain words.</strong></h1>
-  <p>we keep your email, and anything you add (what you'd use Mitten for, your phone model, and a social link), plus the country your request came from.</p>
-  <p>we use it only to send your invite, pick who goes first, and help you set up during the alpha. it's stored with Cloudflare, and nobody else gets it.</p>
-  <p>want off the list, or want your data deleted? email <a href="mailto:hello@askmitten.com">hello@askmitten.com</a> or use the link in any email from us. we delete the list 12 months after the alpha ends.</p>
+<Notice title="Mitten: privacy" description="What Mitten keeps about you in the app and on the waitlist, and who sees it." mood="idle">
+  <h1><strong>privacy, in plain words.</strong></h1>
+  <p>Mitten collects only what helps us make it better. the app has no account and never asks for your name or email: each install gets a random id.</p>
+  <p><strong>Mitten doesn't record audio.</strong> your phone's voice typing, which is Google's on most phones, turns what you say into text under its own privacy terms. Mitten only gets that text, and never records, keeps or sends audio.</p>
+  <p><strong>Mitten never takes screenshots or video.</strong> to tap and type for you, it reads the text on your screen and in notifications. that text, what you asked and the things you told Mitten to remember go through our server and OpenRouter to the company that hosts the AI model. they see the real text.</p>
+  {/* TODO: once the owner confirms the OpenRouter account settings, add that it's set not to log the text and to skip hosts that train on it. */}
+  <p><strong>what we keep.</strong> in app versions from the first public release on, for tasks and rule checks that use Mitten's built-in AI, we keep a text record of each step: what you asked, the screen and notification text Mitten read, the things you told it to remember, and what it did. it's stored with Langfuse in the EU and deleted within 30 days.</p>
+  <p>before storing it we hide one-time codes, passwords, card numbers and any number of 4 or more digits. that catches the usual forms, not every one: a code written out in words, or a password with no label next to it, can get through. everything else stays as Mitten saw it, including names, messages, addresses and emails.</p>
+  <p>we also count things like setup steps, tasks run, approvals and crashes, with PostHog in the EU, along with details about your phone, like its model, Android version, language, time zone, screen size and mobile carrier. the counts never include the words of your tasks, messages or screen, and they're filed under the same random id as your task records. during the alpha, you can't switch any of this off.</p>
+  <p><strong>the waitlist.</strong> we keep your email, and anything you add (what you'd use Mitten for, your phone model, and a social link), plus the country your request came from. we use it only to send your invite, pick who goes first, and help you set up during the alpha. it's stored with Cloudflare, and nobody else gets it.</p>
+  <p>want off the waitlist, or want your waitlist details deleted? email <a href="mailto:hi@askmitten.com">hi@askmitten.com</a> or use the link in any email from us. we delete the list 12 months after the alpha ends.</p>
 </Notice>

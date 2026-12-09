@@ -347,6 +347,75 @@ class GateTest {
         assertFalse(Gate.clearsRecents("Chrome", "Chrome", "com.oppo.launcher:id/title", recents = true))
     }
 
+    // Only the final order or payment step needs the yes; the steps leading there don't.
+    @Test
+    fun orderTaps() {
+        for (l in listOf(
+            "Place order", "PLACE ORDER", "Place your order", "Place order · KSh 1,850", "Place Order & Pay", "Pay", "Pay ₹450",
+            "Pay Rs. 1,299", "Pay now", "Pay ₹450 securely", "Securely pay ₹450", "Continue to pay", "Pay with card", "Buy now", "Buy", "Confirm order", "Confirm and pay",
+            "Confirm & Pay", "Complete purchase", "Proceed to pay", "Proceed to Pay →", "Swipe to pay", "Slide to pay", "Make payment",
+            "Submit order", "ऑर्डर करें", "भुगतान करें", "₹450 का भुगतान करें", "अभी खरीदें",
+            // Several texts on one control, and amounts in other currencies.
+            "₹450 · TOTAL · Place Order", "₹450, TOTAL, Place Order", "1 item | ₹450 Place Order", "Place Order\n₹450", "Slide to Pay | ₹450",
+            "Pay Ksh. 450", "Pay KSh.450", "Pay UGX 5,000", "Pay R 450", "Pay 5 USD", "Pay ₦5,000", "Pay 450/-",
+            "Pay & Place Order", "Confirm and Place Order", "Click to Pay ₹450", "Purchase", "Purchase now", "Buy now for ₹499",
+            "Buy with 1-Click", "Send order", "Finish order", "ऑर्डर कन्फर्म करें", "ऑर्डर की पुष्टि करें", "पेमेंट करें",
+        )) assertTrue(l, (Gate.orderStep(l) != null))
+        for (l in listOf(
+            "Add to cart", "Go to checkout", "Checkout", "Proceed to checkout", "Payment methods", "Pay bills", "Pay bill", "Order history",
+            "Orders", "Reorder", "Buy again", "View order", "Track order", "Order details", "Cash on delivery", "Paytm", "Payments",
+            "Order now", "Order", "Pay attention to this", "Payday", "Buy 1 Get 1", "Recharge now",
+            "Place order for this group of people who are coming to dinner",
+        )) assertFalse(l, (Gate.orderStep(l) != null))
+    }
+
+    // Only the step's own words say how it pays; a product's name beside it doesn't.
+    @Test
+    fun orderSteps() {
+        assertEquals("Buy now", Gate.orderStep("Leather Wallet, ₹799, Buy now")?.trim())
+        assertEquals("Buy now", Gate.orderStep("SD Card 64GB · Buy now")?.trim())
+        assertEquals("Place Order", Gate.orderStep("₹450 · TOTAL · Place Order")?.trim())
+        assertEquals(null, Gate.orderStep("Leather Wallet"))
+        for (l in listOf("Buy now", "Place Order")) assertFalse(l, Gate.payMethod(l))
+        assertTrue(Gate.payMethod(Gate.orderStep("Pay with card")!!))
+        assertTrue(Gate.payMethod(Gate.orderStep("Pay ₹450 via UPI")!!))
+    }
+
+    @Test
+    fun payMethods() {
+        for (l in listOf(
+            "Card", "Credit / debit card", "UPI", "Pay with UPI", "Paytm Wallet", "Net banking", "Internet banking", "M-Pesa", "M Pesa",
+            "Mobile money", "Airtel Money", "MTN MoMo", "Bank transfer", "Pay later", "BHIM", "Mobikwik", "RuPay", "Amex", "Visa •••• 4242",
+            "Mastercard ••1234", "कार्ड",
+        )) assertTrue(l, Gate.payMethod(l))
+        for (l in listOf(
+            "Cash on delivery", "Pay on delivery (cash, UPI and cards accepted)", "COD", "Place order", "Discard", "Cardamom",
+            "Chicken Momo", "Store credit", "+254 ••• ••• 4321", "OTP sent to XXXXXX4321",
+        )) assertFalse(l, Gate.payMethod(l))
+        // A chosen option: any of its texts saying cash or delivery makes it cash.
+        assertTrue(Gate.paidBy(listOf("Card")))
+        assertTrue(Gate.paidBy(listOf("Visa ••4242", "Expires 08/29")))
+        assertFalse(Gate.paidBy(listOf("Pay on delivery", "UPI / Card accepted at doorstep")))
+        assertFalse(Gate.paidBy(listOf("Cash on delivery")))
+        assertFalse(Gate.paidBy(emptyList()))
+    }
+
+    @Test
+    fun orderQuestions() {
+        for (q in listOf(
+            "Order 1 dry yeast from Baker's Depot for KSh 450, cash on delivery?", "Place the order?", "Buy white sugar for KSh 1,850?",
+            "Reorder my usual for ₹349, cash on delivery?", "Get 2 pizzas from Domino's for ₹598, cash on delivery?",
+            "Confirm the total of KSh 1,850, cash on delivery?", "ऑर्डर करूँ?", "Shall I order 1 prawn biryani from Narmada for ₹349?",
+            "Should I place the order?", "Get 2 pizzas for 598 rupees, COD?", "Sugar for 1,850 shillings, cash on delivery?",
+            "Kya main Narmada se biryani order karun, ₹349 COD?", "क्या मैं नर्मदा से बिरयानी ऑर्डर करूँ?", "Biryani mangwa doon, 349 rupaye?",
+        )) assertTrue(q, Gate.orderQuestion(q))
+        for (q in listOf(
+            "Open Baker's Depot in Chrome?", "Reorder the list?", "Should I sort by order date?", "Open Paytm?",
+            "Should I check out the reviews first?", "Open Baker's Depot to order yeast?", "Pay KSh 1,850 by card?",
+            "Order white sugar for KSh 1,850 and pay with M-Pesa?", "Go ahead?", "Continue?",
+        )) assertFalse(q, Gate.orderQuestion(q))
+    }
+
     // Bulk and permanent deletes ask once even in act mode; a single delete outside files and photos doesn't.
     @Test
     fun deletesThatAsk() {

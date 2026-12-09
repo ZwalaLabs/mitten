@@ -8,9 +8,9 @@ object Skills {
     const val BASICS = "android-basics"
     const val NOT_ADDED = "no such skill is added; the user can add skills in Mitten > skills"
 
-    // AGENTS.md, the engine note and android-basics are never dropped: ~16.6k chars, ~17.0k at most (2026-12-08). The ~2.7k left
+    // AGENTS.md, the engine note and android-basics are never dropped: ~12.2k chars, ~12.8k at most (2026-12-09). The ~6.9k left
     // holds one task-matched card (up to CARD_MAX) and an index line (~110 chars) for every other added skill, all 6 others with
-    // the largest card (19,645 at worst, in ask-first mode), with ~50 to spare. Grow the base and added skills fall out of the index unseen, oldest added first.
+    // the largest card (~15.6k at worst, in ask-first mode), with ~4.2k to spare. Grow the base and added skills fall out of the index unseen, oldest added first.
     // Memories have their own budget outside CAP, so the whole brief stays under CAP + Memory.BUDGET.
     const val CAP = 19_700
     const val CARD_MAX = 2_000

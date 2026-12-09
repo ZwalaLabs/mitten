@@ -213,7 +213,7 @@ const verdicts = [
   </main>
 
   <footer class="foot">
-    <p class="foot-brand"><Mitten size={22} /> mitten · © 2026</p>
+    <p class="foot-brand"><Mitten size={22} /> <span>mitten · © 2026 Vyags Technologies · <a class="foot-mail" href="mailto:hi@askmitten.com">hi@askmitten.com</a></span></p>
     <p class="foot-note">closed alpha · app names belong to their owners. the people on this page are made up.</p>
   </footer>
 </Base>
@@ -597,6 +597,8 @@ const verdicts = [
     font-size: var(--text-14); color: var(--ink-2);
   }
   .foot-brand { display: inline-flex; align-items: center; gap: var(--s8); color: var(--ink); font-weight: var(--w-strong); }
+  .foot-mail { color: var(--ink-2); font-weight: var(--w-text); text-underline-offset: 0.2em; border-radius: var(--r8); }
+  .foot-mail:hover { color: var(--ink); }
   .foot-note { max-width: 72ch; justify-self: end; text-align: right; }
 
   /* tablet */

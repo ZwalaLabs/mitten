@@ -99,4 +99,43 @@ class NamesTest {
         assertEquals(Alike.Offer.ADD_AGAIN, Alike.offer(loose, kenji))
         assertEquals(Alike.Offer.UPDATE, Alike.offer(kenji.copy(paused = true), kenji.copy(task = "tell me")))
     }
+
+    @Test
+    fun aTopicOrIntentInTheRequestReadsAsACondition() {
+        val trips = mapOf(
+            "when someone texts asking about prices, reply with my standard quote" to "asking about prices",
+            "silence my phone, only tell me if Chrisjen texts about the board deck, and turn the sound back on after" to "texts about the board deck",
+            "if Dave Bowman texts that he's ready to sign, call him straight away" to "texts that he's ready to sign",
+            "call Dave only if he says he's ready" to "only if he says he's ready",
+            "if Dave texts me that he's ready then call him" to "texts me that he's ready",
+            "when Mei messages me saying she's outside, open the gate" to "messages me saying she's outside",
+            "when Kenji tells me he's late, move the meeting" to "tells me he's late",
+            "when a customer asks how much it costs, send the price list" to "asks how much it costs",
+            "when Amara asks the price, reply with 45 dollars" to "asks the price",
+            "tell me about any text regarding the invoice" to "regarding the invoice",
+            "forward every Slack message to me unless it's from a bot" to "unless it's from a bot",
+            "when Kenji texts, tell me if it's about rent" to "it's about rent",
+            "tell me when a WhatsApp mentions the wedding" to "mentions the wedding",
+            "when customers text about pricing, send the price list" to "text about pricing",
+            "when clients ask about prices, reply with the quote" to "ask about prices",
+            "when leads message me about a demo, book a call" to "message me about a demo",
+            "when the kids text that they're home, turn on the lights" to "text that they're home",
+            "when people email about the job post, reply with the form" to "email about the job post",
+            "when my parents say they're leaving, tell me" to "say they're leaving",
+        )
+        trips.forEach { (request, clause) -> assertEquals(request, clause, Conditions.said(request)) }
+        listOf(
+            "when Kenji messages me, tell me what he says",
+            "whenever my parcel is delivered, tell me",
+            "remind me about rent when the bank texts",
+            "when Kenji texts, tell me what it's about",
+            "when my Uber is about to arrive, tell me",
+            "when Mei texts, ask him about dinner",
+            "when Slack mentions me, read it to me",
+            "when the OTP comes, text it to Mom",
+            "when Mom texts, reply saying I'm busy",
+            "when Kenji texts, text her back saying I'll call later",
+            "when Mei texts, text Mei that I'm on my way",
+        ).forEach { assertEquals(it, null, Conditions.said(it)) }
+    }
 }

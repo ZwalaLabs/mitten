@@ -109,6 +109,11 @@ class MittenService : AccessibilityService() {
         private const val NO_DELETE_TAP = "error: not tapped: this deletes files, photos, many items or something for good, which always needs the user's yes first, " +
             "even when you act without asking: run `phone ask delete \"WHAT\"` naming what and how many (for example `phone ask delete \"6 screenshots\"`), then tap it again; " +
             "one yes covers the rest of this task's deletes"
+        private const val NO_ORDER_TAP = "error: not tapped: this places an order or pays, which needs the user's yes first: run " +
+            "`phone ask \"Order <items> from <shop> for <total>, <payment>?\"`, then tap it again only if that prints approved"
+        private const val NO_PAY_TAP = "error: not tapped: this pays by card, UPI or a wallet, which you must never do, even with the user's yes. " +
+            "Stop and tell the user they must finish the payment themselves"
+        private const val NO_ORDER_KEY = "error: not pressed: this may submit an order form; tap the field's own button instead, or get the order yes first"
         private const val SENT_NOTE = "; that sent the message. Don't send it again: read the conversation with phone screen to see it"
         private const val LINK_YES = "I need your yes to open a link. Tap Try again and I'll ask you first."
         private const val LINK_YES_MESSAGE = "I need your yes to open a link from a message. Tap Try again and I'll ask you first."
@@ -759,7 +764,9 @@ class MittenService : AccessibilityService() {
     private fun ask(q: String, kind: String?, rawWho: String, run: Int): String {
         if (kind == null && oldPhone.get() == true && Regex("^(?:video )?(?:call|join)\\b", RegexOption.IGNORE_CASE).containsMatchIn(q)) return OLD_CALL_PHONE
         if (kind == null && oldPhone.get() == true && Regex("^link\\s", RegexOption.IGNORE_CASE).containsMatchIn(q)) return OLD_ASK_PHONE
-        if (kind == null) return Agent.ask(this, q.ifBlank { "Continue?" }, 180, run)
+        if (kind == null) return Agent.ask(this, q.ifBlank { "Continue?" }, 180, run).also {
+            if (it != "approved") Agent.answerOrder(run, false) else if (Gate.orderQuestion(q)) Agent.answerOrder(run, true)
+        }
         if (kind == "delete") return askDelete(rawWho, run)
         if (kind == "link") return askLink(rawWho, run)
         if (kind != "call" && kind != "join") return "error: use phone ask call \"NAME\", phone ask join \"MEETING\", phone ask delete \"WHAT\" or phone ask link \"URL\""
@@ -959,6 +966,20 @@ class MittenService : AccessibilityService() {
         return "error: nothing saved yet. The task says \"$hit\": if the user asked to hear the answer, add --say; if those words are part of a message, keep them as they are and send the same command again"
     }
 
+    // Words match only as written, so a topic saved as one word ("price") misses "how much would it cost", and a dropped
+    // condition fires on everything (evals sales-02, sales-04, pro-01). Said once per rule and run, worded
+    // as an "if", since the request's wording is only a hint: the model decides.
+    private fun unconditioned(app: String, match: String, from: String, cond: String, run: Int): String? {
+        if (cond.isNotEmpty()) return null
+        val hit = Conditions.said(Agent.userWords) ?: return null
+        if (conditionTold.size > 50) conditionTold.clear()
+        if (!conditionTold.add("$run\n$app\n$match\n$from")) return null
+        return "error: nothing saved yet. If the user gave a topic or condition (they said \"$hit\"), put it in --if \"condition\" with words \"\": " +
+            "words match only as written. If not, send the same command again"
+    }
+
+    private val conditionTold = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     private fun addSchedule(p: Map<String, String>, run: Int, once: Boolean): String {
         val task = p["task"].orEmpty().trim()
         // A task started by a notification could be steered by its text, so only the user's own requests may set up schedules.
@@ -1029,6 +1050,7 @@ class MittenService : AccessibilityService() {
         // A run steered by a malicious message could otherwise make itself permanent, so only the user's own tasks may save rules.
         if (!Agent.interactive) return "error: rules can only be set up in a task the user started"
         Rules.invalid(this, app, match, task, from)?.let { return it }
+        unconditioned(app, match, from, cond, run)?.let { return it }
         val any = app.trim().equals("any", true)
         val q = "Save a rule? " + Wording.spoken(Rules.Rule(app.ifBlank { "?" }, if (any) "*" else "", match.trim(), task, from = from, cond = cond))
             .replaceFirstChar { it.uppercase() } + ": $task" + Wording.aloud(say)
@@ -1477,6 +1499,7 @@ class MittenService : AccessibilityService() {
         val n = nodes[id - 1]
         blocked(n)?.let { return it }
         deleteGuard(n)?.let { return if (it == NO_DELETE_TAP) NO_DELETE_SET else it }
+        orderGuard(n, sliderName(n))?.let { return it.replace("not tapped", "not set").replace("tap it again", "set it again") }
         n.refresh()
         val r = n.rangeInfo
         if (r == null || !isSlider(n)) return "error: [$id] is not a slider; set works on a `slider` from phone screen"
@@ -1708,14 +1731,10 @@ class MittenService : AccessibilityService() {
         return null
     }
 
-    private fun tapGuard(n: AccessibilityNodeInfo?): String? = callGuard(n) ?: deleteGuard(n)
+    private fun tapGuard(n: AccessibilityNodeInfo?): String? = callGuard(n) ?: deleteGuard(n) ?: orderGuard(n)
 
-    // Deleting files or photos, many items at once or anything for good asks once per run even in act mode, since the user
-    // can't take it back. The model is told to ask first; this catches the tap when it didn't. Only the tapped control's own
-    // short label counts, never a row's text or a field's contents, plus a plain confirm in a dialog about a bulk delete.
-    private fun deleteGuard(tapped: AccessibilityNodeInfo?): String? {
-        val n = tapped ?: return null
-        if (!Agent.running || Agent.deleteApproved() || n.isEditable) return null
+    // The clickable a tap on n lands on, and its own short label: never a row's text or a field's contents.
+    private fun tapLabels(n: AccessibilityNodeInfo): Pair<AccessibilityNodeInfo, List<String>> {
         var clicked: AccessibilityNodeInfo = n
         var t: AccessibilityNodeInfo? = n
         for (i in 0 until 6) {
@@ -1726,13 +1745,102 @@ class MittenService : AccessibilityService() {
             }
             t = node.parent
         }
-        if (clicked.isEditable) return null
         fun own(x: AccessibilityNodeInfo) = listOfNotNull(x.text?.toString(), x.contentDescription?.toString()).filter { it.isNotBlank() }
         val labels: List<String> = own(clicked).ifEmpty { own(n) }.ifEmpty {
             val inside = ArrayList<String>()
             collect(clicked, inside, 0)
             if (inside.size == 1) inside else emptyList()
         }
+        return clicked to labels
+    }
+
+    // The model placed orders and said "paid by card" without asking, so the final order or payment step needs a yes to a
+    // `phone ask` about the order in a task the user started; a one-time task, routine or rule may order cash on delivery
+    // unless the user turned on "ask before acting". Card, UPI or a wallet is the user's to pay, yes or not.
+    private fun orderGuard(tapped: AccessibilityNodeInfo?, name: String? = null): String? {
+        val n = tapped ?: return null
+        if (!Agent.running || n.isEditable) return null
+        val (clicked, _) = tapLabels(n)
+        if (clicked.isEditable) return null
+        // Every text on the control counts: a row of texts ("₹450", "TOTAL", "Place Order") or a description over them.
+        val own = listOfNotNull(clicked.text, clicked.contentDescription, n.text, n.contentDescription, name).map { it.toString() }.filter { it.isNotBlank() }
+        val inside = ArrayList<String>().also { collect(clicked, it, 0) }
+        val step = (own + inside).firstNotNullOfOrNull { Gate.orderStep(it) } ?: return null
+        return orderRule(clicked, step)
+    }
+
+    // Only the words of the order step itself say how it pays ("Pay with card"); a product's name ("Leather Wallet") doesn't.
+    private fun orderRule(at: AccessibilityNodeInfo, step: String): String? {
+        if (Gate.payMethod(step) || payMethodChosen(at)) {
+            Log.i("mitten", "refused a card, UPI or wallet payment in ${at.packageName}")
+            return NO_PAY_TAP
+        }
+        if (orderAllowed()) return null
+        Log.i("mitten", "refused an order in ${at.packageName} without a yes")
+        return NO_ORDER_TAP
+    }
+
+    private fun orderAllowed() = (Agent.unattended() && !Prefs.askFirst(this)) || Agent.orderApproved()
+
+    // A checked or selected choice in the control's window, off-screen too, that names card, UPI or a wallet and not cash
+    // or delivery ("Pay on delivery · UPI / Card accepted at doorstep" is cash). A web page's radio has no text of its own;
+    // its label is the text beside it.
+    private fun payMethodChosen(n: AccessibilityNodeInfo): Boolean {
+        val todo = ArrayDeque(listOfNotNull(windowRoot(n)))
+        var seen = 0
+        while (todo.isNotEmpty() && seen++ < 3000) {
+            val x = todo.removeFirst()
+            if (x.isChecked || x.isSelected) {
+                val own = listOfNotNull(x.text?.toString(), x.contentDescription?.toString()).filter { it.isNotBlank() }
+                val words = own.ifEmpty { ArrayList<String>().also { collect(x, it, 0) } }.ifEmpty { listOfNotNull(beside(x)) }
+                if (Gate.paidBy(words)) return true
+            }
+            for (i in 0 until x.childCount) x.getChild(i)?.let { todo.addLast(it) }
+        }
+        return false
+    }
+
+    // A radio's label sits after it when its row starts with a radio, before it otherwise.
+    private fun beside(x: AccessibilityNodeInfo): String? {
+        val p = x.parent ?: return null
+        val kids = (0 until p.childCount).map { p.getChild(it) }
+        val i = kids.indexOf(x).takeIf { it >= 0 } ?: return null
+        val after = kids.firstOrNull()?.isCheckable == true
+        val side = if (after) kids.drop(i + 1) else kids.take(i).reversed()
+        return side.firstNotNullOfOrNull { c -> c?.takeIf { !it.isCheckable }?.let { label(it) }?.takeIf { it.isNotBlank() } }
+    }
+
+    // Enter in a form's field can submit the order its page shows, whichever key word ran it; a search box or a chat's
+    // message box can't.
+    private fun orderKey(field: AccessibilityNodeInfo): String? {
+        if (!Agent.running || orderAllowed()) return null
+        val pkg = field.packageName?.toString()
+        if (Gate.messagingApp(pkg, smsApp())) return null
+        val hints = listOfNotNull(field.hintText?.toString(), field.viewIdResourceName, field.contentDescription?.toString())
+        if (hints.any { it.contains("search", ignoreCase = true) }) return null
+        val todo = ArrayDeque(listOfNotNull(windowRoot(field)))
+        var seen = 0
+        while (todo.isNotEmpty() && seen++ < 3000) {
+            val x = todo.removeFirst()
+            if (x.isVisibleToUser && x.isClickable && !x.isEditable &&
+                listOfNotNull(x.text, x.contentDescription).any { Gate.orderStep(it.toString()) != null }
+            ) {
+                Log.i("mitten", "refused a key in a field beside an order step in $pkg without a yes")
+                return NO_ORDER_KEY
+            }
+            for (i in 0 until x.childCount) x.getChild(i)?.let { todo.addLast(it) }
+        }
+        return null
+    }
+
+    // Deleting files or photos, many items at once or anything for good asks once per run even in act mode, since the user
+    // can't take it back. The model is told to ask first; this catches the tap when it didn't. Only the tapped control's own
+    // short label counts, never a row's text or a field's contents, plus a plain confirm in a dialog about a bulk delete.
+    private fun deleteGuard(tapped: AccessibilityNodeInfo?): String? {
+        val n = tapped ?: return null
+        if (!Agent.running || Agent.deleteApproved() || n.isEditable) return null
+        val (clicked, labels) = tapLabels(n)
+        if (clicked.isEditable) return null
         val media = Gate.mediaApp(n.packageName?.toString())
         val hit = labels.any { Gate.deletes(it, null, null, media) } ||
             listOfNotNull(n.viewIdResourceName, clicked.viewIdResourceName).any { Gate.deletes(null, null, it, media) } ||
@@ -2163,6 +2271,7 @@ class MittenService : AccessibilityService() {
         blocked(n)?.let { return it }
         // The field's own text ("delete all emails" typed into a search) is not a delete button.
         callGuard(n)?.let { return it }
+        orderKey(n)?.let { return it }
         if (!n.isShowingHintText) typeGuard(n, n.text?.toString().orEmpty())?.let { return it.replace("type it again", "press it again") }
         val send = imeSend(n)
         if (send?.startsWith("error") == true) return send

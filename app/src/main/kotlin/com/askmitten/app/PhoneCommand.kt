@@ -10,7 +10,7 @@ object PhoneCommand {
         data class Done(val text: String, val say: Boolean = false) : Call()
         data class Fail(val text: String) : Call()
         data class Wait(val seconds: Double) : Call()
-        object Help : Call()
+        data class Help(val topic: String = "") : Call()
     }
 
     const val ONE = "one `phone` command per call; issue several tool calls or use `phone do`"
@@ -31,7 +31,7 @@ object PhoneCommand {
         val words = tokenize(command.trim())
         val args = if (words.firstOrNull() == "phone") words.drop(1) else words
         if (words.isEmpty()) throw Rejected("empty command; write a `phone` command such as `phone screen`")
-        val verb = args.firstOrNull() ?: return Call.Help
+        val verb = args.firstOrNull() ?: return Call.Help()
         // A bare `set` is the shell's (`set -e`) unless it reads like `set T N`.
         val shellSet = verb == "set" && (args.size != 3 || args[2].removeSuffix("%").toDoubleOrNull() == null)
         if (words[0] != "phone" && (verb !in VERBS || shellSet)) {
@@ -135,6 +135,7 @@ object PhoneCommand {
                 Call.Route("/$verb", listOf("when" to a.getOrElse(1) { "" }, "task" to a.drop(2).joinToString(" ")) + said(args))
             }
             "cancel" -> route("/cancel", "id" to arg(2))
+            "help" -> Call.Help(arg(2))
             "unschedule" -> route("/unschedule", "id" to arg(2))
             "done" -> Call.Done(from(2).filter { it != SAY }.joinToString(" "), say = SAY in from(2))
             "fail" -> Call.Fail(rest(2))
@@ -143,7 +144,7 @@ object PhoneCommand {
                     ?: throw Rejected("wait needs a number of seconds up to $MAX_WAIT_S, such as `phone wait 5`")
                 Call.Wait(s)
             }
-            else -> Call.Help
+            else -> Call.Help()
         }
     }
 
@@ -169,11 +170,27 @@ object PhoneCommand {
 
     private fun said(words: List<String>) = if (SAY in words) listOf("say" to "1") else emptyList()
 
-    // Without spoken answers, the --say lines go.
-    val HELP get() = if (Features.SPEECH) FULL_HELP else FULL_HELP.lines().filterNot { SAY in it }.joinToString("\n")
+    // Without spoken answers, the --say lines go. The brief keeps one line per command; the detail lives here, where the agent
+    // looks it up (`phone help once`), and in each command's own errors.
+    fun help(topic: String = ""): String {
+        val all = (if (Features.SPEECH) FULL_HELP else FULL_HELP.lines().filterNot { SAY in it }.joinToString("\n")).lines()
+        val t = topic.trim().removePrefix("phone ").trim().lowercase()
+        if (t.isEmpty()) return all.joinToString("\n") + "\n" + SAVED_NOTE
+        val out = ArrayList<String>()
+        var keep = false
+        for (line in all) {
+            if (!line.startsWith(" ")) keep = line.startsWith("phone $t ") || line == "phone $t" || line.startsWith("phone $t\t")
+            if (keep) out += line
+        }
+        if (t in setOf("once", "every", "when")) out += SAVED_NOTE
+        return if (out.isEmpty()) "no command phone $t; these are all of them:\n" + help() else out.joinToString("\n")
+    }
 
     private const val FULL_HELP = """phone screen            list what is on screen, one numbered element per line
+                        every action prints the new screen; element numbers change after each action
 phone tap T             tap a target: element number N, exact "label" or #viewId
+                        a label matches exactly (any case); a part of a label matches only if one element has it;
+                        write '"6"' for a label that is a number
 phone longpress T       long-press a target (or: phone longpress X Y)
 phone set T N           set slider T to N percent (0-100), such as phone set "Media volume" 40
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
@@ -183,40 +200,64 @@ phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument
                         open NAME, wait SECONDS, expect "text", expect "label" ON|OFF
                         each step waits up to 3 s for an exact label; stops at the first miss
                         or after 25 s; a number T works only in the first step
+                        plan the whole path with the labels apps usually show and end with expect;
+                        add wait steps only for something slow, such as a page loading
 phone swipe up|down|left|right
 phone back | home | recents | notifications | quicksettings
 phone key enter|search|send|done   press the focused field's keyboard action (submit a search, send, finish);
-                        says when it can't tell whether the app acted: check the screen then
+                        if it says it saw no change or can't tell whether the app acted, check the screen
+                        before pressing anything again, so nothing is sent twice
 phone key tab           move to the next text field on the screen
-phone open NAME         open an app by name or package
+phone open NAME         open an app by name or part of it, or by package; run phone apps when it fails
 phone apps              list installed apps
 phone skill NAME        read an added skill card by name or app package
 phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
-                        start an Android intent; extras are k=text, k:int=6, k:long=, k:bool=true, k:ints=2,3
+                        start an Android intent; each extra is its own argument, quoted when it has spaces;
+                        extras are text unless typed: k:int=6, k:long=..., k:bool=true, k:ints=2,3
+                        (apps silently ignore a number sent as text); on "nothing handles", tap through the app
+                        direct calls are not supported: android.intent.action.DIAL data=tel:NUMBER opens the dialler
 phone link URL          open a web or app link
                         alarms, timers, dialling, maps, search and settings panels open at once;
-                        anything that sends, shares, pays or opens an app link asks the user first (waits up to 3 minutes)
+                        paying or opening an app link asks the user first (waits up to 3 minutes); with "ask before acting" on, so do sends and shares
 phone tapxy X Y         tap a screen coordinate (last resort)
-phone notifs [N]        the N most recent notifications, newest first (default 15)
+phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
-phone ask call "NAME"   ask before a tap that starts a call (phone ask join "MEETING" before joining one); Mitten words it
-phone ask delete "WHAT" ask once before deleting files, photos, many items or anything for good; one yes covers this task
+                        yes or no only: for any other question, end the task with the question as your reply
+                        a no or no answer ends that goal: stop, don't do it another way and don't ask again
+phone ask call "NAME"   ask right before a tap that starts or answers a call (phone ask call "Amara, video" for video;
+                        phone ask join "MEETING" before "Join now" in Meet or Zoom); Mitten words it; no other question's
+                        yes allows a call, and one yes allows one call within a minute; hanging up, mute and speaker need none
+phone ask delete "WHAT" ask once before deleting files, photos, many items or anything for good, naming what and how
+                        many, such as phone ask delete "6 screenshots"; one yes covers this task's deletes
 phone ask link "URL"    ask before opening a link from a message whose domain the user didn't type; Mitten shows its real domain; one yes covers that link
-phone once "WHEN" "task"    save a one-time task: it runs the task by itself once, then it is gone;
-                        WHEN is +10m (from now), HH:MM (the next one) or YYYY-MM-DD HH:MM (24-hour, local time)
-phone every "WHEN" "task"   save a routine: it runs the task by itself each time; WHEN is one of:
-                        daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM,
+phone once "WHEN" "task"    save a one-time task ("at 6 tonight", "in 2 hours", "tomorrow at 9"): it runs the task by itself once, then it is gone;
+                        WHEN is HH:MM (the next one), YYYY-MM-DD HH:MM (24-hour, local time) or +10m / +2h from now
+                        "tell me to ... at 5" is a one-time task in the user's words, not an alarm; "remind me", alarms and timers go to Clock
+phone every "WHEN" "task"   save a routine ("every day", "each morning", "on Mondays", "weekends"): it runs the task by itself each time;
+                        WHEN is one of: daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM,
                         every Nd HH:MM [from YYYY-MM-DD] (24-hour, local time)
-phone when APP "words" "task"   save a rule: when a notification from APP (or "any") contains the words ("" for any), run the task
-    [--from "NAME"] [--if "condition"]   only when NAME sent it (group chats too); only when a quick model check says
-                        the notification matches the condition, in the user's words (costs a little per notification)
+phone when APP "words" "task"   save a rule ("whenever", "every time", "when X messages me"): when a notification from
+                        APP (or "any") contains the words ("" for any), run the task; words match only as written,
+                        so keep them for a fixed word the message will contain ("delivered", "OTP")
+    [--from "NAME"]     only when NAME sent it (group chats too); for a person use --from with words "", the name as saved
+                        in Contacts (look up "my landlord" there; ask the user if unsure), keeping the app if the user named one
+    [--if "condition"]  only when a quick model check says the notification matches the condition, in the user's words;
+                        a topic or intent ("asking about prices", "about the board deck", "says he's ready to sign")
+                        goes here with words "", since a message can say it many ways; it costs a little per notification:
+                        phone when Messages --from "Kenji" --if "it's about rent" "" "tell me what Kenji says"
+                        if a similar rule exists, phone when says so or asks the user; report what it prints
     [--say]             on once, every or when: read its answer aloud, when the user asks for that
-phone saved             list one-time tasks, routines and rules with their ids, next run and last result
-phone cancel ID         delete the one-time task, routine or rule with that id
-phone remember "fact"   offer to remember a fact the user asked you to keep; returns at once, the user decides
+phone saved             list one-time tasks, routines and rules with their ids, next run and last result;
+                        run it when the user asks what you will do on your own or what is saved
+phone cancel ID         delete the one-time task, routine or rule with that id, when the user asks
+phone remember "fact"   offer to remember a lasting fact or preference, only when the user asks ("remember that I'm vegetarian"):
+                        one short sentence in their words; never on your own, for something read on screen, or a password,
+                        code or card number; returns at once while the user decides, so never wait or retry
 phone wait N            wait N seconds (up to 60), then print the screen
 phone fail "why"        end the task as not done: what went wrong and what the user can do about it
-phone done --say "answer"   end the task with this answer, read aloud, when the user asked to hear it
-Every action prints the new screen. Element numbers change after each action.
-A label matches exactly (any case); a part of a label matches only if one element has it."""
+phone done --say "answer"   end the task with this answer, read aloud, when the user asked to hear it"""
+
+    private const val SAVED_NOTE = """A saved task (once, every, when) is the full instruction for a run nobody watches, such as "order 1 litre of Amul milk on Blinkit",
+without words relative to now: "tomorrow at 9, text Mei good luck" saves "text Mei good luck", but "every evening, check
+tomorrow's flights" keeps "tomorrow's". With no time given, use 08:00 for morning, 14:00 afternoon, 19:00 evening, 21:00 night."""
 }

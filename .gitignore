@@ -13,3 +13,4 @@ content/
 
 # Release APKs from scripts/release.sh
 dist/
+__pycache__/

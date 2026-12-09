@@ -16,7 +16,7 @@ The code is the source of truth. Don't describe implemented behaviour in docs. W
 
 ## Skill cards
 
-Cards in app/src/main/assets/skills use only `phone` verbs with visible text or `#viewId` selectors: no `tapxy`, coordinates, hard-coded element numbers or personal data (telling the agent to tap by number from the latest screen is fine), and any send, delete or pay step comes after `phone ask`. A card ships only with a real `verified-on` device. App cards must fit `Skills.CARD_MAX`; android-basics, which is always in the brief, is exempt. Nothing lints this, so check by hand.
+Cards in app/src/main/assets/skills use only `phone` verbs with visible text or `#viewId` selectors: no `tapxy`, coordinates, hard-coded element numbers or personal data (telling the agent to tap by number from the latest screen is fine). Sends, deletes, calls, orders and payments in a card follow the brief's rules for the active mode, and a card adds no `phone ask` beyond the brief's. A card ships only with a real `verified-on` device. App cards must fit `Skills.CARD_MAX`; android-basics, which is always in the brief, is exempt. Nothing lints this, so check by hand.
 
 ## Tests
 
