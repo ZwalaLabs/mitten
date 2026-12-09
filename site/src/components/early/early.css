@@ -1,0 +1,94 @@
+/* Controls and result panels for the early-access page. :where() keeps specificity low so a component can restyle them. */
+.ev [hidden] { display: none !important; }
+:where(.ev) h2:focus { outline: none; }
+:where(.ev) .field { display: grid; gap: var(--s8); margin: 0; padding: 0; border: 0; min-width: 0; }
+:where(.ev) .field label, :where(.ev) .field legend { padding: 0; font-size: var(--text-14); font-weight: var(--w-strong); color: var(--ink); }
+:where(.ev) .profile legend { margin-bottom: var(--s8); }
+:where(.ev) .input {
+  width: 100%; min-width: 0; min-height: var(--s48); padding: 0 var(--s16); border: 0; border-radius: var(--r-pill);
+  background: #fff; color: var(--ink); font: inherit; font-size: var(--text-16); box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow var(--fast);
+}
+:where(.ev) .input::placeholder { color: #9a9187; }
+:where(.ev) .input:hover { box-shadow: inset 0 0 0 1px #c9bfae; }
+:where(.ev) .input:focus { outline: none; box-shadow: inset 0 0 0 2px var(--ink); }
+:where(.ev) .input[aria-invalid='true'] { box-shadow: inset 0 0 0 2px var(--rust); }
+:where(.ev) textarea.input { border-radius: var(--r16); padding: var(--s12) var(--s16); min-height: var(--s64); resize: vertical; line-height: var(--lh-snug); }
+:where(.ev) .nets { display: flex; flex-wrap: wrap; gap: var(--s8); }
+:where(.ev) .nets label { position: relative; cursor: pointer; }
+:where(.ev) .nets input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+:where(.ev) .nets span {
+  display: inline-flex; align-items: center; min-height: var(--s32); padding: 0 var(--s16); border-radius: var(--r-pill);
+  background: #fff; box-shadow: inset 0 0 0 1px var(--line); font-size: var(--text-14); font-weight: var(--w-strong);
+}
+:where(.ev) .nets input:checked + span { background: var(--ink); color: #fff; box-shadow: none; }
+:where(.ev) .nets input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
+:where(.ev) .handle { display: flex; align-items: center; border-radius: var(--r-pill); background: #fff; box-shadow: inset 0 0 0 1px var(--line); }
+:where(.ev) .handle:focus-within { box-shadow: inset 0 0 0 2px var(--ink); }
+:where(.ev) .prefix { flex: none; padding-left: var(--s16); color: var(--ink-2); font-size: var(--text-16); white-space: nowrap; }
+:where(.ev) .handle .input, :where(.ev) .handle .input:focus { flex: 1; box-shadow: none; background: transparent; }
+:where(.ev) .prefix:not([hidden]) + .input { padding-left: var(--s4); }
+:where(.ev) .hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+/* Takes no space until the bot check needs its visible checkbox. */
+:where(.ev) .bot:not([data-interactive]) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:where(.ev) .hint { font-size: var(--text-14); color: var(--ink-2); text-wrap: pretty; }
+:where(.ev) .hint a, :where(.ev) .notice a { color: var(--ink); text-underline-offset: 0.2em; }
+:where(.ev) .error { font-size: var(--text-16); font-weight: var(--w-strong); color: var(--rust); }
+:where(.ev) .error:empty { display: none; }
+:where(.ev) .notice { padding: var(--s12) var(--s16); border-radius: var(--r16); background: var(--well); color: var(--ink); font-size: var(--text-16); }
+:where(.ev) .submit { justify-content: center; }
+:where(.ev) .btn[data-busy] { cursor: progress; opacity: 0.86; }
+:where(.ev) .spin { display: none; width: var(--s16); height: var(--s16); border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; }
+:where(.ev) .btn[data-busy] .spin { display: block; }
+
+:where(.ev) .granted, :where(.ev) .waitlisted, :where(.ev) .already { display: grid; gap: var(--s24); }
+:where(.ev) .get { display: grid; gap: var(--s24); align-items: center; }
+:where(.ev) .qr { display: none; margin: 0; justify-items: center; gap: var(--s8); }
+:where(.ev) .qr [data-qr] { width: 168px; padding: var(--s8); border-radius: var(--r16); background: #fff; box-shadow: inset 0 0 0 1px var(--line); }
+:where(.ev) .qr svg { display: block; width: 100%; height: auto; }
+:where(.ev) .qr figcaption { font-size: var(--text-14); color: var(--ink-2); }
+:where(.ev) .get-actions { display: grid; gap: var(--s12); justify-items: stretch; }
+:where(.ev) .get-actions .btn { justify-content: center; }
+:where(.ev) .steps { display: grid; gap: var(--s8); margin: 0; padding-left: var(--s24); list-style: decimal; color: var(--ink-2); font-size: var(--text-16); line-height: var(--lh-text); }
+:where(.ev) .steps li::marker { color: var(--ink); font-weight: var(--w-strong); }
+:where(.ev) .waitlisted > p, :where(.ev) .already > p { color: var(--ink-2); }
+:where(.ev) .waitlisted b { color: var(--ink); overflow-wrap: anywhere; }
+
+/* A quiet row under the result that opens in place: the install steps. */
+:where(.ev) .folds { display: grid; margin-bottom: calc(-1 * var(--s12)); }
+:where(.ev) .fold { border-top: 1px solid var(--line); }
+:where(.ev) .fold > summary {
+  display: flex; align-items: center; gap: var(--s12); min-height: var(--s48); margin: 0 calc(-1 * var(--s8)); padding: 0 var(--s8); list-style: none; cursor: pointer;
+  font-size: var(--text-16); font-weight: var(--w-strong); color: var(--ink);
+}
+:where(.ev) .fold > summary::-webkit-details-marker { display: none; }
+:where(.ev) .fold > summary:focus-visible { border-radius: var(--r12); outline-offset: -2px; box-shadow: none; }
+:where(.ev) .fold > summary::after {
+  content: ''; flex: none; width: 8px; height: 8px; margin: 0 var(--s4) var(--s4); border: solid var(--ink-2); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+:where(.ev) .fold[open] > summary::after { margin-bottom: calc(-1 * var(--s4)); transform: rotate(225deg); }
+:where(.ev) .fold .tag { margin-left: auto; font-size: var(--text-14); font-weight: var(--w-text); color: var(--ink-2); }
+:where(.ev) .fold-body { display: grid; gap: var(--s16); padding: var(--s4) 0 var(--s24); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(.ev) .spin { animation: ev-spin 0.9s linear infinite; }
+  :where(.ev) .fold > summary::after { transition: transform var(--fast), margin var(--fast); }
+  :where(.ev) .fold[open] > .fold-body { animation: ev-open 240ms ease-out both; }
+}
+@keyframes ev-spin { to { transform: rotate(360deg); } }
+@keyframes ev-open { from { opacity: 0; transform: translateY(calc(-1 * var(--s4))); } }
+
+@media (min-width: 720px) {
+  :where(.ev) .qr { display: grid; }
+  :where(.ev) .get { grid-template-columns: auto minmax(0, 1fr); }
+}
+
+/* From 560px the email and the button share one pill. */
+:where(.ev) .send { display: grid; gap: var(--s12); }
+@media (min-width: 560px) {
+  :where(.ev) .send { grid-template-columns: minmax(0, 1fr) auto; }
+  :where(.ev) .send > .input { grid-area: 1 / 1 / 2 / 3; min-height: 56px; padding: 0 216px 0 var(--s24); box-shadow: var(--shadow-2), inset 0 0 0 1px var(--line); }
+  :where(.ev) .send > .input:focus { box-shadow: var(--shadow-2), inset 0 0 0 2px var(--ink); }
+  :where(.ev) .send > .input[aria-invalid='true'] { box-shadow: var(--shadow-2), inset 0 0 0 2px var(--rust); }
+  :where(.ev) .send > .submit { grid-area: 1 / 2; margin: var(--s4); z-index: 1; box-shadow: none; }
+  :where(.ev) .send > :is(.bot, .error) { grid-column: 1 / -1; }
+}

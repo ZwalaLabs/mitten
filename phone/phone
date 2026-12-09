@@ -7,6 +7,7 @@ case "${1:-}" in
   skill) call skill --data-urlencode "name=${2:-}" ;;
   tap) call tap --data-urlencode "sel=${2:-}" ;;
   set) call set --data-urlencode "sel=${2:-}" --data-urlencode "to=${3:-}" ;;
+  volume) call volume --data-urlencode "stream=${2:-}" --data-urlencode "to=${3:-}" ;;
   tapxy) call tapxy --data-urlencode "x=${2:-}" --data-urlencode "y=${3:-}" ;;
   longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "sel=${2:-}"; fi ;;
   type) if [ $# -ge 3 ]; then call type --data-urlencode "sel=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
@@ -42,7 +43,10 @@ phone tap T             tap a target: element number N, exact "label" or #viewId
                         a label matches exactly (any case); a part of a label matches only if one element has it;
                         write '"6"' for a label that is a number
 phone longpress T       long-press a target (or: phone longpress X Y)
-phone set T N           set slider T to N percent (0-100), such as phone set "Media volume" 40
+phone set T N           set slider T to N percent (0-100), such as phone set "Display brightness" 40
+phone volume [S N]      the volume levels; with S (media, ring, alarm, notification or call) and N (0-100, up or down)
+                        it sets one at once from any screen, such as phone volume media 30; "the volume" while
+                        something plays is media
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,

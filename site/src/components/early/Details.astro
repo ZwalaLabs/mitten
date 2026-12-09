@@ -1,0 +1,77 @@
+---
+import './early.css';
+import { EARLY_PAGES, type EarlyPage } from '../../lib/early';
+
+interface Props {
+  from: EarlyPage;
+}
+const { from } = Astro.props;
+const nets = [
+  { value: from, label: EARLY_PAGES[from].name },
+  ...(Object.keys(EARLY_PAGES) as EarlyPage[]).filter((p) => p !== from).map((p) => ({ value: p, label: EARLY_PAGES[p].name })),
+  { value: 'linkedin', label: 'LinkedIn' },
+  { value: 'x', label: 'X' },
+  { value: 'instagram', label: 'Instagram' },
+];
+---
+
+<dialog class="ask" data-details aria-labelledby="ask-title" aria-describedby="ask-sub">
+  <form class="details" novalidate>
+    <div class="ask-head">
+      <h2 id="ask-title" tabindex="-1">three quick questions</h2>
+      <p class="ask-sub" id="ask-sub">all optional. they tell us which tasks and phones to work on next.</p>
+    </div>
+    <div class="field">
+      <label for="hn-use">what would you hand to Mitten first? <span class="opt">optional</span></label>
+      <textarea class="input" id="hn-use" name="use" rows="2" maxlength="400" placeholder="turn on do not disturb when my calendar says focus…"></textarea>
+    </div>
+    <div class="field">
+      <label for="hn-phone">which phone do you use? <span class="opt">optional</span></label>
+      <input class="input" id="hn-phone" name="phone" placeholder="Pixel 8, Galaxy A55, Oppo Reno…" maxlength="80" />
+    </div>
+    <fieldset class="field profile">
+      <legend>where can we find you online? <span class="opt">optional</span></legend>
+      <div class="nets" role="radiogroup">
+        {nets.map((n, i) => <label><input type="radio" name="net" value={n.value} checked={i === 0} /><span>{n.label}</span></label>)}
+      </div>
+      <div class="handle">
+        <span class="prefix" aria-hidden="true" hidden></span>
+        <input class="input" id="hn-handle" name="handle" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="your username" maxlength="200" aria-label="your username or profile link" />
+      </div>
+    </fieldset>
+    <p class="error" role="alert"></p>
+    <div class="ask-actions">
+      <button class="btn btn-ink" type="submit" data-save><span class="spin" aria-hidden="true"></span><span data-label>save</span></button>
+      <button class="btn btn-quiet" type="button" data-skip>skip</button>
+    </div>
+  </form>
+</dialog>
+
+<style>
+  .ask {
+    width: min(100% - var(--s32), 520px); max-height: calc(100dvh - var(--s32)); margin: auto; padding: 0;
+    border: 0; border-radius: var(--r32); background: var(--page); color: var(--ink); box-shadow: var(--shadow-3);
+    overflow: auto; overscroll-behavior: contain;
+  }
+  .ask::backdrop { background: rgb(30 28 25 / 0.4); }
+  .details { display: grid; gap: var(--s16); padding: var(--s32); }
+  .ask-head { display: grid; gap: var(--s4); }
+  .ask-head h2 { font-size: var(--text-24); line-height: var(--lh-tight); letter-spacing: var(--track-head); font-weight: var(--w-strong); }
+  .ask-head h2:focus { outline: none; }
+  .ask-sub { color: var(--ink-2); font-size: var(--text-14); text-wrap: pretty; }
+  .opt { font-weight: var(--w-text); color: var(--ink-3); }
+  .ask-actions { display: flex; gap: var(--s8); }
+  .ask-actions .btn { flex: 1 1 0; justify-content: center; }
+  @media (prefers-reduced-motion: no-preference) {
+    .ask[open] { animation: ask-pop var(--spring-time) var(--spring) both; }
+  }
+  @keyframes ask-pop { from { opacity: 0; transform: scale(0.96); } }
+  @keyframes ask-rise { from { opacity: 0; transform: translateY(var(--s48)); } }
+  @media (max-width: 719px) {
+    .ask { width: 100%; max-width: none; max-height: calc(100dvh - var(--s24)); margin: auto 0 0; border-radius: var(--r32) var(--r32) 0 0; }
+    .details { gap: var(--s16); padding: var(--s24) var(--s16) calc(var(--s16) + env(safe-area-inset-bottom)); }
+  }
+  @media (max-width: 719px) and (prefers-reduced-motion: no-preference) {
+    .ask[open] { animation: ask-rise 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+  }
+</style>

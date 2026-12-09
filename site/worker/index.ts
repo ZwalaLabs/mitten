@@ -108,7 +108,7 @@ async function details(request: Request, env: Env) {
      WHERE edit_hash = ? AND details_at IS NULL`,
   )
     .bind(
-      text(body.link, 200),
+      profileLink(body.link),
       text(body.phone, 80),
       text(body.use, 400),
       await sha256(edit),
@@ -145,7 +145,7 @@ async function hnJoin(request: Request, env: Env) {
 
   const body = await readBody(request);
   if (!body) return json({ error: 'bad_request' }, 400);
-  if (text(body.company, 200)) return json({ status: 'waitlist', left: 0 });
+  if (text(body.company, 200)) return json({ status: 'waitlist', left: 0, edit: crypto.randomUUID() });
 
   const email = text(body.email, 254)?.toLowerCase();
   if (!email || !EMAIL.test(email)) return json({ error: 'invalid_email' }, 400);
@@ -157,12 +157,15 @@ async function hnJoin(request: Request, env: Env) {
 
   const country = (request as Request & { cf?: { country?: string } }).cf?.country ?? null;
   // An address already on the list keeps its details: knowing an address must not let anyone rewrite them.
-  await env.DB.prepare(
+  const editToken = crypto.randomUUID();
+  const inserted = await env.DB.prepare(
     `INSERT INTO signups (email, edit_hash, country, source, link, phone, use_case, details_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END) ON CONFLICT(email) DO NOTHING`,
   )
-    .bind(email, await sha256(crypto.randomUUID()), country, from, link, phone, use, use || phone || link ? 1 : 0)
+    .bind(email, await sha256(editToken), country, from, link, phone, use, use || phone || link ? 1 : 0)
     .run();
+  // Only a new signup gets a token for adding details after the fact (POST /api/waitlist/details).
+  const edit = inserted.meta.changes > 0 ? editToken : undefined;
 
   // An address that already has a link never gets a new one: knowing an address must not mint links or kill its owner's.
   const existing = () =>
@@ -183,9 +186,9 @@ async function hnJoin(request: Request, env: Env) {
     .run();
   if (granted.meta.changes === 0) {
     const raced = await existing();
-    return raced ? already(raced) : json({ status: 'waitlist', left: 0 });
+    return raced ? already(raced) : json({ status: 'waitlist', left: 0, edit });
   }
-  return json({ status: 'granted', url: `/dl/${token}`, hours: HN_LINK_HOURS, version: env.APK_VERSION, left: await hnLeft(env) }, 201);
+  return json({ status: 'granted', url: `/dl/${token}`, hours: HN_LINK_HOURS, version: env.APK_VERSION, left: await hnLeft(env), edit }, 201);
 }
 
 async function download(request: Request, env: Env, token: string) {

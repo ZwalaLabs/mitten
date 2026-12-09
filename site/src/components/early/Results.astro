@@ -1,0 +1,50 @@
+---
+import './early.css';
+import { EARLY_PAGES, type EarlyPage } from '../../lib/early';
+
+interface Props {
+  from: EarlyPage;
+}
+const { from } = Astro.props;
+const { name } = EARLY_PAGES[from];
+---
+
+<div class="granted" hidden>
+  <h2 tabindex="-1">here’s your download.</h2>
+  <div class="get">
+    <figure class="qr">
+      <div data-qr></div>
+      <figcaption>scan with your Android phone</figcaption>
+    </figure>
+    <div class="get-actions">
+      <a class="btn btn-ink" data-download href="#">download the app</a>
+      <button class="btn btn-quiet" type="button" data-copy>copy link</button>
+      <p class="hint">Mitten <span data-version></span>. the link is yours for <span data-hours>24</span> hours. we don’t email it, so copy it before you close this page.</p>
+    </div>
+  </div>
+  <div class="folds">
+    <details class="fold" data-install>
+      <summary>how to install<span class="tag">4 steps</span></summary>
+      <div class="fold-body">
+        <ol class="steps">
+          <li>download the file on your phone. if your browser says it might be harmful, tap “Download anyway”.</li>
+          <li>open the file. if Android asks, let your browser install apps.</li>
+          <li>if Play Protect says it hasn’t seen the app before, tap “Scan app”, then “Install”.</li>
+          <li>open Mitten and follow its setup. if a switch is grey, tap it once, then open app info, tap ⋮ and “allow restricted settings”.</li>
+        </ol>
+        <p class="hint" data-pilot>in India, Brazil, Singapore and Thailand, Play Protect can block apps from a file that use screen access, as Mitten does. if it says “App blocked to protect your device”, email <a href="mailto:hi@askmitten.com">hi@askmitten.com</a>. there’s no way around that block yet, but we’ll help you as best we can, and we’re working to get Mitten onto your phone as soon as possible.</p>
+        <p class="hint">stuck, or found a bug? email <a href="mailto:hi@askmitten.com">hi@askmitten.com</a>.</p>
+      </div>
+    </details>
+  </div>
+</div>
+
+<div class="already" hidden>
+  <h2 tabindex="-1" data-already-title></h2>
+  <p data-already-body></p>
+</div>
+
+<div class="waitlisted" hidden>
+  <h2 tabindex="-1">you’re on the list.</h2>
+  <p>we’ll email <b data-email></b> when your spot opens. thanks for coming over from {name}.</p>
+</div>

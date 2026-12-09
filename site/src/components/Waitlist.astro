@@ -65,6 +65,7 @@ const { id, source, class: className = '' } = Astro.props;
     <div class="wl-hp" aria-hidden="true">
       <label>company <input name="company" tabindex="-1" autocomplete="off" /></label>
     </div>
+    <div class="wl-bot" data-bot></div>
     <p class="wl-error" id={`${id}-error`} role="alert"></p>
     <p class="wl-note" id={`${id}-note`}>we’ll only email you about your invite. <a href="/privacy">privacy</a> · <a href="/terms">terms</a></p>
   </form>
@@ -123,7 +124,7 @@ const { id, source, class: className = '' } = Astro.props;
 </div>
 
 <script>
-  import { botToken, spendBotToken, warmBotCheck } from '../lib/turnstile';
+  import { botCheckMessage, botFailureCode, botToken, spendBotToken, warmBotCheck } from '../lib/turnstile';
 
   const copy = {
     empty: 'type your email so we can send your invite.',
@@ -251,7 +252,8 @@ const { id, source, class: className = '' } = Astro.props;
       if (field) email.focus();
     };
 
-    email.addEventListener('focus', warmBotCheck, { once: true });
+    const bot = join.querySelector<HTMLElement>('[data-bot]')!;
+    email.addEventListener('focus', () => warmBotCheck(bot), { once: true });
     email.addEventListener('input', () => {
       if (root.dataset.state === 'error' && (email.getAttribute('aria-invalid') !== 'true' || looksLikeEmail(email.value.trim()))) {
         error.textContent = '';
@@ -273,10 +275,12 @@ const { id, source, class: className = '' } = Astro.props;
       setBusy(submit, true, 'joining…');
       const company = join.querySelector<HTMLInputElement>('input[name="company"]')!.value;
       if (!company) track('waitlist_submitted', { source });
-      const turnstile = company ? '' : await botToken().catch(() => '');
+      let botFailure = '';
+      const turnstile = company ? '' : await botToken(bot).catch((e) => ((botFailure = botFailureCode(e)), ''));
       if (!company && !turnstile) {
         setBusy(submit, false, 'join the waitlist');
-        return failed('bot_check'), showError(copy.botCheck, false);
+        track('waitlist_error', { source, code: 'bot_check', reason: botFailure });
+        return showError(botCheckMessage(botFailure), false);
       }
       const { status, data } = await post('/api/waitlist', { email: value, company, source: root.dataset.source, turnstile });
       spendBotToken();
@@ -373,6 +377,7 @@ const { id, source, class: className = '' } = Astro.props;
 <style>
   .wl { display: grid; gap: var(--s12); width: 100%; max-width: 512px; }
   .wl-join { display: grid; gap: var(--s12); }
+  .wl-bot:not([data-interactive]) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .wl [hidden] { display: none; }
   .wl-label, .wl-field label { font-size: var(--text-14); font-weight: var(--w-strong); color: var(--ink); }
   .wl-row { display: flex; flex-wrap: wrap; gap: var(--s8); }

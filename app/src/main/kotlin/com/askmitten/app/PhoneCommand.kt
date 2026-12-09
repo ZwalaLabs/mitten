@@ -20,7 +20,7 @@ object PhoneCommand {
     // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask link "URL"`.
     private val KIND_ASKS = setOf("call", "join", "delete", "link")
     private val VERBS = setOf(
-        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "type", "swipe", "back", "home", "recents",
+        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "notifs", "ask", "when", "once", "every", "saved", "cancel",
         "remember", "done", "fail", "wait", "help",
         // Old verbs, kept working but no longer taught.
@@ -117,6 +117,7 @@ object PhoneCommand {
             "tap" -> route("/tap", "sel" to arg(2))
             "tapxy" -> route("/tapxy", "x" to arg(2), "y" to arg(3))
             "set" -> route("/set", "sel" to arg(2), "to" to arg(3))
+            "volume" -> if (n == 1) route("/volume") else route("/volume", "stream" to arg(2), "to" to arg(3))
             "longpress" -> if (n >= 3) route("/longpress", "x" to arg(2), "y" to arg(3)) else route("/longpress", "sel" to arg(2))
             "type" -> if (n >= 3) route("/type", "sel" to arg(2), "text" to rest(3)) else route("/type", "text" to arg(2))
             "swipe" -> route("/swipe", "dir" to arg(2))
@@ -192,7 +193,10 @@ phone tap T             tap a target: element number N, exact "label" or #viewId
                         a label matches exactly (any case); a part of a label matches only if one element has it;
                         write '"6"' for a label that is a number
 phone longpress T       long-press a target (or: phone longpress X Y)
-phone set T N           set slider T to N percent (0-100), such as phone set "Media volume" 40
+phone set T N           set slider T to N percent (0-100), such as phone set "Display brightness" 40
+phone volume [S N]      the volume levels; with S (media, ring, alarm, notification or call) and N (0-100, up or down)
+                        it sets one at once from any screen, such as phone volume media 30; "the volume" while
+                        something plays is media
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,

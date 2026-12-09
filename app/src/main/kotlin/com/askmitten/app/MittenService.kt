@@ -151,7 +151,7 @@ class MittenService : AccessibilityService() {
             "even when you act without asking: run `phone ask delete \"WHAT\"` naming what and how many, then set it again"
         // Some phones draw their own sliders, which show only as a number; guessing at them with taps and swipes went nowhere.
         private const val NO_SLIDER = "error: nothing on this screen is a `slider` that phone set can move (some phones draw their own, which show only " +
-            "as a plain number). For brightness try the slider in the shade (`phone notifications`); for silent, a switch such as \"Silent mode\". " +
+            "as a plain number). For volume use `phone volume`; for brightness try the slider in the shade (`phone notifications`). " +
             "Otherwise don't tap or swipe at it: tell the user to set it themselves"
         private const val NO_CALL_DRAG = "error: not set: dragging in a phone, contacts or chat app can start a call on some phones; $CALL_YES"
         private const val NO_CALL_SWIPE = "error: not swiped: a sideways swipe in a phone, contacts or chat app can start a call on some phones; $CALL_YES"
@@ -758,6 +758,10 @@ class MittenService : AccessibilityService() {
         "/every" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else addSchedule(p, run, once = false)
         "/unschedule" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
         "/apps" -> apps()
+        "/volume" -> if (p["stream"].isNullOrBlank()) Volume.levels(this)
+            else if (p["to"].isNullOrBlank()) Volume.set(this, p["stream"].orEmpty(), "") {}
+            else if (Agent.halted()) STOPPED
+            else typingHold() ?: ringHold() ?: Volume.set(this, p["stream"].orEmpty(), p["to"].orEmpty()) { Agent.note(it) }
         "/ping" -> "ok"
         "/brief" -> runCatching { Skills.brief(this, inApp = run >= 0 && Agent.inApp) }.getOrElse { "error: could not build the brief: ${it.message}" }
         "/skill" -> runCatching { Skills.card(this, p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }
@@ -1167,7 +1171,7 @@ class MittenService : AccessibilityService() {
                 if (out.startsWith("error") && nodes.none { isSlider(it) }) NO_SLIDER + out.substringAfter('\n', "").let { if (it.isEmpty()) "" else "\n$it" }
                 else then(out)
             }
-                ?: "error: set needs a slider and a percent from 0 to 100, such as `phone set \"Media volume\" 40`"
+                ?: "error: set needs a slider and a percent from 0 to 100, such as `phone set \"Display brightness\" 40`"
             "/tapxy" -> then(gestureTap(p.int("x"), p.int("y"), "tapped"))
             "/longpress" -> then(if (p.containsKey("x")) gestureHold(p.int("x"), p.int("y"), "long-pressed") else pick(p) { longPress(it) })
             "/type" -> then(if (p.containsKey("sel") || p.containsKey("id")) pick(p) { type(it, p["text"]) } else type(null, p["text"]))

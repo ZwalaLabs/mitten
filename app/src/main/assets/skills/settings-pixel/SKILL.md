@@ -29,7 +29,7 @@ phone intent android.settings.ZEN_MODE_SETTINGS
 - Wi‑Fi on or off: the WIFI panel, tap its `switch "Wi‑Fi"` by number (the "Wi‑Fi" button beside it opens a hidden page), then "Done".
 - Dark theme: DARK_THEME_SETTINGS, tap "Use Dark theme".
 - Do Not Disturb: ZEN_MODE_SETTINGS, tap "Turn on now" or "Turn off now".
-- Volume: SOUND_SETTINGS has sliders "Media volume", "Call volume", "Ring volume", "Notification volume" and "Alarm volume"; `phone set "Ring volume" 0` silences the ringer.
+- Volume: `phone volume` (android-basics); SOUND_SETTINGS only to show the user the sliders.
 - Brightness: DISPLAY_SETTINGS, tap "Brightness level", then `phone set "Display brightness" N`.
 - Bluetooth: `BLUETOOTH_SETTINGS`, then `phone do 'tap "Connection preferences"' 'tap "Bluetooth"' 'tap "Use Bluetooth"'`.
 - App info (`APPLICATION_DETAILS_SETTINGS data=package:PKG`): "Force stop", "Storage & cache" then "Clear cache". "Clear storage" wipes the app's data: only when the task asks for it.
