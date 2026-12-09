@@ -21,7 +21,7 @@ object PhoneCommand {
     private val KIND_ASKS = setOf("call", "join", "delete", "link")
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "type", "swipe", "back", "home", "recents",
-        "notifications", "key", "open", "do", "intent", "link", "notifs", "ask", "when", "once", "every", "saved", "cancel",
+        "notifications", "quicksettings", "key", "open", "do", "intent", "link", "notifs", "ask", "when", "once", "every", "saved", "cancel",
         "remember", "done", "fail", "wait", "help",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
@@ -120,7 +120,7 @@ object PhoneCommand {
             "longpress" -> if (n >= 3) route("/longpress", "x" to arg(2), "y" to arg(3)) else route("/longpress", "sel" to arg(2))
             "type" -> if (n >= 3) route("/type", "sel" to arg(2), "text" to rest(3)) else route("/type", "text" to arg(2))
             "swipe" -> route("/swipe", "dir" to arg(2))
-            "back", "home", "recents", "notifications" -> route("/key", "k" to verb)
+            "back", "home", "recents", "notifications", "quicksettings" -> route("/key", "k" to verb)
             "key" -> route("/key", "k" to arg(2))
             "open" -> route("/open", "app" to rest(2))
             "do" -> Call.Route("/do", from(2).map { "s" to it })
@@ -179,12 +179,12 @@ phone set T N           set slider T to N percent (0-100), such as phone set "Me
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,
-                        recents, notifications, key enter|search|send|done|tab,
-                        open NAME, wait SECONDS, expect "text"
+                        recents, notifications, quicksettings, key enter|search|send|done|tab,
+                        open NAME, wait SECONDS, expect "text", expect "label" ON|OFF
                         each step waits up to 3 s for an exact label; stops at the first miss
                         or after 25 s; a number T works only in the first step
 phone swipe up|down|left|right
-phone back | home | recents | notifications
+phone back | home | recents | notifications | quicksettings
 phone key enter|search|send|done   press the focused field's keyboard action (submit a search, send, finish);
                         says when it can't tell whether the app acted: check the screen then
 phone key tab           move to the next text field on the screen

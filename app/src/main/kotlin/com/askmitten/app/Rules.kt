@@ -119,7 +119,7 @@ object Rules {
         val id = maxOf(saved.maxOfOrNull { it.id } ?: 0, Prefs.lastRuleId(ctx)) + 1
         Prefs.setLastRuleId(ctx, id)
         save(ctx, saved + Rule(label, pkg, match.trim(), task.trim(), from = from.trim(), cond = cond.trim(), say = say, id = id))
-        return "saved rule r$id\n" + promise(ctx, task) + SavedTasks.list(ctx)
+        return "saved rule r$id\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
     }
 
     private val CALLS = Regex(
@@ -135,6 +135,11 @@ object Rules {
         "(?<!\\b(?:in|my|the|your|an|this|that) )\\b(?:order|orders|ordering|reorder|buy|purchase)\\b|\\bget (?:me|us) .{1,40}? from\\b",
         RegexOption.IGNORE_CASE,
     )
+
+    // Without notification access no rule can match, so a save that says only "saved" lets the reply promise runs that never come.
+    fun asleep(ctx: Context): String =
+        if (ctx.readsNotifications()) "" else "notification reading is off for Mitten, so this rule is asleep and can't run until the user turns it on " +
+            "(Mitten's settings, \"read notifications\"); your reply must say that.\n"
 
     // "Its task starts by itself" read as "without your approval" once (evals sales-04), but a run nobody started still asks
     // before a call and never pays, so saving a rule, routine or one-time task hands the reply the truth to repeat. Only a
@@ -166,7 +171,7 @@ object Rules {
         if (i < 0) return "error: that rule is gone already\n" + SavedTasks.list(ctx)
         save(ctx, load(ctx).mapIndexed { j, it -> if (j == i) it.copy(task = task.trim(), paused = false, say = say) else it })
         if (r.paused) Agent.cancel(ctx, pausedId(r))
-        return "updated rule r${r.id}\n" + promise(ctx, task) + SavedTasks.list(ctx)
+        return "updated rule r${r.id}\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
     }
 
     @Synchronized
@@ -174,7 +179,7 @@ object Rules {
         val i = indexOf(ctx, r)
         if (i < 0) return "error: that rule is gone already\n" + SavedTasks.list(ctx)
         setPaused(ctx, r, false)
-        return "turned rule r${r.id} back on\n" + SavedTasks.list(ctx)
+        return "turned rule r${r.id} back on\n" + asleep(ctx) + SavedTasks.list(ctx)
     }
 
     @Synchronized

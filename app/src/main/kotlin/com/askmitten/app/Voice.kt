@@ -30,6 +30,7 @@ class VoiceService : VoiceInteractionService() {
         super.onReady()
         if (!registered) registerReceiver(present, IntentFilter(Intent.ACTION_USER_PRESENT))
         registered = true
+        Setup.handBack(this, Checks.Id.POWER)
     }
 
     override fun onShutdown() {

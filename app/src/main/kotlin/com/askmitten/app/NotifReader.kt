@@ -203,6 +203,7 @@ class NotifReader : NotificationListenerService() {
         reader = this
         synchronized(calls) { calls.clear() }
         runCatching { activeNotifications }.getOrNull()?.sortedBy { it.postTime }?.forEach { call(it, true); remember(it) }
+        Setup.handBack(this, Checks.Id.READ_NOTIFS)
     }
 
     override fun onListenerDisconnected() {

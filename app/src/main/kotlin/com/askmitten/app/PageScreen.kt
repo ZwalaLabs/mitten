@@ -15,6 +15,8 @@ abstract class PageScreen(app: MittenActivity, action: View? = null) : Screen(ap
     val content: LinearLayout = c.column { setPadding(c.dp(Space.s16), 0, c.dp(Space.s16), 0); clipToPadding = false }
     val body: LinearLayout = c.column()
     private val scroll = Pane(c).apply {
+        // A fixed id lets Android keep the scroll position when choosing a look recreates the activity.
+        id = R.id.page_scroll
         isVerticalScrollBarEnabled = false
         clipToPadding = false
         addView(content)

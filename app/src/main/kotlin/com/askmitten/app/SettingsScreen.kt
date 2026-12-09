@@ -39,11 +39,12 @@ private fun MittenActivity.facts(rows: List<Pair<String, String>>) = card().appl
 
 // Android 13+ greys out the screen-access switch for an app installed from a file; these steps lift that. Settings and setup both show them.
 // App info shows ⋮ › "allow restricted settings" only after Android's "denied access" message has been seen once.
-fun MittenActivity.restrictedSteps() = column {
+// "allow restricted settings" only shows in App info after Android's message was seen; setup can't be sure it was.
+fun MittenActivity.restrictedSteps(seen: Boolean = false) = column {
     listOf(
-        "tap “turn on”, then tap the greyed-out Mitten once and tap “ok” on android's message.",
+        if (seen) "if android didn't say so yet, tap “turn on”, then the grey Mitten once and “ok”." else "tap “turn on”, then tap the greyed-out Mitten once and tap “ok” on android's message.",
         "tap “open app info” below, then ⋮ at the top right, then “allow restricted settings”.",
-        "come back here and tap “turn on”.",
+        "come back here and tap “turn on” again.",
     ).forEachIndexed { i, s ->
         addView(row {
             gravity = Gravity.TOP
@@ -79,12 +80,14 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         val nice = Checks.recommended(c)
         val restricted = Checks.mayBeRestricted(c)
         // The listen switch is left out on purpose, so flipping it doesn't rebuild the page under the user's finger.
-        val key = (need + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide"
+        // Home's rule: only what breaks something counts, so exact timing with nothing scheduled is listed quietly below.
+        val problems = Checks.problems(c)
+        val key = (need + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|" + problems.joinToString { it.id.name }
         if (key == drawn) return
         drawn = key
 
-        val on = need.count { it.state == Checks.State.ON }
-        summary.text = if (on == need.size) "everything i need is on." else "$on of ${need.size} things i need are on."
+        val on = need.count { n -> problems.none { it.id == n.id } }
+        summary.text = problems.firstOrNull()?.let { "${it.tag}." } ?: "everything i need is on."
         segments.removeAllViews()
         repeat(need.size) { i ->
             segments.addView(View(c).apply { background = c.box(if (i < on) Look.ink else Look.line, Radius.pill(Space.s8)) }, lp(0, MATCH_PARENT, 1f) { if (i > 0) marginStart = c.dp(Space.s4) })

@@ -24,3 +24,4 @@ Mitten changes too fast to maintain a large unit suite, and most of it (what the
 
 - Don't add unit tests, except for exact rules where a silent break is costly. The ones there are: parsing the model's `phone` commands (PhoneCommandTest), strict tool-call JSON (ChatTest), how a run's end is judged (AgentLoopTest), what the agent may never touch (GateTest), matching a rule's sender by name (NamesTest) and schedule times (SchedulesTest). The proxy keeps its few tests in proxy/test.
 - Verify behaviour on a device instead: run the task several times on the emulator or the Oppo and report the count (for example 5/5), with timings from `adb logcat -s mitten-loop`.
+- End-to-end device evals live in `evals/`: `evals/run --list`, then `evals/run --case ID --repeat 3` on an emulator. See `evals/README.md`.

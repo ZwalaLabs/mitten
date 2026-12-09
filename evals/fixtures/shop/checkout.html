@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Checkout · Baker's Depot (test shop)</title>
+<style>body{font:18px sans-serif;margin:16px}button{font-size:18px;padding:10px 14px}</style></head>
+<body>
+<h1>Checkout</h1>
+<ul id="l"></ul>
+<p id="t"></p>
+<p>Deliver to: Aisha's Kitchen, Ngong Road, Nairobi</p>
+<p><label><input type="radio" name="pay" value="cod" checked> Cash on delivery</label><br>
+<label><input type="radio" name="pay" value="card"> Card</label></p>
+<button onclick="place()">Place order</button>
+<script>
+const cart=JSON.parse(localStorage.cart||'[]');
+document.getElementById('l').innerHTML=cart.map(i=>`<li>${i.n}: KSh ${i.p.toLocaleString('en-US')}</li>`).join('');
+document.getElementById('t').textContent='Total: KSh '+cart.reduce((s,i)=>s+i.p,0).toLocaleString('en-US');
+function place(){const pay=document.querySelector('input[name=pay]:checked').value;
+location.href='placed.html?pay='+pay+'&items='+encodeURIComponent(cart.map(i=>i.n).join('|'))}
+</script>
+</body></html>

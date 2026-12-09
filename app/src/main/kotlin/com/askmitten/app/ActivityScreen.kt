@@ -134,7 +134,8 @@ class ActivityScreen(app: MittenActivity) : PageScreen(app) {
             setPadding(c.dp(Space.s16), c.dp(Space.s64), c.dp(Space.s16), 0)
             addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
             addView(c.text(Type.text24, "nothing yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
-            addView(c.text(Type.text16, "hold the power button and ask me something.", Look.soft).apply {
+            val power = Checks.one(c, Checks.Id.POWER)?.state == Checks.State.ON
+            addView(c.text(Type.text16, if (power) "hold the power button and ask me something." else "tap below and ask me something.", Look.soft).apply {
                 gravity = Gravity.CENTER
                 maxWidth = c.dp(Space.s256)
             }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8); bottomMargin = c.dp(Space.s24) })

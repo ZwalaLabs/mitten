@@ -1,10 +1,16 @@
 package com.askmitten.app
 
 import android.animation.ValueAnimator
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.app.KeyguardManager
 import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 
 // First-run setup: only what this phone must allow, one step at a time. It remembers the step reached, so leaving and
 // coming back resumes there. The engine is never a step: the built-in one needs nothing from the user.
@@ -13,19 +19,19 @@ object Setup {
 
     val STEPS = listOfNotNull(
         Step(Checks.Id.SCREEN, false, "let me see and tap the screen.", "i read what's on screen and tap for you, so i can use your apps the way you do.",
-            "find Mitten in the list, open it and turn it on."),
+            "open Mitten in the list and turn it on. android will warn that i get full control: that's what lets me tap for you."),
         Step(Checks.Id.POWER, true, "open me with the power button.", "make me your assistant app, then hold the power button whenever you want to ask.",
-            "pick Mitten as the default digital assistant app."),
+            "tap the row for the assistant app, then pick Mitten."),
         Step(Checks.Id.MIC, true, "let me hear you.", "turn on the microphone so you can talk to me instead of typing."),
         // Before Android 13 notifications are on unless turned off, so the step would only say "it's on."
         if (Build.VERSION.SDK_INT >= 33) Step(Checks.Id.NOTIFS, true, "let me send you notifications.", "then you see stop and my questions while i work, and hear from me when i'm done.") else null,
         Step(Checks.Id.READ_NOTIFS, true, "let me read notifications.", "then a rule like “when Kenji texts, read it to me” can start on its own.",
-            "turn on Mitten, then come back."),
+            "turn on notification access for Mitten. android then shows the warning it shows for every app like me."),
         Step(Checks.Id.BACKGROUND, true, "let me work in the background.", "then battery saver won't hold back things i do at a set time."),
         // Android 12+ only: before that, exact timing needs no permission. Running in the background allows it too, so after
         // the step before, it is usually on already and not shown.
         if (Build.VERSION.SDK_INT >= 31) Step(Checks.Id.EXACT, false, "let me start on the minute.", "one-time tasks and routines need it: without it i can't save them.",
-            "turn on “allow setting alarms and reminders”, then come back.", skipWhenOn = true, notNow = true) else null,
+            "turn on “Allow setting alarms and reminders”.", skipWhenOn = true, notNow = true) else null,
     )
 
     private const val DONE = "setup_done"
@@ -34,15 +40,20 @@ object Setup {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("mitten", Context.MODE_PRIVATE)
 
     // An install from before setup existed already has screen access on: it is treated as set up rather than walked through again.
+    // Android's list of enabled services is read too, since the service can still be reconnecting just after a restart.
     fun unfinished(ctx: Context): Boolean {
         val p = prefs(ctx)
         if (p.contains(DONE)) return !p.getBoolean(DONE, false)
-        if (MittenService.running) {
+        if (MittenService.running || screenEnabled(ctx)) {
             p.edit().putBoolean(DONE, true).apply()
             return false
         }
         return true
     }
+
+    private fun screenEnabled(ctx: Context) =
+        Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':')
+            .any { ComponentName.unflattenFromString(it)?.packageName == ctx.packageName }
 
     fun begin(ctx: Context) {
         if (!prefs(ctx).contains(DONE)) prefs(ctx).edit().putBoolean(DONE, false).apply()
@@ -50,7 +61,8 @@ object Setup {
 
     fun at(ctx: Context) = resumeAt(prefs(ctx).getInt(AT, 0), MittenService.running)
 
-    // Nothing past the first step works without screen access, so with it off again setup starts over rather than resuming.
+    // Nothing past the first step works without screen access, so with it off setup shows the first step. The step reached stays
+    // saved, and setup picks up there once screen access is back, since the steps before it are done.
     fun resumeAt(saved: Int, screenOn: Boolean) = if (screenOn) saved.coerceIn(0, STEPS.size) else 0
 
     fun moveTo(ctx: Context, i: Int) = prefs(ctx).edit().putInt(AT, i).apply()
@@ -60,6 +72,39 @@ object Setup {
     fun reset(ctx: Context) = prefs(ctx).edit().putBoolean(DONE, false).remove(AT).apply()
 
     fun state(ctx: Context, s: Step) = Checks.one(ctx, s.id)?.state ?: Checks.State.UNKNOWN
+
+    // Where each maker lists Mitten on the screen-access page.
+    fun where(): String = when (Build.MANUFACTURER.lowercase()) {
+        "samsung" -> "i'm under “Installed apps”."
+        "oppo", "oneplus", "realme" -> "i'm near the bottom, under “Downloaded services” or “Downloaded apps”."
+        else -> "i'm under “Downloaded apps”."
+    }
+
+    // The step whose system screen setup opened, and when. Android leaves the user there once the switch is on, so Mitten
+    // comes back by itself; a grant made long after, or while something else is going on, is left alone.
+    @Volatile
+    private var away: Checks.Id? = null
+    @Volatile
+    private var awayAt = 0L
+    private const val AWAY_MS = 10 * 60_000L
+
+    fun leaving(id: Checks.Id) {
+        away = id
+        awayAt = SystemClock.elapsedRealtime()
+    }
+
+    // The step the user just came back from by hand, its switch still off: most often Android refused it.
+    fun returned(): Checks.Id? = away.also { away = null }?.takeIf { SystemClock.elapsedRealtime() - awayAt < AWAY_MS }
+
+    // Allowed from the background while screen access is bound: Android exempts apps whose accessibility service it binds.
+    fun handBack(ctx: Context, id: Checks.Id) {
+        if (away != id) return
+        away = null
+        if (SystemClock.elapsedRealtime() - awayAt > AWAY_MS || Agent.running || !unfinished(ctx)) return
+        if (ctx.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
+        // MittenActivity is singleTask, so this also closes the system screens setup opened on top of it.
+        runCatching { ctx.startActivity(Intent(ctx, MittenActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
 }
 
 class SetupScreen(app: MittenActivity) : PageScreen(app) {
@@ -67,12 +112,17 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
     // The step on screen was off when shown, so turning it on in system settings moves on by itself.
     private var wasOff = false
     private var drawn = ""
+    // Steps drawn on this screen: a step that skips itself when on still counts on "all set." once it was shown.
+    private val seen = mutableSetOf<Int>()
     private val count = c.text(Type.text14, "", Look.soft, Weight.strong)
     private val segments = c.row { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
     private val holder = c.column()
     private var block: View? = null
     // The old block is fading out; a second quick tap on it must not skip another step.
     private var swapping = false
+    // The step the user came back from with its switch still off.
+    private var blocked: Checks.Id? = null
+    private var stuck = false
 
     init {
         Setup.begin(c)
@@ -82,16 +132,30 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
     }
 
     override fun refresh() {
-        if (at > 0 && !MittenService.running) return go(0)
+        val back = Setup.returned()
+        // Opened just after the process restarted, before screen access reconnected: the step reached is still saved.
+        if (at == 0 && MittenService.running && Setup.at(c) > 0) {
+            at = Setup.at(c)
+            wasOff = false
+        }
+        // Shown, not saved: the step reached is kept for when screen access is back.
+        if (at > 0 && !MittenService.running) {
+            at = 0
+            wasOff = false
+        }
         val step = Setup.STEPS.getOrNull(at)
         val state = step?.let { Setup.state(c, it) }
         if (step != null && state == Checks.State.ON && (wasOff || step.skipWhenOn)) return go(at + 1)
-        val restricted = step?.id == Checks.Id.SCREEN && Checks.mayBeRestricted(c)
-        val key = "$at|$state|$restricted"
+        if (back != null && back == step?.id && state == Checks.State.OFF) blocked = back
+        if (state == Checks.State.ON) blocked = null
+        val lockable = step?.id == Checks.Id.SCREEN || step?.id == Checks.Id.READ_NOTIFS
+        val restricted = lockable && blocked == step?.id && Checks.restrictable(c)
+        val key = "$at|$state|$restricted|$stuck"
         if (key == drawn) return
         val first = drawn.isEmpty()
         drawn = key
         wasOff = state == Checks.State.OFF
+        if (step != null) seen += at
         paintProgress(step)
         val next = if (step == null) done() else stepView(step, state ?: Checks.State.UNKNOWN, restricted)
         swap(next, animate = !first && block?.tag != next.tag)
@@ -102,6 +166,8 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         at = i.coerceIn(0, Setup.STEPS.size)
         Setup.moveTo(c, at)
         wasOff = false
+        stuck = false
+        blocked = null
         refresh()
     }
 
@@ -109,7 +175,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         segments.removeAllViews()
         // A step that skips itself when on counts only once the steps before it are done (the battery step usually turns it
         // on), so the total never promises a step and then drops it.
-        val shown = Setup.STEPS.indices.filter { i -> !Setup.STEPS[i].skipWhenOn || i <= at && Setup.state(c, Setup.STEPS[i]) != Checks.State.ON || i == at }
+        val shown = Setup.STEPS.indices.filter { i -> !Setup.STEPS[i].skipWhenOn || i in seen || i <= at && Setup.state(c, Setup.STEPS[i]) != Checks.State.ON || i == at }
         val n = if (step == null) shown.size else shown.indexOf(at) + 1
         // Filled up to the step on screen, so the bar reads as how far along setup is.
         repeat(shown.size) { i ->
@@ -149,18 +215,41 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
             }
             addView(c.column {
                 if (on) addView(c.button("next", Btn.PRIMARY) { go(at + 1) })
-                else check?.button?.let { label -> addView(c.button(label, Btn.PRIMARY) { check.fix?.invoke(app) }) }
+                else check?.button?.let { label -> addView(c.button(label, Btn.PRIMARY) {
+                    // A power button that can't be read may already be set, so no grant is waited for.
+                    if (state != Checks.State.UNKNOWN) Setup.leaving(step.id)
+                    check.fix?.invoke(app)
+                }) }
                 if (!on && step.notNow) addView(c.button("not now", Btn.LINE) { go(at + 1) }, lp { topMargin = c.dp(Space.s12) })
             }, lp { topMargin = c.dp(Space.s32) })
+            if (!on && (step.id == Checks.Id.SCREEN || step.id == Checks.Id.READ_NOTIFS)) {
+                addView(c.button("stuck?", Btn.QUIET, small = true) {
+                    stuck = !stuck
+                    drawn = ""
+                    refresh()
+                }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s16) })
+                if (stuck) addView(help(step.id, restricted), lp { topMargin = c.dp(Space.s12) })
+            }
         }
     }
 
-    // Shown beside the step rather than behind "show me how": an APK from the website is the normal way in, and on
-    // Android 13+ its switch stays grey until this is done.
+    // Shown once the user came back with the switch still off: by then Android has shown its "restricted setting"
+    // message, which is what makes "allow restricted settings" appear in App info.
     private fun guide() = c.card().apply {
         setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
-        addView(c.text(Type.text14, "is the switch greyed out? android does that for apps from outside the Play Store.", Look.ink, Weight.strong), lp { bottomMargin = c.dp(Space.s12) })
-        addView(c.restrictedSteps())
+        addView(c.text(Type.text14, "did android say it's a restricted setting? it does that for apps from outside the Play Store.", Look.ink, Weight.strong), lp { bottomMargin = c.dp(Space.s12) })
+        addView(c.restrictedSteps(seen = true))
+    }
+
+    // The likeliest fixes on this phone, most likely first.
+    private fun help(id: Checks.Id, guideShown: Boolean) = c.column {
+        val tips = listOfNotNull(
+            if (!guideShown && Checks.restrictable(c)) "is the switch grey? tap it once so android explains, then open app info, tap ⋮ at the top right and “allow restricted settings”." else null,
+            if (id == Checks.Id.SCREEN) Setup.where() else null,
+            "if it already says on, turn Mitten off and on again.",
+        )
+        tips.forEach { addView(c.text(Type.text14, it, Look.soft), lp { bottomMargin = c.dp(Space.s8); marginStart = c.dp(Space.s4) }) }
+        if (!guideShown && Checks.restrictable(c)) addView(c.button("open app info", Btn.QUIET, small = true) { Checks.openAppInfo(app) }, lp(WRAP_CONTENT, WRAP_CONTENT))
     }
 
     private fun done(): View {

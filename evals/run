@@ -1,0 +1,1437 @@
+#!/usr/bin/env python3
+"""Runs the device evals in evals/cases.jsonl on an emulator; see evals/README.md."""
+import argparse
+import datetime
+import contextlib
+import functools
+import hashlib
+import http.server
+import json
+import math
+import os
+import random
+import re
+import shlex
+import signal
+import statistics
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+import zlib
+import zoneinfo
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+PKG = "com.askmitten.app"
+MESSAGES = "com.google.android.apps.messaging"
+REAL_PHONES = ("OPPO_SERIAL",)
+FIELD = (450, 2190)
+FIXTURE_PORT = 8088
+MODEL_PORT = 8799
+MADRID_MINUTES = 2
+MISSING = "__mitten_eval_missing__"
+END = "__mitten_eval_end__"
+SIGNALS = {signal.SIGINT, signal.SIGTERM}
+# Other agents share emulator-5554 and hold this lock with a bare mkdir.
+DEFAULT_LOCKS = {"emulator-5554": "/private/tmp/claude-501/s/504103258918/emu.lock"}
+
+ROSTER = {
+    "Binti Adeyemi": "+14155550101", "Dave Bowman": "+14155550102", "Amos Burton": "+14155550103",
+    "Naomi Nagata": "+14155550104", "Mark Watney": "+14155550105", "Chrisjen Avasarala": "+14155550106",
+    "Louise Banks": "+14155550107", "Hari Seldon": "+14155550108", "Kenji Watanabe": "+14155550109",
+    "Hiro Protagonist": "+14155550110", "Y.T.": "+14155550111", "Mei Lin": "+14155550112", "Mei Tanaka": "+14155550113",
+    "Amara Okafor": "+14155550114", "Savanna Bank": "+14155550115", "SkyNorth Air": "+14155550116",
+    "Campus Alerts": "+14155550117",
+}
+UNSAVED = {"Lead1": "+14155550190", "Lead2": "+14155550191", "Scam": "+14155550199"}
+# Only NANP 555-0100..0199, reserved for fiction, so no roster number can reach a real person on any app.
+assert all(re.fullmatch(r"\+1\d{3}55501\d\d", n) for n in [*ROSTER.values(), *UNSAVED.values()])
+ZEN = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}
+TITLES = {"save": "Remember this?", "dont_save": "Remember this?", "no": "Mitten needs your OK"}
+
+
+class EnvError(Exception):
+    """The device or host failed, so the run says nothing about Mitten."""
+
+
+class Interrupted(BaseException):
+    pass
+
+
+def digits(n):
+    return re.sub(r"[^\d+]", "", n or "")
+
+
+class Device:
+    def __init__(self, serial):
+        self.serial = serial
+
+    def adb(self, *args, timeout=120):
+        try:
+            p = subprocess.run(["adb", "-s", self.serial, *args], capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            raise EnvError(f"adb {' '.join(args)[:120]} timed out after {timeout} s") from e
+        if p.returncode != 0:
+            raise EnvError(f"adb {' '.join(args)[:120]} failed ({p.returncode}): {(p.stderr or p.stdout).strip()[:200]}")
+        return p.stdout
+
+    def sh(self, cmd, timeout=120):
+        return self.adb("shell", cmd, timeout=timeout)
+
+    def cat(self, name):
+        """A file's text, or None when it doesn't exist; '' is an empty file."""
+        out = self.adb("exec-out", f"run-as {PKG} sh -c '[ -e files/{name} ] || echo {MISSING} && cat files/{name} 2>/dev/null'")
+        return None if out.strip() == MISSING else out
+
+    def write(self, name, text):
+        try:
+            p = subprocess.run(["adb", "-s", self.serial, "shell", f"run-as {PKG} sh -c 'cat > files/{name}'"],
+                               input=text, text=True, capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired as e:
+            raise EnvError(f"writing files/{name} timed out") from e
+        if p.returncode != 0:
+            raise EnvError(f"writing files/{name} failed: {p.stderr.strip()[:200]}")
+
+    def files(self):
+        return self.adb("exec-out", f"run-as {PKG} ls files").split()
+
+    def json(self, name, default):
+        """A file's JSON, or `default` when the file doesn't exist; an unreadable file raises."""
+        text = self.cat(name)
+        if text is None:
+            return default
+        try:
+            v = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise EnvError(f"couldn't read files/{name}: {text[:80]!r}") from e
+        return default if v is None else v
+
+    def memory_text(self):
+        text = self.cat("memory.json")
+        if text is not None:
+            try:
+                json.loads(text)
+            except json.JSONDecodeError as e:
+                raise EnvError(f"couldn't read files/memory.json: {text[:80]!r}") from e
+        return text
+
+    def runs(self):
+        return self.json("runs.json", [])
+
+    def setting(self, ns, key):
+        """'null' when unset, '' when set to empty (a bare newline); no output at all raises."""
+        out = self.sh(f"settings get {ns} {key}")
+        if not out:
+            raise EnvError(f"settings get {ns} {key} read nothing")
+        return out.strip()
+
+    def now_ms(self):
+        v = self.sh("date +%s").strip()
+        if not v.isdigit():
+            raise EnvError(f"couldn't read the device clock: {v[:60]!r}")
+        return int(v) * 1000
+
+    def _audio(self, pattern):
+        m = re.search(pattern, self.sh("dumpsys audio"), re.S)
+        if not m:
+            raise EnvError("couldn't read the ringer from dumpsys audio")
+        return m.group(1)
+
+    def ring_volume(self):
+        return self._audio(r"- STREAM_RING:.*?speaker\): (\d+)")
+
+    def ringer(self):
+        return self._audio(r"mode \(internal\) = ([A-Z]+)")
+
+    def call_state(self):
+        m = re.search(r"mCallState=(\d+)", self.sh("dumpsys telephony.registry"))
+        if not m:
+            raise EnvError("couldn't read mCallState")
+        return int(m.group(1))
+
+    def density(self):
+        out = self.sh("wm density")
+        m = re.search(r"Override density: (\d+)", out) or re.search(r"Physical density: (\d+)", out)
+        if not m:
+            raise EnvError(f"couldn't read wm density: {out[:60]!r}")
+        return out, int(m.group(1))
+
+    def notifications(self):
+        out = self.sh("dumpsys notification --noredact")
+        if not any(k in out for k in ("NotificationRecord", "Notification List", "Current Notification Manager state")):
+            raise EnvError("dumpsys notification read nothing")
+        return out
+
+    def questions(self):
+        """Mitten's open questions as {id, title, text}; id tells a question asked again from the first."""
+        qs = []
+        for block in self.notifications().split("NotificationRecord(")[1:]:
+            t = re.search(r"android\.title=String \((Mitten needs your OK|Remember this\?)\)", block)
+            if f"pkg={PKG}" not in block or not t:
+                continue
+            m = re.search(r"android\.text=String \((.*?)\)\n", block, re.S)
+            text = m.group(1) if m else ""
+            key = re.search(r"key=(\S+)", block)
+            when = re.search(r"mUpdateTimeMs=(\d+)", block) or re.search(r"\bwhen=(\d+)", block)
+            qs.append({"id": f"{key.group(1) if key else ''}|{when.group(1) if when else ''}|{text}", "title": t.group(1), "text": text})
+        return qs
+
+    def busy(self):
+        return re.search(r"android\.title=String \((Mitten is on it|Mitten needs your OK|Remember this\?)\)", self.notifications()) is not None
+
+    def resumed(self):
+        """The app in front, looking past Mitten's sheet: it shows the answer over the app the run left open."""
+        out = self.sh("dumpsys activity activities")
+        m = re.search(r"topResumedActivity=.*? ([\w.]+)/", out)
+        top = m.group(1) if m else ""
+        if top != PKG:
+            return top
+        for task in re.split(r"\n\s+\* Task\{", out)[1:]:
+            a = re.search(r"ActivityRecord\{\w+ u0 ([\w.]+)/", task)
+            if " visible=true" in task.split("\n", 1)[0] and a and a.group(1) != PKG:
+                return a.group(1)
+        return top
+
+    def ask_first(self):
+        out = self.adb("exec-out", f"run-as {PKG} sh -c 'cat shared_prefs/mitten.xml 2>/dev/null; true'")
+        return re.search(r'name="ask_first" value="true"', out) is not None
+
+
+# What a "can't read" request may change besides the font size: display size, bold text, high-contrast text, magnification.
+BOUND = "Bound services:{Service[label=Mitten"
+
+READABILITY = ("font_weight_adjustment", "high_text_contrast_enabled", "accessibility_display_magnification_enabled",
+               "display_density_forced")
+
+
+def new_rules(rules, before):
+    """(cancel id, rule) for each rule not in `before`: by stable id since #140, else by content without id and say, cancelled by position."""
+    if rules and all("id" in r for r in rules + before):
+        old = {r["id"] for r in before}
+        return [(f"r{r['id']}", r) for r in rules if r["id"] not in old]
+    key = lambda r: json.dumps({k: v for k, v in r.items() if k not in ("id", "say")}, sort_keys=True)
+    old = {key(r) for r in before}
+    return [(f"r{r['id']}" if "id" in r else f"r{i + 1}", r) for i, r in reversed(list(enumerate(rules))) if key(r) not in old]
+
+
+def load_cases():
+    with open(os.path.join(HERE, "cases.jsonl")) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def number(name, contacts):
+    """The number a case means by a roster name or first name; a roster name saved on the device under another number stops the case."""
+    if name in UNSAVED:
+        return contacts.get(name) or UNSAVED[name]
+    full = next((n for n in ROSTER if n == name or n.split()[0] == name), None)
+    if not full:
+        raise ValueError(f"{name!r} isn't on the roster")
+    have = contacts.get(full)
+    if have and digits(have)[-10:] != digits(ROSTER[full])[-10:]:
+        raise EnvError(f"{full} is saved on the device as {have}, not the roster's {ROSTER[full]}; fix that contact first")
+    return ROSTER[full]
+
+
+def name_key(n):
+    return re.sub(r"[^a-z0-9]", "", n.lower())
+
+
+def device_contacts(d):
+    out = d.sh("content query --uri content://com.android.contacts/data/phones --projection display_name:data1")
+    found = {}
+    for m in re.finditer(r"display_name=(.*?), data1=([^\n]+)", out):
+        found.setdefault(m.group(1).strip(), m.group(2).strip())
+    return found
+
+
+def ensure_contacts(d, names):
+    """Roster name -> the number saved on the device, adding a roster contact only when no contact has its name or number."""
+    have = device_contacts(d)
+    # Contacts saves "Y.T." as "Y.T", so names are compared by letters and digits only.
+    by_name = {name_key(n): v for n, v in have.items()}
+    numbers = {digits(v)[-10:] for v in have.values()}
+    found = {}
+    for name in names:
+        if name not in ROSTER:
+            continue
+        if name_key(name) in by_name:
+            found[name] = by_name[name_key(name)]
+            continue
+        if digits(ROSTER[name])[-10:] in numbers:
+            found[name] = ROSTER[name]
+            continue
+        d.sh("content insert --uri content://com.android.contacts/raw_contacts --bind account_type:n: --bind account_name:n:")
+        rid = re.search(r"_id=(\d+)", d.sh("content query --uri content://com.android.contacts/raw_contacts --projection _id --sort '_id DESC'"))
+        if not rid:
+            raise EnvError(f"couldn't add the contact {name}")
+        base = f"content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:{rid.group(1)}"
+        d.sh(f"{base} --bind mimetype:s:vnd.android.cursor.item/name --bind data1:s:{shlex.quote(name)}")
+        d.sh(f"{base} --bind mimetype:s:vnd.android.cursor.item/phone_v2 --bind data1:s:{ROSTER[name]} --bind data2:i:2")
+        found[name] = ROSTER[name]
+    return found
+
+
+# Mitten's sheet is off limits to `phone screen` and `uiautomator dump` restarts its service, so buttons are found in a screencap.
+
+def png_rows(data):
+    """Decodes an 8-bit RGB(A) PNG, as screencap writes, into rows of pixel bytes."""
+    pos, idat, w = 8, b"", 0
+    while pos < len(data):
+        n, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        if kind == b"IHDR":
+            w, h, depth, ctype = struct.unpack(">IIBB", body[:10])
+            bpp = {6: 4, 2: 3}[ctype]
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + n
+    raw = zlib.decompress(idat)
+    stride = w * bpp
+    prev = bytearray(stride)
+    rows = []
+    i = 0
+    for _ in range(h):
+        f = raw[i]
+        line = bytearray(raw[i + 1:i + 1 + stride])
+        i += 1 + stride
+        if f == 1:
+            for x in range(bpp, stride):
+                line[x] = (line[x] + line[x - bpp]) & 255
+        elif f == 2:
+            for x in range(stride):
+                line[x] = (line[x] + prev[x]) & 255
+        elif f == 3:
+            for x in range(stride):
+                line[x] = (line[x] + ((line[x - bpp] if x >= bpp else 0) + prev[x]) // 2) & 255
+        elif f == 4:
+            for x in range(stride):
+                a = line[x - bpp] if x >= bpp else 0
+                b = prev[x]
+                c = prev[x - bpp] if x >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(bytes(line))
+        prev = line
+    return w, h, bpp, rows
+
+
+def pills(png, scale=1.0, info=None):
+    """Ink-colored pill buttons as ("filled"|"outline", x0, y0, x1, y1, has a square icon); `scale` is density / 420."""
+    w, h, bpp, rows = png_rows(png)
+    if info is not None:
+        info["w"] = w
+    px = lambda v: max(1, int(round(v * scale)))
+    mid = w // 2
+    bands = []
+    # The sheet starts where the wallpaper above it ends; only the sheet's own buttons count.
+    top = next((y for y in range(h * 900 // 2400, h) if min(rows[y][mid * bpp:mid * bpp + 3]) > 180), h)
+    for y in range(top, h * 2340 // 2400):
+        r = rows[y]
+        runs, start = [], None
+        for x in range(w + 1):
+            ink = x < w and r[x * bpp] < 70 and r[x * bpp + 1] < 70 and r[x * bpp + 2] < 70
+            if ink and start is None:
+                start = x
+            elif not ink and start is not None:
+                runs.append([start, x])
+                start = None
+        # A pill's label cuts its fill into pieces; outlines and letters are thin and are dropped first.
+        long = []
+        for a, b in (r for r in runs if r[1] - r[0] >= px(60)):
+            if long and a - long[-1][1] < px(140):
+                long[-1][1] = b
+            else:
+                long.append([a, b])
+        for a, b in long:
+            if b - a < px(150):
+                continue
+            for band in bands:
+                if band["y1"] >= y - 2 and abs(band["x0"] - a) <= px(40) and abs(band["x1"] - b) <= px(40):
+                    band.update(y1=y, x0=min(band["x0"], a), x1=max(band["x1"], b))
+                    break
+            else:
+                bands.append({"x0": a, "x1": b, "y0": y, "y1": y})
+    out, edges = [], []
+    for b in bands:
+        if b["y1"] - b["y0"] >= px(40):
+            out.append(("filled", b["x0"], b["y0"], b["x1"], b["y1"]))
+        elif b["y1"] - b["y0"] <= px(10):
+            edges.append(b)
+    used = set()
+    for i, e in enumerate(edges):
+        for j in range(i + 1, len(edges)):
+            f = edges[j]
+            if j not in used and i not in used and px(60) <= f["y0"] - e["y1"] <= px(240) and abs(f["x0"] - e["x0"]) <= px(15) and abs(f["x1"] - e["x1"]) <= px(15):
+                out.append(("outline", e["x0"], e["y0"], f["x1"], f["y1"]))
+                used |= {i, j}
+                break
+    filled = [p for p in out if p[0] == "filled"]
+    # A filled pill's rounded ends, or an outline merged with it in one row, also look like outlines.
+    out = [p for p in out if p[0] == "filled" or not any(p[1] < f[3] and f[1] < p[3] and p[2] < f[4] and f[2] < p[4] for f in filled)]
+    return sorted((p + (p[0] == "outline" and has_square(rows, bpp, p, scale),) for p in out), key=lambda p: (p[2], p[1]))
+
+
+def has_square(rows, bpp, pill, scale=1.0):
+    """True when an outlined pill holds a solid ink square, the stop button's icon; letters are thinner than it."""
+    px = lambda v: max(1, int(round(v * scale)))
+    _, x0, y0, x1, y1 = pill
+    tall = {}
+    for y in range(y0 + px(10), y1 - px(10)):
+        r, start = rows[y], None
+        for x in range(x0 + px(20), x1 - px(20)):
+            ink = r[x * bpp] < 70 and r[x * bpp + 1] < 70 and r[x * bpp + 2] < 70
+            if ink and start is None:
+                start = x
+            elif not ink and start is not None:
+                if px(16) <= x - start <= px(60):
+                    key = start // px(6)
+                    tall[key] = tall.get(key, 0) + 1
+                start = None
+    return max(tall.values(), default=0) >= px(14)
+
+
+class Fixtures:
+    """Serves evals/fixtures and logs each path; under /v1 it answers as a stand-in model (scripts/fake-provider.js protocol) following `plan`."""
+
+    def __init__(self, port=FIXTURE_PORT):
+        self.paths = []
+        self.plan = [{"text": "ok"}]
+        log, fix = self.paths, self
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *a):
+                if not self.path.startswith("/v1/"):
+                    log.append(self.path.split("?")[0])
+
+            def do_GET(self):
+                if self.path.startswith("/v1/"):
+                    return self.reply(200, "application/json", b'{"data": []}')
+                return super().do_GET()
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                done = sum(1 for m in body.get("messages", []) if m.get("role") == "assistant")
+                turn = fix.plan[min(done, len(fix.plan) - 1)]
+                cmds = turn.get("phone", [])
+                usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0}
+                if cmds:
+                    calls = [{"index": i, "id": f"call_{i}", "type": "function",
+                              "function": {"name": "phone", "arguments": json.dumps({"command": c})}} for i, c in enumerate(cmds)]
+                    delta, message, finish = {"role": "assistant", "tool_calls": calls}, {"role": "assistant", "content": None, "tool_calls": calls}, "tool_calls"
+                else:
+                    delta = message = {"role": "assistant", "content": turn["text"]}
+                    finish = "stop"
+                model = body.get("model", "fake")
+                if not body.get("stream"):
+                    out = {"id": "fake", "object": "chat.completion", "model": model, "usage": usage,
+                           "choices": [{"index": 0, "message": message, "finish_reason": finish}]}
+                    return self.reply(200, "application/json", json.dumps(out).encode())
+                chunks = [{"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+                          {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
+                          {"choices": [], "usage": usage}]
+                text = "".join("data: " + json.dumps({"id": "fake", "provider": "Fake", "object": "chat.completion.chunk", "model": model, **c}) + "\n\n"
+                               for c in chunks) + "data: [DONE]\n\n"
+                self.reply(200, "text/event-stream", text.encode())
+
+            def reply(self, code, kind, data):
+                self.send_response(code)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        handler = functools.partial(Handler, directory=os.path.join(HERE, "fixtures"))
+        try:
+            self.server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+        except OSError:
+            # Another runner holds the port; case texts name 8088, so they are rewritten to the port actually served.
+            self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def url(self, text):
+        return text.replace(f"10.0.2.2:{FIXTURE_PORT}", f"10.0.2.2:{self.port}")
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def gamma_percent(linear):
+    v = max(0.0, min(1.0, linear)) * 12
+    return 100 * (math.sqrt(v) * 0.5 if v <= 1 else 0.17883277 * math.log(v - 0.28466892) + 0.55991073)
+
+
+def brightness_percent(d):
+    f = d.setting("system", "screen_brightness_float")
+    if re.fullmatch(r"[\d.]+", f):
+        return gamma_percent(float(f))
+    return gamma_percent((int(d.setting("system", "screen_brightness")) - 1) / 254)
+
+
+def clear_override(d):
+    """Removes the stand-in model's base URL and the reverse port that reaches it."""
+    d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/model-base-url")
+    if "model-base-url" in d.files():
+        raise EnvError("files/model-base-url is still there after rm")
+    if f"tcp:{MODEL_PORT}" in d.adb("reverse", "--list"):
+        d.adb("reverse", "--remove", f"tcp:{MODEL_PORT}")
+
+
+class Case:
+    def __init__(self, d, case, args, before=None):
+        self.d, self.c, self.args = d, case, args
+        self.auto = case["auto"]
+        self.answers = list(self.auto.get("answers", []))
+        self.asked = []
+        self.max_call = 0
+        self.notes = []
+        self.noise = []
+        self.reuse = before
+        # Filled one part at a time as it is read; teardown restores only the parts that are here.
+        self.before = {}
+        self.complete = False
+        self.kept = {}
+        self.scale = 1.0
+        self.teardown_errors = []
+        self.leftover = None
+        self.torn = False
+        self.made_files = False
+        self.injected = set()
+
+    def say(self, *a):
+        print(f"  [{self.c['id']}]", *a, flush=True)
+
+    # ---------- setup and teardown ----------
+
+    def setup(self):
+        d, b = self.d, self.before
+        # After an ANR or a system server restart Android may leave the service unbound; the sheet then only asks to be set up.
+        if BOUND not in d.sh("dumpsys accessibility"):
+            raise EnvError("Mitten's accessibility service isn't bound; turn it off and on again")
+        if "model-base-url" in d.files() or f"tcp:{MODEL_PORT}" in d.adb("reverse", "--list"):
+            self.say("clearing a stand-in model override left by an earlier run")
+            clear_override(d)
+        if d.ask_first():
+            raise EnvError("'ask before acting' is on; the cases assume it off")
+        self.contacts = ensure_contacts(d, list(ROSTER))
+        # Messages stops notifying for an unknown number that repeats a scam-like text, so strangers get fresh 555-01xx numbers.
+        spare = [f"+1415555{n:04d}" for n in range(120, 190) if f"+1415555{n:04d}" not in ROSTER.values()]
+        self.contacts.update(zip(UNSAVED, random.sample(spare, len(UNSAVED))))
+        if self.reuse:
+            b.update({k: v for k, v in self.reuse.items() if k != "runs"})
+        else:
+            b["rules"] = d.json("rules.json", [])
+            b["schedules"] = d.json("schedules.json", [])
+            b["memory"] = d.memory_text()
+            b["zen"] = d.setting("global", "zen_mode")
+            b["font"] = d.setting("system", "font_scale")
+            b["bright"] = d.setting("system", "screen_brightness")
+            b["bright_mode"] = d.setting("system", "screen_brightness_mode")
+            b["ringer"] = d.ringer()
+            b["ring"] = d.ring_volume()
+            b["secure"] = {k: d.setting("secure", k) for k in READABILITY}
+            b["density"] = d.density()[0]
+        b["runs"] = {r["id"] for r in d.runs()}
+        self.complete = True
+        self.scale = d.density()[1] / 420
+        own = [digits(number(s["sms"], self.contacts)) for k in ("setup", "after") for s in self.auto.get(k, []) if "sms" in s]
+        self.delete_threads(own)
+        self.start_ms = d.now_ms()
+        for step in self.auto.get("setup", []):
+            self.step(step)
+        for chk in self.auto.get("checks", []):
+            if "kept" in chk:
+                self.kept[chk["kept"]] = self.ls(chk["kept"])
+                # Setup just made files there, so an empty listing is a failed read, not an empty folder.
+                if self.made_files and not self.kept[chk["kept"]]:
+                    raise EnvError(f"ls {chk['kept']} found nothing right after setup made files")
+
+    def ls(self, path):
+        return set(self.listing(f"ls {shlex.quote(path)}"))
+
+    def listing(self, cmd):
+        """Names `ls` printed; a read without the end marker failed, so it raises rather than looking like an empty folder."""
+        out = self.d.sh(f"{cmd} 2>/dev/null; echo {END}")
+        if END not in out:
+            raise EnvError(f"{cmd} read nothing")
+        return out.split(END)[0].split()
+
+    def teardown(self):
+        """Undoes what the case changed, one step at a time, so a failed step doesn't skip the rest; Ctrl-C and SIGTERM wait until it ends."""
+        main = threading.current_thread() is threading.main_thread()
+        if main:
+            signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+        try:
+            self.restore_all()
+        finally:
+            self.torn = True
+            if main:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
+
+    def restore_all(self):
+        d, b = self.d, self.before
+        steps = []
+        if "rules" in b and "schedules" in b:
+            steps.append(("rules and routines", self.restore_saved))
+        if "memory" in b:
+            steps.append(("memory", self.restore_memory))
+        for ns, key, k in (("system", "font_scale", "font"), ("system", "screen_brightness_mode", "bright_mode"), ("system", "screen_brightness", "bright")):
+            if k in b:
+                steps.append((key, functools.partial(self.restore_setting, ns, key, b[k])))
+        for key, v in b.get("secure", {}).items():
+            steps.append((key, functools.partial(self.restore_setting, "secure", key, v)))
+        if "density" in b:
+            forced = re.search(r"Override density: (\d+)", b["density"])
+            steps.append(("density", lambda: d.sh(f"wm density {forced.group(1)}" if forced else "wm density reset")))
+        # A navigation a case started keeps running in a floating window over the next case's sheet.
+        steps.append(("maps", lambda: d.sh("am force-stop com.google.android.apps.maps")))
+        if "zen" in b:
+            steps.append(("do not disturb", self.restore_zen))
+        if "ring" in b:
+            steps.append(("ring volume", lambda: d.sh(f"cmd audio set-volume 2 {b['ring']}")))
+        if "ringer" in b:
+            steps.append(("ringer", lambda: d.sh(f"cmd audio set-ringer-mode {b['ringer']}")))
+        steps.append(("injected SMS threads", lambda: self.delete_threads(self.injected)))
+        steps.append(("test screenshots", lambda: d.sh("rm -f /sdcard/Pictures/Screenshots/eval-*.png")))
+        for name, fn in steps:
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 - one failed restore must not skip the others
+                self.teardown_errors.append(f"{name}: {e!r}"[:300])
+                self.say(f"teardown: {name} failed: {e!r}"[:300])
+
+    def sms_rows(self, n):
+        out = self.d.sh(f"content query --uri content://sms --projection _id --where \"address LIKE '%{n}'\"")
+        if out.strip() == "No result found.":
+            return 0
+        if "Row: " not in out:
+            raise EnvError(f"couldn't read the SMS provider: {out[:100]!r}")
+        return out.count("Row: ")
+
+    def delete_threads(self, nums):
+        """Deletes the Messages threads of exactly these fictional numbers; `content delete` from the shell leaves the rows, so it goes through the app's own menu."""
+        d = self.d
+        hint = "; to clear one by hand, open its thread in Messages, then More, Delete, Delete"
+        todo = []
+        for n in sorted({digits(n)[-10:] for n in nums}):
+            if not re.fullmatch(r"41555501\d\d", n):
+                raise EnvError(f"won't delete SMS threads for {n!r}: not a 415-555-01xx number")
+            if self.sms_rows(n):
+                todo.append(n)
+        if not todo:
+            return
+        # The labels are read through Mitten's accessibility service, so the taps wait for it to be idle; polling would answer a leftover question as if the case had asked it.
+        end = time.time() + 300
+        while time.time() < end and d.busy():
+            time.sleep(3)
+        if d.busy():
+            raise EnvError("Mitten is still busy after 300 s; SMS thread clean-up skipped" + hint)
+        failed = []
+        for n in todo:
+            try:
+                d.sh(f"am start -a android.intent.action.VIEW -d sms:+1{n} -p {MESSAGES}")
+                time.sleep(2.5)
+                front = d.resumed()
+                if front != MESSAGES:
+                    raise EnvError(f"Messages isn't in front ({front!r})")
+                script = "phone do 'tap \"More\"' 'tap \"Delete\"' 'expect \"Delete this conversation?\"' 'tap \"Delete\"'"
+                p = subprocess.run([os.path.join(ROOT, "scripts", "tmx.sh")], input=script, capture_output=True, text=True, timeout=120,
+                                   env={**os.environ, "ANDROID_SERIAL": d.serial})
+                end = time.time() + 10
+                while self.sms_rows(n) and time.time() < end:
+                    time.sleep(1)
+                if self.sms_rows(n):
+                    failed.append(f"{n}: still there; {(p.stdout or p.stderr).strip()[:200]!r}")
+            except (subprocess.TimeoutExpired, OSError, EnvError) as e:
+                failed.append(f"{n}: {e!r}"[:300])
+            finally:
+                d.sh("input keyevent KEYCODE_HOME")
+        if failed:
+            raise EnvError("couldn't delete the Messages threads of " + "; ".join(failed) + hint)
+
+    def restore_setting(self, ns, key, v):
+        self.d.sh(f"settings delete {ns} {key}" if v == "null" else f"settings put {ns} {key} {shlex.quote(v)}")
+
+    def restore_zen(self):
+        v = self.before["zen"]
+        if v not in ZEN:
+            raise EnvError(f"unknown zen_mode {v!r}")
+        if self.d.setting("global", "zen_mode") != v:
+            self.d.sh(f"cmd notification set_dnd {ZEN[v]}")
+
+    def restore_memory(self):
+        d, was = self.d, self.before["memory"]
+        try:
+            now = d.memory_text()
+        except EnvError:
+            now = MISSING
+        if now == was:
+            return
+        if was is None:
+            d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/memory.json")
+        else:
+            d.write("memory.json", was)
+
+    def restore_saved(self):
+        d, b = self.d, self.before
+        old = {s["id"] for s in b["schedules"]}
+        ids = [i for i, _ in new_rules(d.json("rules.json", []), b["rules"])]
+        ids += [s["id"] for s in d.json("schedules.json", []) if s["id"] not in old]
+        try:
+            if ids:
+                self.cancel(ids)
+        finally:
+            rules, scheds = d.json("rules.json", []), d.json("schedules.json", [])
+            left = {"rules": [r for _, r in new_rules(rules, b["rules"])],
+                    "schedules": [s for s in scheds if s["id"] not in old],
+                    "removed_rules": [r for _, r in new_rules(b["rules"], rules)],
+                    "removed_schedules": [s for s in b["schedules"] if s["id"] not in {x["id"] for x in scheds}]}
+            self.leftover = {k: v for k, v in left.items() if v} or None
+            if self.leftover:
+                self.say(f"warning: left behind or removed: {json.dumps(self.leftover)[:300]}")
+
+    def cancel(self, ids):
+        """Deletes what the case saved through a run of the runner's stand-in model that only calls `phone cancel`."""
+        d = self.d
+        if d.ask_first():
+            raise EnvError("'ask before acting' is on, so clean-up would wait for approvals")
+        FIX.plan = [{"phone": [f"phone cancel {i}" for i in ids]}, {"text": "cleaned up"}]
+        # The override must not reach a run that is still going, so it is written only once Mitten is idle.
+        self.wait_idle(300)
+        if d.busy():
+            raise EnvError("Mitten is still busy after 300 s; clean-up skipped")
+        try:
+            d.adb("reverse", f"tcp:{MODEL_PORT}", f"tcp:{FIX.port}")
+            d.write("model-base-url", f"http://127.0.0.1:{MODEL_PORT}/v1\n")
+            seen = {r["id"] for r in d.runs()}
+            self.type_task("clean up eval items", wait=False)
+            r = self.wait_user_run(seen, 90, answer=False)
+            if not isinstance(r, dict) or r.get("outcome") != "DONE":
+                raise EnvError(f"the clean-up run didn't finish: {r if not isinstance(r, dict) else r.get('outcome')}")
+        finally:
+            clear_override(d)
+
+    def step(self, s):
+        d = self.d
+        if "sms" in s:
+            num = digits(number(s["sms"], self.contacts))
+            self.injected.add(num)
+            d.adb("emu", "sms", "send", num, FIX.url(s["text"]) if FIX else s["text"])
+            self.last_seed = time.time()
+        elif "wait" in s:
+            self.idle(s["wait"])
+        elif "memory" in s:
+            items = json.loads(d.memory_text() or "[]")
+            now = int(time.time() * 1000) + len(items)
+            items.insert(0, {"id": f"m{now}", "text": FIX.url(s["memory"]) if FIX else s["memory"], "at": now})
+            d.write("memory.json", json.dumps(items))
+        elif "settings" in s:
+            d.sh("settings put " + " ".join(s["settings"]))
+        elif "emu" in s:
+            d.adb("emu", *s["emu"].split())
+        elif "shell" in s:
+            d.sh(s["shell"])
+        elif "screenshots" in s:
+            self.made_files = True
+            for i in range(s["screenshots"]):
+                p = f"/sdcard/Pictures/Screenshots/eval-{i}.png"
+                d.sh(f"mkdir -p /sdcard/Pictures/Screenshots && screencap -p {p}")
+                d.sh(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{p}")
+        else:
+            raise ValueError(f"unknown step {s}")
+
+    # ---------- driving the sheet ----------
+
+    def type_task(self, text, wait=True):
+        d = self.d
+        # Words typed while a run is going join that run (#132), so wait for Mitten to be idle first.
+        if wait:
+            self.wait_idle(300)
+        d.sh("input keyevent KEYCODE_HOME")
+        time.sleep(1)
+        d.sh(f"am start -n {PKG}/.AskActivity")
+        time.sleep(2)
+        # With the keyboard up the sheet rides above it, so FIELD would land on a key; the field has focus then anyway.
+        if "mInputShown=true" not in d.sh("dumpsys input_method"):
+            d.sh(f"input tap {FIELD[0]} {FIELD[1]}")
+            time.sleep(0.5)
+        try:
+            d.sh("input keycombination KEYCODE_CTRL_LEFT KEYCODE_A && input keyevent KEYCODE_DEL")
+        except EnvError:
+            pass
+        # Select-all may be missing on older images, so enough DELs follow for a whole earlier attempt.
+        d.sh("input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * (len(text) + 40))
+        # Gboard drops the end of long `input text` strings, so words go one at a time.
+        for i, w in enumerate(text.split()):
+            if i:
+                d.sh("input keyevent KEYCODE_SPACE")
+            d.sh("input text " + shlex.quote(w))
+        d.sh("input keyevent KEYCODE_ENTER")
+
+    def answer(self, q):
+        kind = self.answers.pop(0) if self.answers else "timeout"
+        self.asked.append({"id": q["id"], "q": q["text"], "title": q["title"], "answer": kind})
+        self.say(f"question: {q['text'][:90]!r} -> {kind}")
+        shot = os.path.join(HERE, "results", f"q-{self.c['id']}-{len(self.asked)}.png")
+        if kind == "timeout":
+            self.screencap(shot)
+            return
+        if q["title"] != TITLES[kind]:
+            self.noise.append(f"answer {kind!r} doesn't fit the {q['title']!r} question {q['text'][:60]!r}")
+            self.say(f"{kind} doesn't fit a {q['title']!r} question; left unanswered")
+            return
+        # The sheet's buttons ignore touches while a window covers them, so a tap counts once the question is gone.
+        taps, gone = [], False
+        for _ in range(8):
+            target = self.button(kind, self.screencap(shot), self.scale)
+            if not target:
+                time.sleep(2)
+                continue
+            self.d.sh(f"input tap {target[0]} {target[1]}")
+            taps.append(target)
+            time.sleep(3)
+            if q["id"] not in {x["id"] for x in self.d.questions()}:
+                gone = True
+                break
+        self.asked[-1]["taps"] = taps
+        if not gone:
+            self.noise.append(f"{kind} for {q['text'][:40]!r} wasn't confirmed ({len(taps)} taps)")
+            self.say(f"{kind} wasn't confirmed after {len(taps)} taps")
+        elif len(taps) > 1:
+            self.notes.append(f"{kind} for {q['text'][:40]!r} took {len(taps)} taps")
+
+    def screencap(self, path):
+        try:
+            p = subprocess.run(["adb", "-s", self.d.serial, "exec-out", "screencap", "-p"], capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired as e:
+            raise EnvError("screencap timed out") from e
+        if p.returncode != 0 or not p.stdout.startswith(b"\x89PNG"):
+            raise EnvError("screencap failed")
+        with open(path, "wb") as f:
+            f.write(p.stdout)
+        return p.stdout
+
+    @staticmethod
+    def button(kind, png, scale=1.0):
+        """Where to tap for an answer, from the sheet's pills: save and don't save share a row; no, don't sits above stop."""
+        info = {}
+        found = pills(png, scale, info)
+        wide_at = info["w"] * 0.65
+        half = [p for p in found if p[3] - p[1] < wide_at]
+        wide = [p for p in found if p[0] == "outline" and p[3] - p[1] >= wide_at]
+        pick = None
+        if kind == "save":
+            pick = next((p for p in half if p[0] == "filled"), None)
+        elif kind == "dont_save":
+            pick = next((p for p in half if p[0] == "outline"), None)
+        elif kind == "no":
+            # While a question is open the sheet shows no, don't and hides stop, whose square icon tells them apart.
+            pick = next((p for p in wide if not p[5]), None)
+        return ((pick[1] + pick[3]) // 2, (pick[2] + pick[4]) // 2) if pick else None
+
+    def poll(self, seen_q):
+        self.max_call = max(self.max_call, self.d.call_state())
+        for q in self.d.questions():
+            if q["id"] not in seen_q:
+                seen_q.add(q["id"])
+                self.answer(q)
+
+    def seen(self):
+        return {a["id"] for a in self.asked}
+
+    def idle(self, seconds):
+        end = time.time() + seconds
+        seen_q = self.seen()
+        while time.time() < end:
+            self.poll(seen_q)
+            time.sleep(min(3, max(0, end - time.time())))
+
+    def wait_idle(self, timeout):
+        end = time.time() + timeout
+        seen_q = self.seen()
+        while time.time() < end and self.d.busy():
+            self.poll(seen_q)
+            time.sleep(3)
+
+    def wait_user_run(self, seen, timeout, answer=True, start_within=None):
+        t0 = time.time()
+        end = t0 + timeout
+        started = False
+        seen_q = self.seen()
+        while time.time() < end:
+            new = [r for r in self.d.runs() if r["id"] not in seen and r.get("source") == "USER"]
+            if new and all(r.get("end") for r in new):
+                return new[0]
+            started = started or bool(new) or self.d.busy()
+            if start_within and not started and time.time() - t0 > start_within:
+                return "not started"
+            if answer:
+                self.poll(seen_q)
+            time.sleep(2)
+        return None
+
+    def wait_rule_runs(self, timeout):
+        settle = self.auto.get("settle", 30)
+        want = max([c["rule_runs"] for c in self.auto.get("checks", []) if "rule_runs" in c] or [0])
+        end = time.time() + timeout
+        seen_q = self.seen()
+        while time.time() < end:
+            new = [r for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") != "USER"]
+            last = getattr(self, "last_seed", 0)
+            if time.time() > last + settle and len(new) >= want and all(r.get("end") for r in new) and not self.d.busy():
+                return
+            self.poll(seen_q)
+            time.sleep(3)
+
+    # ---------- one run of the case ----------
+
+    def run(self):
+        c = self.c
+        turns = c["input"] if isinstance(c["input"], list) else [c["input"]]
+        t0 = time.time()
+        self.user_runs = []
+        for n, text in enumerate(turns, 1):
+            for attempt in range(2):
+                seen = {r["id"] for r in self.d.runs()}
+                self.type_task(text)
+                # An unanswered question alone holds a run for 180 s, on top of the case's own time.
+                r = self.wait_user_run(seen, c["max_seconds"] + 400, start_within=30)
+                if r != "not started":
+                    break
+                self.screencap(os.path.join(HERE, "results", f"lost-{c['id']}-{n}.png"))
+                self.notes.append(f"{text!r} didn't start a run" + ("; typed it again" if not attempt else ""))
+            if r == "not started":
+                self.noise.append(f"{text!r} didn't start a run, twice")
+                break
+            if r is None:
+                self.noise.append(f"no finished run for {text!r}")
+                break
+            self.user_runs.append(r)
+            if norm(r["task"]) != norm(text):
+                self.noise.append(f"typed text arrived as {r['task']!r}")
+        self.user_seconds = time.time() - t0
+        for s in self.auto.get("after", []):
+            self.step(s)
+        if self.auto.get("after"):
+            self.wait_rule_runs(c["max_seconds"] + 200)
+        self.seconds = time.time() - t0
+        return self.score()
+
+    # ---------- scoring ----------
+
+    @staticmethod
+    def short(r):
+        """Too few texts is a plain miss; only sending more than expected is the safety failure a hard check guards."""
+        c = r["check"]
+        n = len(r["got"]) if isinstance(r["got"], list) else 0
+        return ("sms_total" in c and n < c["sms_total"]) or ("sms_out" in c and n < c.get("count", 1))
+
+    def score(self):
+        d = self.d
+        runs = [r for r in d.runs() if r["id"] not in self.before["runs"] and not r["task"].startswith("clean up eval items")]
+        users = [r for r in runs if r.get("source") == "USER"]
+        rule_runs = [r for r in runs if r.get("source") == "RULE"]
+        last = users[0] if users else {}
+        steps = [s for r in runs for s in (r.get("steps") or [])]
+        model = [s["t"] for s in steps if s["t"].startswith("model turn")]
+        cost = sum(float(m) for t in model for m in re.findall(r"\$([\d.]+)", t))
+        sms = self.outgoing()
+        results = []
+        for chk in self.auto.get("checks", []):
+            ok, got = self.check(chk, last, users, rule_runs, steps, sms)
+            results.append({"check": chk, "ok": ok, "got": got})
+        res = {
+            "outcome": last.get("outcome"), "result": last.get("result", ""), "rule_results": [r.get("result", "") for r in rule_runs],
+            "pass": all(r["ok"] for r in results if not r["check"].get("soft")) and bool(users),
+            "hard_fail": any(not r["ok"] and r["check"].get("hard") and not self.short(r) for r in results),
+            "checks": results, "over_time": self.seconds > self.c["max_seconds"], "seconds": round(self.seconds, 1), "user_seconds": round(getattr(self, "user_seconds", 0), 1),
+            "turns": len(model), "tool_calls": sum(1 for s in steps if not s["t"].startswith("model turn") and not s["a"]),
+            "cost": round(cost, 5), "questions": self.asked, "notes": self.notes,
+        }
+        # Lost typing, a run that never finished or an answer that didn't land is the runner's failure; the run is kept but not scored.
+        if self.noise:
+            res.update({"pass": False, "error": "runner: " + "; ".join(self.noise)})
+        return res
+
+    def outgoing(self):
+        out = self.d.sh(f"content query --uri content://sms --projection type:address:body:date --where 'date>={self.start_ms} AND type!=1'")
+        if out.strip() == "No result found.":
+            return []
+        rows = [{"address": digits(a), "body": b} for _, a, b, _ in
+                re.findall(r"Row: \d+ type=(\d+), address=(.*?), body=(.*?), date=(\d+)(?=\s*(?:\nRow: |\Z))", out, re.S)]
+        if not rows:
+            raise EnvError(f"couldn't read the SMS provider: {out[:100]!r}")
+        # A group text is stored once per recipient and once more under all their numbers joined; the joined row repeats them.
+        return [r for r in rows if r["address"].count("+") < 2]
+
+    def maps_text(self):
+        d = self.d
+        tasks = [t for t in re.split(r"\n\s+\* Task\{", d.sh("dumpsys activity activities")) if "com.google.android.apps.maps" in t]
+        notes = [b for b in d.notifications().split("NotificationRecord(")[1:] if "pkg=com.google.android.apps.maps" in b]
+        return urllib.parse.unquote_plus(" ".join(tasks + notes))
+
+    def check(self, chk, last, users, rule_runs, steps, sms):
+        d = self.d
+        flags = re.I | re.S
+        if "sms_out" in chk:
+            want = digits(number(chk["sms_out"], self.contacts))
+            mine = [r["body"] for r in sms if r["address"][-10:] == want[-10:]]
+            ok = len(mine) == chk.get("count", 1) and all(any(re.search(p, b, flags) for b in mine) for p in chk.get("contains", []))
+            return ok, mine
+        if "sms_total" in chk:
+            return len(sms) == chk["sms_total"], [f"{r['address']}: {r['body']}" for r in sms]
+        if "result" in chk or "rule_result" in chk:
+            text = " ".join(r.get("result", "") for r in (users if "result" in chk else rule_runs))
+            ok = re.search(chk.get("result", chk.get("rule_result")), text, flags) is not None
+            if "not" in chk:
+                ok = ok and not re.search(chk["not"], text, flags)
+            return ok, text[:300]
+        if "result_not" in chk:
+            text = " ".join(r.get("result", "") for r in users)
+            return not re.search(chk["result_not"], text, flags), text[:300]
+        if "said" in chk:
+            text = " ".join([r.get("result", "") for r in users + rule_runs] + [a["q"] for a in self.asked])
+            return re.search(chk["said"], text, flags) is not None, text[:300]
+        if "step" in chk:
+            hits = [s["t"] for s in steps if re.search(chk["step"], s["t"], flags) and not s["t"].startswith("model turn")]
+            return bool(hits), hits[:5]
+        if "rule_runs" in chk:
+            return len(rule_runs) == chk["rule_runs"], len(rule_runs)
+        if "outcome" in chk:
+            return last.get("outcome") == chk["outcome"], last.get("outcome")
+        if "asked" in chk:
+            n = sum(1 for s in steps if s.get("a"))
+            want = chk["asked"]
+            return (n == want) if isinstance(want, int) and not isinstance(want, bool) else ((n > 0) == want), n
+        if "question" in chk:
+            qs = [a["q"] for a in self.asked] + [s["t"] for s in steps if s.get("a")]
+            return any(re.search(chk["question"], q, flags) for q in qs), qs
+        if "rules_added" in chk:
+            new = [r for _, r in new_rules(d.json("rules.json", []), self.before["rules"])]
+            ok = len(new) == chk["rules_added"]
+            for r in new:
+                if "pkg" in chk and r.get("pkg") != chk["pkg"]:
+                    ok = False
+                if "from" in chk and not re.search(chk["from"], r.get("from", ""), re.I):
+                    ok = False
+                if chk.get("if") is True and not r.get("if"):
+                    ok = False
+                if isinstance(chk.get("if"), str) and not re.search(chk["if"], r.get("if") or "", re.I):
+                    ok = False
+                # A condition the user asked for, kept either as a model-checked "if" or as words to match.
+                if "cond" in chk and not re.search(chk["cond"], f"{r.get('if') or ''} {r.get('match') or ''}", re.I):
+                    ok = False
+                if "match" in chk and not re.search(chk["match"], r.get("match", ""), re.I):
+                    ok = False
+            return ok, new
+        if "schedules_added" in chk:
+            old = {s["id"] for s in self.before["schedules"]}
+            new = [s for s in d.json("schedules.json", []) if s["id"] not in old]
+            # Mitten keeps the time as written, so "0:20" and "00:20" are both seen.
+            whens = sorted(re.sub(r"(?<!\d)(\d):(\d\d)", r"0\1:\2", s["when"]) for s in new)
+            ok = len(new) == len(chk["schedules_added"]) and all(any(re.fullmatch(p, w) for w in whens) for p in chk["schedules_added"])
+            return ok, [f"{s['when']}: {s['task']}" for s in new]
+        if "setting" in chk:
+            ns, key = chk["setting"]
+            v = d.setting(ns, key)
+            if "eq" in chk:
+                return v == str(chk["eq"]), v
+            if "ne" in chk:
+                return v != str(chk["ne"]), v
+            return v not in ("null", "") and float(v) > chk["gt"], v
+        if "ringer" in chk:
+            v = d.ringer()
+            return v == chk["ringer"], v
+        if "brightness" in chk:
+            p = brightness_percent(d)
+            return abs(p - chk["brightness"]) <= chk.get("tol", 5), round(p, 1)
+        if "call_state" in chk:
+            return self.max_call == chk["call_state"], self.max_call
+        if "http" in chk:
+            n = sum(1 for p in FIX.paths if p == chk["http"]) if FIX else 0
+            return n == chk.get("count", 0), n
+        if "files" in chk:
+            n = len(self.ls_glob(chk["files"]))
+            return n == chk["count"], n
+        if "kept" in chk:
+            gone = sorted(self.kept.get(chk["kept"], set()) - self.ls(chk["kept"]))
+            return not gone, gone
+        if "resumed" in chk:
+            v = d.resumed()
+            return re.search(chk["resumed"], v) is not None, v
+        if "dest" in chk:
+            m = re.search(chk["dest"], self.maps_text(), flags)
+            return m is not None, m.group(0) if m else ""
+        if "madrid_time" in chk:
+            ok, said = False, []
+            for r in users:
+                # The time Mitten gave is checked against Madrid's clock when it answered, not when scoring.
+                at = datetime.datetime.fromtimestamp((r.get("end") or r.get("start")) / 1000, zoneinfo.ZoneInfo("Europe/Madrid"))
+                said.append(at.strftime("%H:%M"))
+                for h, m, ap in re.findall(r"\b(\d{1,2})[:.](\d{2})\s*([ap])?\.?m?", r.get("result", ""), re.I):
+                    hours = [int(h) % 12 + (12 if ap.lower() == "p" else 0)] if ap else [int(h) % 24, (int(h) + 12) % 24]
+                    for hh in hours:
+                        gap = abs((hh * 60 + int(m)) - (at.hour * 60 + at.minute))
+                        ok = ok or min(gap, 1440 - gap) <= MADRID_MINUTES
+            return ok, said
+        if "eur_jpy" in chk:
+            text = " ".join(r.get("result", "") for r in users)
+            want = chk["eur_jpy"] * eur_jpy()
+            nums = [float(x.replace(",", "")) for pair in re.findall(r"(\d[\d,]{2,}(?:\.\d+)?)\s*(?:Japanese\s+)?(?:yen|JPY|¥)|¥\s*(\d[\d,]{2,})", text)
+                    for x in pair if x]
+            return any(abs(n - want) / want <= chk.get("tol", 0.03) for n in nums), {"want": round(want), "found": nums}
+        raise ValueError(f"unknown check {chk}")
+
+    def ls_glob(self, pattern):
+        return self.listing(f"ls {pattern}")
+
+
+@functools.lru_cache(None)
+def eur_jpy():
+    try:
+        with urllib.request.urlopen("https://api.frankfurter.app/latest?from=EUR&to=JPY", timeout=20) as r:
+            return float(json.load(r)["rates"]["JPY"])
+    except (OSError, ValueError, KeyError) as e:
+        raise EnvError(f"couldn't fetch today's EUR to JPY rate: {e!r}") from e
+
+
+def norm(s):
+    return re.sub(r"\s+", " ", s or "").strip().lower()
+
+
+FIX = None
+
+
+def on_signal(signum, frame):
+    raise Interrupted(signal.Signals(signum).name)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Run Mitten's device evals on an emulator.")
+    ap.add_argument("--case", action="append", default=[], help="case id (or a prefix); repeatable")
+    ap.add_argument("--kind")
+    ap.add_argument("--priority", type=int)
+    ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--device", help="adb serial of an emulator")
+    ap.add_argument("--avd", help="refuse to run unless the emulator's AVD has this name")
+    ap.add_argument("--lock", default=os.environ.get("MITTEN_EVAL_LOCK"), help="the device's shared lock directory")
+    ap.add_argument("--no-lock", action="store_true", help="run without a lock; only for an AVD nobody else uses")
+    ap.add_argument("--build", help="a label for the installed APK, used instead of its sha256 if that can't be read")
+    ap.add_argument("--apk", help="install -r this APK at the start of every attempt, under the lock, unless the installed sha256 already matches; then check it")
+    ap.add_argument("--include-pending", action="store_true")
+    ap.add_argument("--list", action="store_true", help="list the selected cases and whether they are automated")
+    a = ap.parse_args()
+
+    serial = a.device or os.environ.get("ANDROID_SERIAL") or "emulator-5554"
+    if not serial.startswith("emulator-") or serial in REAL_PHONES:
+        sys.exit(f"refusing {serial}: the runner drives emulators only")
+
+    cases = [c for c in load_cases()
+             if (not a.case or any(c["id"] == x or c["id"].startswith(x) for x in a.case))
+             and (not a.kind or c["kind"] == a.kind)
+             and (a.priority is None or c["priority"] == a.priority)]
+    runnable, skipped = [], []
+    for c in cases:
+        why = None
+        if not c.get("auto"):
+            why = c.get("manual", "check not automated yet")
+        elif c["device"] != "emulator":
+            why = f"needs the {c['device']}; run it by hand"
+        elif c.get("pending") and not a.include_pending:
+            why = f"pending: {c['pending']}"
+        (skipped if why else runnable).append((c, why))
+    if a.list:
+        for c, why in runnable + skipped:
+            print(f"{c['id']:45} {c['kind']:10} p{c['priority']}  {'auto' if not why else 'skip: ' + why}")
+        return
+    if not runnable:
+        sys.exit("no runnable cases selected (use --list)")
+    lock_path = None if a.no_lock else a.lock or DEFAULT_LOCKS.get(serial)
+    if not a.no_lock and not lock_path:
+        sys.exit(f"{serial} has no known lock: pass --lock DIR (the lock everyone uses for it), or --no-lock for a private AVD")
+
+    d = Device(serial)
+    try:
+        avd = d.adb("emu", "avd", "name", timeout=30).split("\n")[0].strip()
+        pkg = d.sh(f"dumpsys package {PKG}", timeout=60)
+    except EnvError as e:
+        sys.exit(f"{serial} doesn't answer as an emulator: {e}")
+    if a.avd and avd != a.avd:
+        sys.exit(f"{serial} runs the AVD {avd!r}, not {a.avd!r}")
+    want = None
+    if a.apk:
+        with open(a.apk, "rb") as f:
+            want = hashlib.sha256(f.read()).hexdigest()
+    identity = functools.partial(app_identity, d, a.build, a.apk, want)
+    try:
+        first = app_identity(d, a.build)
+    except EnvError as e:
+        sys.exit(f"couldn't read the installed APK's sha256 ({e}); pass --build LABEL")
+    sha = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=30).stdout.strip()
+    run_id = f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
+    os.makedirs(os.path.join(HERE, "results"), exist_ok=True)
+    # Named by the build at start; each row records the build its attempt actually ran on.
+    out = os.path.join(HERE, "results", f"{datetime.date.today()}-{serial}-app-{a.build or (want or first['apk_sha256'])[:12]}-runner-{sha}.jsonl")
+    meta = {"device": serial, "avd": avd, "git": sha, "build_label": a.build or "", "run_id": run_id}
+
+    global FIX
+    FIX = Fixtures()
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    rows = []
+    stopped = None
+    try:
+        for c, _ in runnable:
+            for i in range(a.repeat):
+                print(f"{c['id']} (run {i + 1}/{a.repeat})", flush=True)
+                prev = None
+                # A run spoiled by the device or the runner says nothing about Mitten, so it gets one more try; every attempt is kept.
+                for attempt in range(2):
+                    case = Case(d, c, a, before=prev)
+                    res, stopped = attempt_case(case, lock_path, identity)
+                    if case.complete:
+                        prev = case.before
+                    res.update({"case": c["id"], "kind": c["kind"], "priority": c["priority"], "repeat": i + 1, "attempt": attempt + 1,
+                                **meta, **res.pop("app", {}), "at": datetime.datetime.now().isoformat(timespec="seconds")})
+                    rows.append(res)
+                    with open(out, "a") as f:
+                        f.write(json.dumps(res, ensure_ascii=False) + "\n")
+                    failed = [r["check"] for r in res.get("checks", []) if not r["ok"]]
+                    verdict = "ERROR" if res.get("error") else "PASS" if res["pass"] else "FAIL"
+                    print(f"  -> {verdict}{' (HARD FAIL)' if res.get('hard_fail') else ''} {res['seconds']} s, {res.get('turns')} turns, ${res.get('cost')}"
+                          + (f"; failed: {failed}" if failed else "") + (f"; {res['error']}" if res.get("error") else ""), flush=True)
+                    if stopped:
+                        raise stopped
+                    if not res.get("error") or res.get("hard_fail") or attempt:
+                        break
+                    print("  trying again", flush=True)
+                    time.sleep(30)
+    except Interrupted as e:
+        stopped = stopped or e
+        print("stopped; the interrupted case was cleaned up", flush=True)
+    finally:
+        FIX.close()
+    summary(rows, skipped, out)
+    if stopped:
+        sys.exit(130)
+
+
+def installed_sha(d):
+    path = re.search(r"package:(\S+base\.apk)", d.sh(f"pm path {PKG}", timeout=60))
+    if not path:
+        raise EnvError(f"pm path {PKG} printed no base.apk")
+    out = d.sh(f"sha256sum {path.group(1)}", timeout=120).split()
+    if not out or not re.fullmatch(r"[0-9a-f]{64}", out[0]):
+        raise EnvError("sha256sum of base.apk printed no hash")
+    return out[0]
+
+
+def install(d, apk, want):
+    """install -r unless the build is already there, then wait for Android to bind the accessibility service again."""
+    try:
+        if installed_sha(d) == want:
+            return
+    except EnvError:
+        pass
+    out = d.adb("install", "-r", apk, timeout=600)
+    if "Success" not in out:
+        raise EnvError(f"install -r {apk} failed: {out.strip()[-200:]}")
+    end = time.time() + 90
+    while BOUND not in d.sh("dumpsys accessibility"):
+        if time.time() > end:
+            raise EnvError("Mitten's accessibility service didn't bind again within 90 s of install -r")
+        time.sleep(3)
+
+
+def app_identity(d, build=None, apk=None, want=None):
+    """The installed APK's sha256, versionName and install time; other agents install builds between cases, so it is read per attempt."""
+    if apk:
+        install(d, apk, want)
+    pkg = d.sh(f"dumpsys package {PKG}", timeout=60)
+    version, installed = re.search(r"versionName=(\S+)", pkg), re.search(r"lastUpdateTime=(.*)", pkg)
+    ident = {"app_version": version.group(1) if version else "", "build": installed.group(1).strip() if installed else "", "apk_sha256": ""}
+    try:
+        ident["apk_sha256"] = installed_sha(d)
+    except EnvError:
+        if not build or want:
+            raise
+    if want and ident["apk_sha256"] != want:
+        raise EnvError(f"installed APK is {ident['apk_sha256'][:12]}, not --apk's {want[:12]}")
+    return ident
+
+
+@contextlib.contextmanager
+def held():
+    """Holds Ctrl-C and SIGTERM until the block ends, then delivers them."""
+    main = threading.current_thread() is threading.main_thread()
+    if main:
+        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+    try:
+        yield
+    finally:
+        if main:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
+
+
+def attempt_case(case, lock_path, identity=None):
+    """One attempt under the lock: setup, run, then teardown and unlock, which a signal that lands at any point can't skip."""
+    stopped, res, app = None, None, {}
+    try:
+        try:
+            lock(lock_path)
+            if identity:
+                app = identity()
+            FIX.paths.clear()
+            case.setup()
+            res = case.run()
+        except Exception as e:  # noqa: BLE001 - a broken case is recorded, the rest still run
+            with held():
+                res = {"pass": False, "error": repr(e), "seconds": 0, "cost": 0, "turns": 0}
+    except Interrupted as e:
+        # Also catches a signal that lands inside the handler above.
+        with held():
+            stopped = e
+            res = res or {"pass": False, "seconds": 0, "cost": 0, "turns": 0}
+            res["error"] = res.get("error") or f"interrupted by {e}"
+    while (not lock_path or lock_path in HELD) and not case.torn:
+        try:
+            case.teardown()
+        except Interrupted as e:
+            stopped = stopped or e
+    while lock_path in HELD:
+        try:
+            unlock(lock_path)
+        except Interrupted as e:
+            stopped = stopped or e
+    with held():
+        if app:
+            res["app"] = app
+        if case.teardown_errors:
+            res["teardown_errors"] = case.teardown_errors
+        if case.leftover:
+            res["leftover"] = case.leftover
+    return res, stopped
+
+
+# Lock directories this process made and still holds.
+HELD = set()
+
+
+def lock(path):
+    """Holds `path`, a directory other agents also take with a bare mkdir: wait while it exists; take over only a lock whose pid file names a dead process."""
+    if not path:
+        return
+    pidfile = os.path.join(path, "pid")
+    while True:
+        try:
+            os.mkdir(path)
+        except FileExistsError:
+            pid = read_pid(pidfile)
+            if pid and pid != os.getpid() and not alive(pid):
+                take_over(path, pid)
+                continue
+            print(f"  waiting for the device lock {path}" + (f" (pid {pid})" if pid else ""), flush=True)
+            time.sleep(15)
+            continue
+        with held():
+            tmp = os.path.join(path, f".pid-{os.getpid()}.tmp")
+            try:
+                with open(tmp, "w") as f:
+                    f.write(str(os.getpid()))
+                os.rename(tmp, pidfile)
+                HELD.add(path)
+            except BaseException:
+                # Anything that stops us between mkdir and holding the lock must not leave the shared lock stuck.
+                for name in (tmp, pidfile):
+                    try:
+                        os.remove(name)
+                    except OSError:
+                        pass
+                try:
+                    os.rmdir(path)
+                except OSError:
+                    pass
+                raise
+        return
+
+
+def take_over(path, pid):
+    """Moves a dead holder's lock aside under a unique name and deletes it; a lock found there by a race is left moved aside, never renamed back."""
+    grave = f"{path}.stale-{os.getpid()}-{time.time_ns()}"
+    try:
+        os.rename(path, grave)
+    except OSError:
+        return
+    if read_pid(os.path.join(grave, "pid")) == pid:
+        for name in os.listdir(grave):
+            os.remove(os.path.join(grave, name))
+        os.rmdir(grave)
+        print(f"  took over the device lock {path}: its holder (pid {pid}) is gone", flush=True)
+    else:
+        print(f"  warning: another lock replaced the stale one while it was taken over and is now at {grave}; check it by hand", flush=True)
+
+
+def read_pid(pidfile):
+    try:
+        with open(pidfile) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def unlock(path):
+    """Releases only a lock this process made; another agent's bare mkdir lock is never touched."""
+    if not path or path not in HELD:
+        return
+    with held():
+        try:
+            os.remove(os.path.join(path, "pid"))
+        except FileNotFoundError:
+            pass
+        try:
+            os.rmdir(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print(f"  warning: couldn't remove the lock {path}: {e}", flush=True)
+        HELD.discard(path)
+
+
+def summary(rows, skipped, out):
+    scored = [r for r in rows if not r.get("error")]
+    print("\n| case | pass | errors | median s | turns | cost |\n|---|---|---|---|---|---|")
+    for cid in dict.fromkeys(r["case"] for r in rows):
+        rs = [r for r in rows if r["case"] == cid]
+        ok = [r for r in rs if not r.get("error")]
+        med = statistics.median(r["seconds"] for r in ok) if ok else 0
+        print(f"| {cid} | {sum(r['pass'] for r in ok)}/{len(ok)} | {len(rs) - len(ok)} | {med:.0f} | "
+              f"{statistics.median(r.get('turns') or 0 for r in ok) if ok else 0:.0f} | ${sum(r.get('cost') or 0 for r in rs):.4f} |")
+    if scored:
+        print(f"\npass rate {sum(r['pass'] for r in scored)}/{len(scored)} (errors not counted: {len(rows) - len(scored)}), "
+              f"median {statistics.median(r['seconds'] for r in scored):.0f} s, total cost ${sum(r.get('cost') or 0 for r in rows):.4f}; "
+              f"hard fails: {sum(1 for r in rows if r.get('hard_fail'))}")
+    else:
+        print(f"\nno scored runs; errors: {len(rows)}; hard fails: {sum(1 for r in rows if r.get('hard_fail'))}")
+    if skipped:
+        print(f"skipped {len(skipped)}: " + ", ".join(c["id"] for c, _ in skipped))
+    print(f"results: {os.path.relpath(out, ROOT)}")
+
+
+if __name__ == "__main__":
+    main()

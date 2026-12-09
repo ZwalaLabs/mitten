@@ -44,12 +44,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.time.LocalTime
 
 class AskActivity : Activity() {
     private enum class Trouble { SETUP, START, HEAR }
 
-    private class Chip(val label: String, val icon: Int? = null, val go: () -> Unit)
+    private class Chip(val label: String, val go: () -> Unit)
 
     private lateinit var head: Head
     private lateinit var steps: Steps
@@ -463,9 +462,8 @@ class AskActivity : Activity() {
         return true
     }
 
-    private fun openHome(page: MittenActivity.Page = MittenActivity.Page.HOME, run: String? = null) {
-        val i = if (run != null) MittenActivity.openRun(this, run) else MittenActivity.open(this, page)
-        startActivity(i, ActivityOptions.makeCustomAnimation(this, R.anim.mitten_rise, R.anim.mitten_fade).toBundle())
+    private fun openHome(page: MittenActivity.Page = MittenActivity.Page.HOME) {
+        startActivity(MittenActivity.open(this, page), ActivityOptions.makeCustomAnimation(this, R.anim.mitten_rise, R.anim.mitten_fade).toBundle())
         finish()
     }
 
@@ -678,17 +676,11 @@ class AskActivity : Activity() {
                 // last one was scrolled to: blank when it's shorter.
                 if (fresh) result.scrollTo(0, 0)
                 resultVisible = true
-                // A stopped task starts over only if the user started it here; one that couldn't be done can always be tried again.
-                // A Try again of a routine or rule is still that routine's or rule's run, so it isn't "mine".
+                // Only recovery is offered under an answer. A stopped task starts over only if the user started it here; one that
+                // couldn't be done can always be tried again. A Try again of a routine or rule is still that routine's or rule's run, so it isn't "mine".
                 val mine = Agent.task == asked && Agent.userTask
-                val run = Agent.logId
-                val what = run?.let { id -> listOf(Chip("what did you do?", R.drawable.ic_list) { openHome(MittenActivity.Page.RUN, id) }) }.orEmpty()
-                chipList = when {
-                    Agent.resultOk && mine -> listOf(Chip("do this every day", R.drawable.ic_clock) { fill(everyDay(Agent.task)) })
-                    stopped && mine -> listOf(Chip("start over") { send(Agent.task) })
-                    else -> emptyList()
-                } + what
-                val again = if (failed) run?.let { Agent.retryFor(it) } else null
+                chipList = if (stopped && mine) listOf(Chip("start over") { send(Agent.task) }) else emptyList()
+                val again = if (failed) Agent.logId?.let { Agent.retryFor(it) } else null
                 if (again != null) {
                     fix.relabel("try again")
                     fixGo = { start(again) }
@@ -853,12 +845,6 @@ class AskActivity : Activity() {
             if (none) Chip("every day at 7, …") { fill("every day at 7, ") } else Chip("what's my battery at?") { send("what's my battery at?") }
     }
 
-    private fun everyDay(task: String): String {
-        val now = LocalTime.now().withSecond(0).withNano(0)
-        val t = now.withMinute(0).plusMinutes(((now.minute + 2) / 5 * 5).toLong())
-        return "every day at ${Wording.clockText(this, t)}, $task"
-    }
-
     private fun fill(s: String) {
         field.setText(s)
         field.setSelection(field.text.length)
@@ -873,7 +859,7 @@ class AskActivity : Activity() {
             chipsFor = key
             chipRow.removeAllViews()
             list.orEmpty().forEach { c ->
-                chipRow.addView(chip(c.label, c.icon) { if (!settling()) c.go() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(Size.touch)).apply { marginEnd = dp(Space.s8) })
+                chipRow.addView(chip(c.label) { if (!settling()) c.go() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(Size.touch)).apply { marginEnd = dp(Space.s8) })
             }
         }
     }
@@ -1222,7 +1208,7 @@ class AskActivity : Activity() {
         private const val REQ_MIC = 3
         private const val REQ_NOTIFY = 4
 
-        // The last task typed or said here, so "do this every day" is offered only for a run the user started.
+        // The last task typed or said here, so "start over" is offered only for a run the user started.
         @Volatile
         private var asked: String? = null
 

@@ -126,7 +126,8 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(c.dp(Space.s16), c.dp(Space.s64), c.dp(Space.s16), 0)
             addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
-            addView(c.text(Type.text24, "nothing to do on my own yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
+            // Wrap-content, not the default match-parent: in this wrap-content column that clips it to the line below's width at one line's height.
+            addView(c.text(Type.text24, "nothing to do on my own yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER }, lp(WRAP_CONTENT, WRAP_CONTENT))
             addView(c.text(Type.text16, "say “at 6, order dinner”, “every day at 7, order milk” or “whenever Mei messages, read it to me”. " +
                 if (Prefs.askFirst(c)) "i'll show you before i save." else "you can undo it right after i save.", Look.soft).apply {
                 gravity = Gravity.CENTER

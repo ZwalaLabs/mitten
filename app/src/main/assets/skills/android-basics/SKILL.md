@@ -26,8 +26,9 @@ phone intent android.intent.action.SEND type=text/plain 'android.intent.extra.TE
 - Alarms: repeat with `android.intent.extra.alarm.DAYS:ints=2,3,4,5,6` (1 is Sunday). With `SKIP_UI` the printed line is the confirmation. If Clock opens anyway (`opened Clock`), the alarm is added: the matching one that is on is yours, even beside an older one, so report it set. Open `SHOW_ALARMS` or `SHOW_TIMERS` only when the task asks.
 - Settings pages, `phone intent android.settings.NAME`: `BLUETOOTH_SETTINGS`, `DISPLAY_SETTINGS`, `DARK_THEME_SETTINGS`, `SOUND_SETTINGS`, `LOCATION_SOURCE_SETTINGS`, `BATTERY_SAVER_SETTINGS`, `DATE_SETTINGS`, `ZEN_MODE_SETTINGS` (Do Not Disturb), `WIRELESS_SETTINGS` (Network & internet), `INTERNAL_STORAGE_SETTINGS`, `DEVICE_INFO_SETTINGS`, and `APPLICATION_DETAILS_SETTINGS data=package:PKG` for one app. Small panels: `panel.action.WIFI`, `panel.action.INTERNET_CONNECTIVITY`, `panel.action.VOLUME`.
 - Volume sliders: `SOUND_SETTINGS`. Brightness: the shade's slider (`phone notifications`) works on most phones.
+- Flashlight on, one call: `phone do 'quicksettings' 'expect "Flashlight" OFF' 'tap "Flashlight"' 'expect "Flashlight" ON' 'back'`; off: swap OFF/ON. First expect says "is ON"? Already on: `phone back`, say so.
 - Silent or mute means the ringer, not Do Not Disturb: the ring volume slider at 0, or a "Silent mode" switch. Undo: ring volume about 60%. Do Not Disturb only when named or to block calls.
-- Battery level and whether it is charging: `phone intent android.intent.action.POWER_USAGE_SUMMARY`; the Battery page shows both at the top.
+- Battery level and whether it is charging: `phone intent android.intent.action.POWER_USAGE_SUMMARY`; the Battery page shows both.
 - New contact: `phone intent android.intent.action.INSERT type=vnd.android.cursor.dir/contact 'name=Priya Shah' phone=5550199`, then `phone tap "Save"`; the contact's page that opens next is the confirmation, so don't search for it again.
 - Screenshot: `phone do 'recents' 'tap "Screenshot"'` saves the app shown first in Recents to Photos. Nothing confirms it: tap once, never again, and say it is saved.
 - Calendar `INSERT` opens a new event with the title filled in: set the start date and time, tap Save, then check the event shows on that day. If Calendar or mail asks to sign in or add an account, stop and tell the user.
@@ -35,7 +36,7 @@ phone intent android.intent.action.SEND type=text/plain 'android.intent.extra.TE
 
 ## Navigation
 
-- `phone notifications` opens the shade; it may show only the first few quick tiles, and one `phone swipe down` there shows the rest. Tiles are switches such as `switch "Flashlight" OFF` or `"Bluetooth, On"`; tap the whole label.
+- `phone quicksettings` opens all tiles. Tap tile labels (", On"/", Off" optional).
 - Wi-Fi: read `switch "Wi‑Fi"` in `panel.action.INTERNET_CONNECTIVITY`, never the shade's "Internet" tile (it reads OFF even on Wi-Fi).
 - Find any setting by name: `phone do 'open Settings' 'tap "Search Settings"' 'type "dark theme"' 'expect "Dark theme"'`, then tap the result.
 

@@ -73,6 +73,40 @@ class GateTest {
     }
 
     @Test
+    fun mapsRoutesAndSearchesRun() {
+        val maps = "com.google.android.apps.maps"
+        assertEquals(RUN, verdict("android.intent.action.VIEW", "data=google.navigation:q=National+Theatre+Iganmu+Lagos", handler = maps).verdict)
+        assertEquals(RUN, verdict("android.intent.action.VIEW", "data=https://www.google.com/maps/search/Avenida+Paulista+1000", handler = maps).verdict)
+        assertEquals(RUN, verdict("android.intent.action.VIEW", "data=https://www.google.com/maps/dir/?api=1&destination=Iganmu", handler = maps).verdict)
+        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=https://www.google.com/maps/search/x", handler = "com.example.app").verdict)
+        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=https://www.google.com/maps/place/x", handler = maps).verdict)
+        // Only Google's own Maps paths, none a browser would fold into its redirector or that a lookalike host serves.
+        for (url in listOf(
+            "https://www.google.com/maps/search/../../url?q=https://evil.example", "https://www.google.com/maps/search/%2e%2e/%2e%2e/url?q=x",
+            "https://www.google.com.evil.example/maps/search/x", "https://www.google.com@evil.example/maps/search/x", "http://www.google.com/maps/search/x",
+            "https://maps.app.goo.gl/abc", "https://www.google.com/url?q=https://www.google.com/maps/search/x",
+        )) assertFalse(url, Gate.mapsLookup(url))
+        assertTrue(Gate.opensFreely("https://www.google.com/maps/search/pharmacy+near+me", "navigate to the nearest pharmacy", sawThirdParty = true))
+    }
+
+    @Test
+    fun sendButtons() {
+        for (l in listOf("Send", "Send SMS", "send message", "Send MMS", "Enviar")) assertTrue(l, Gate.sendButton(listOf(l), null))
+        assertTrue(Gate.sendButton(emptyList(), "com.whatsapp:id/send"))
+        assertTrue(Gate.sendButton(listOf("SMS", "Send SMS"), null))
+        // Message boxes count as sends; recipient and search fields only look someone up.
+        for (h in listOf("Compose email", "Reply to thread", "Text message", "Message", "RCS message"))
+            assertFalse(h, Gate.notAMessage("com.google.android.gm:id/body", listOf(h)))
+        for (h in listOf("To", "Recipients", "Search", "Email address", "Type names, phone numbers, or emails", "Cc"))
+            assertTrue(h, Gate.notAMessage(null, listOf(h)))
+        for (id in listOf("com.google.android.gm:id/to", "com.example:id/bcc", "com.example:id/search_src_text", "com.example:id/recipients"))
+            assertTrue(id, Gate.notAMessage(id, emptyList()))
+        for (l in listOf("Send to Kenji Watanabe", "Sending…", "Sent", "Resend", "Send money")) assertFalse(l, Gate.sendButton(listOf(l), "com.google.android.apps.messaging:id/contact_row"))
+        assertEquals(Gate.sendKey("p", "Kenji ", "I've  arrived"), Gate.sendKey("p", "kenji", "i've arrived"))
+        assertFalse(Gate.sendKey("p", "Kenji", "I'm late") == Gate.sendKey("p", "Amara", "I'm late"))
+    }
+
+    @Test
     fun everythingElseAsks() {
         assertEquals(ASK, verdict("android.intent.action.SENDTO", "data=smsto:+15551234", "sms_body=hi").verdict)
         assertEquals(ASK, verdict("android.intent.action.SEND", "type=text/plain", "android.intent.extra.TEXT=hi").verdict)

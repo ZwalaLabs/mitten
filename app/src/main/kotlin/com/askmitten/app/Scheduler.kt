@@ -472,7 +472,10 @@ object Scheduler {
                 ACTION_SKIP -> skip(ctx)
                 ACTION_RUN_NOW -> runNow(ctx)
                 // Boot, a clock or time-zone change, an update or a new exact-alarm grant: report what was missed and plan again.
-                else -> fire(ctx)
+                else -> {
+                    fire(ctx)
+                    if (intent.action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) Setup.handBack(ctx, Checks.Id.EXACT)
+                }
             }
         }
     }

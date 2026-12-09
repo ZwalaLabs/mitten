@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -67,7 +68,30 @@ object Checks {
     // Exact timing only matters when saving a one-time task or routine, and Scheduler.blocker says so then.
     fun firstOff(ctx: Context) = required(ctx).firstOrNull { it.state == State.OFF && it.id != Id.EXACT }
 
-    fun toFix(ctx: Context) = all(ctx).filter { it.state == State.OFF }.sortedBy { !it.required }
+    // What breaks something the user relies on, worst first: the dot on Home's settings tile and Settings' summary. A step
+    // skipped in setup isn't one. A power button that can't be read counts as not set.
+    fun problems(ctx: Context): List<Check> {
+        val power = power(ctx).state == State.ON
+        val rules = Rules.load(ctx).any { !it.paused }
+        val timed = Schedules.load(ctx).any { !it.paused }
+        return all(ctx).filter { ch ->
+            ch.state == State.OFF && when (ch.id) {
+                Id.SCREEN, Id.ENGINE -> true
+                // Holding power opens the sheet already listening, which fails without the microphone.
+                Id.MIC -> power && Prefs.listenOnOpen(ctx)
+                Id.READ_NOTIFS -> rules
+                // Without it saved tasks can start late.
+                Id.EXACT -> timed
+                // A one-time task or routine shows its Stop button and the unlock notice as notifications.
+                Id.NOTIFS -> timed
+                // Only "Restricted": the usual battery optimisation still lets them start.
+                Id.BACKGROUND -> timed && restricted(ctx)
+                // On ColorOS holding power reaches another assistant even with Mitten chosen.
+                Id.SHORTCUT -> power
+                else -> false
+            }
+        }.sortedBy { if (it.id == Id.SCREEN || it.id == Id.ENGINE) 0 else 1 }
+    }
 
     // What stops a task from starting at all, read without waiting on Termux: the sheet's "i need a hand first." names it.
     fun blocking(ctx: Context): String? = when {
@@ -75,6 +99,9 @@ object Checks {
         !Prefs.inApp(ctx) && !Engine.installed(ctx) -> "my engine isn't installed yet. it takes a minute to fix."
         else -> null
     }
+
+    // AOSP Settings scrolls to and flashes the row with this key; other Settings apps ignore it.
+    private const val HIGHLIGHT = ":settings:fragment_args_key"
 
     private fun open(a: MittenActivity, vararg intents: Intent) {
         val i = intents.firstOrNull { it.resolveActivity(a.packageManager) != null } ?: intents.last()
@@ -90,15 +117,18 @@ object Checks {
             if (on) "on" else "off. i can't do anything without it.", R.drawable.ic_eye,
             short = "i can't see your screen yet.",
             button = "turn on",
-            fix = { open(it, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+            fix = { open(it, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).putExtra(HIGHLIGHT, ComponentName(it, MittenService::class.java).flattenToString())) },
             tag = "screen access is off",
         )
     }
 
     // Android 13+ greys out the accessibility switch for an app installed from a file until "allow restricted settings" is tapped in App info.
     // Only "may": where the app-op can't be read, nothing tells us the user has already allowed it.
-    fun mayBeRestricted(ctx: Context): Boolean {
-        if (Build.VERSION.SDK_INT < 33 || MittenService.running) return false
+    fun mayBeRestricted(ctx: Context) = !MittenService.running && restrictable(ctx)
+
+    // The same lock covers notification access, which is asked for after screen access is already on.
+    fun restrictable(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
         val mode = try {
             ctx.getSystemService(AppOpsManager::class.java).unsafeCheckOpNoThrow("android:access_restricted_settings", Process.myUid(), ctx.packageName)
         } catch (e: SecurityException) {
@@ -107,9 +137,15 @@ object Checks {
         } catch (e: IllegalArgumentException) {
             null
         }
-        if (mode != null) return mode != AppOpsManager.MODE_ALLOWED
-        // No reading of the switch itself: Play and adb installs are never restricted; anything else may be.
-        val installer = runCatching { ctx.packageManager.getInstallSourceInfo(ctx.packageName).installingPackageName }.getOrNull()
+        when (mode) {
+            AppOpsManager.MODE_ALLOWED -> return false
+            AppOpsManager.MODE_ERRORED, AppOpsManager.MODE_IGNORED -> return true
+        }
+        // Android marks installs from a file or a download. Play and adb never are; another store is treated as "may be",
+        // a rare false alarm that setup only shows after a switch came back still off.
+        val src = runCatching { ctx.packageManager.getInstallSourceInfo(ctx.packageName) }.getOrNull() ?: return false
+        if (src.packageSource == PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE || src.packageSource == PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE) return true
+        val installer = src.installingPackageName
         return installer != null && installer != PLAY && installer != "com.android.shell"
     }
 
@@ -121,7 +157,8 @@ object Checks {
             Id.POWER, false, when (on) { true -> State.ON; false -> State.OFF; null -> State.UNKNOWN }, "open when you hold power",
             when (on) { true -> "on"; false -> "so holding the power button opens me"; null -> "can't tell" }, R.drawable.ic_home,
             button = if (on == null) "check" else "choose mitten",
-            fix = { open(it, Intent(Settings.ACTION_VOICE_INPUT_SETTINGS), Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS), Intent(Settings.ACTION_SETTINGS)) },
+            // Android's own role picker (MANAGE_DEFAULT_APP) refuses ordinary apps, so this is one tap short of it.
+            fix = { open(it, Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).putExtra(HIGHLIGHT, "default_assist"), Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS), Intent(Settings.ACTION_SETTINGS)) },
             tag = "power button isn't set",
         )
     }
@@ -186,10 +223,12 @@ object Checks {
         )
     }
 
+    // "Restricted" in Android's battery settings, which the user may have picked on purpose: name it, so "turn on" isn't a mystery.
+    private fun restricted(ctx: Context) = Build.VERSION.SDK_INT >= 28 && ctx.getSystemService(ActivityManager::class.java).isBackgroundRestricted
+
     private fun background(ctx: Context): Check {
         val on = ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
-        // "Restricted" in Android's battery settings, which the user may have picked on purpose: name it, so "turn on" isn't a mystery.
-        val restricted = Build.VERSION.SDK_INT >= 28 && ctx.getSystemService(ActivityManager::class.java).isBackgroundRestricted
+        val restricted = restricted(ctx)
         return Check(
             Id.BACKGROUND, false, if (on) State.ON else State.OFF, "keep running in the background",
             when {
@@ -197,7 +236,7 @@ object Checks {
                 restricted -> "battery is set to restricted, so i can't start things on time"
                 else -> "so i can start things on time"
             }, R.drawable.ic_repeat,
-            tag = "battery saver can pause me",
+            tag = if (restricted) "battery is set to restricted" else "battery saver can pause me",
             button = "turn on",
             fix = { a ->
                 @android.annotation.SuppressLint("BatteryLife")

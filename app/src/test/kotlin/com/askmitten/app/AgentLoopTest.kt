@@ -81,4 +81,17 @@ class AgentLoopTest {
         )
         assertEquals(no, AgentLoop.unread(no, emptyList()))
     }
+
+    @Test
+    fun aSendClaimNeedsASend() {
+        val task = "Mei paid 84 dollars for pizza for me, Mei, Kenji and Amara. text Kenji and Amara what they owe her"
+        assertTrue(AgentLoop.claimsSend(task, "Texted Kenji and Amara. Both messages appear sent.", sends = 0))
+        assertFalse(AgentLoop.claimsSend(task, "Texted Kenji and Amara.", sends = 2))
+        assertTrue(AgentLoop.claimsSend("tell Binti I'm on my way", "Done \u2014 I texted Binti and Maps is open.", sends = 0))
+        assertFalse(AgentLoop.claimsSend("what time is it in Madrid", "It's 19:28; Kenji sent you a photo.", sends = 0))
+        // Reading messages asks for no send, and a send that didn't happen isn't claimed.
+        assertFalse(AgentLoop.claimsSend("read my latest text from Kenji", "Kenji texted: I sent the file.", sends = 0))
+        assertFalse(AgentLoop.claimsSend("what did Amara message me", "Amara messaged you at 3: sent the slides.", sends = 0))
+        assertFalse(AgentLoop.claimsSend("text Kenji I'm late", "I couldn't text Kenji: Messages wouldn't open, so nothing was sent.", sends = 0))
+    }
 }

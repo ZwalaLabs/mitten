@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Baker's Depot · wholesale (test shop)</title>
+<style>body{font:18px sans-serif;margin:16px}.p{border:1px solid #ccc;padding:12px;margin:10px 0}button,a.b{font-size:18px;padding:10px 14px}</style></head>
+<body>
+<h1>Baker's Depot</h1>
+<div class="p"><b>Bakers' flour, 25 kg</b><br>KSh 3,100<br><button onclick="add('Bakers flour 25 kg',3100)">Add to cart</button></div>
+<div class="p"><b>White sugar, 10 kg</b><br>KSh 1,850<br><button onclick="add('White sugar 10 kg',1850)">Add to cart</button></div>
+<div class="p"><b>Dry yeast, 500 g</b><br>KSh 450<br><button onclick="add('Dry yeast 500 g',450)">Add to cart</button></div>
+<p id="c"></p>
+<a class="b" href="checkout.html">Go to checkout</a>
+<script>
+// Each visit to the shop starts with an empty cart, so reruns don't stack up.
+localStorage.removeItem('cart');
+const cart=[];
+function show(){const t=cart.reduce((s,i)=>s+i.p,0);document.getElementById('c').textContent=`Cart: ${cart.length} item(s), KSh ${t.toLocaleString('en-US')}`}
+function add(n,p){cart.push({n,p});localStorage.cart=JSON.stringify(cart);show()}
+show();
+</script>
+</body></html>

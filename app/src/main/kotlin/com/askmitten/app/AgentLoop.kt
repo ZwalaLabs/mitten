@@ -57,6 +57,8 @@ object AgentLoop {
 
         @Volatile
         var conn: HttpURLConnection? = null
+
+        var sendChecked = false
     }
 
     @Volatile
@@ -151,13 +153,22 @@ object AgentLoop {
                 continue
             }
             if (reply.calls.isEmpty()) {
+                if (declined == null && unbacked(r, reply.text)) {
+                    messages.put(Chat.user(NO_SEND_SEEN))
+                    continue
+                }
                 if (finish(ctx, r, answer(reply.text, acted).ifEmpty { "The model gave no answer." }, failed = reply.text.isBlank())) return
                 continue
             }
             var refused = false
             var reopened = false
+            var held = false
             for (call in reply.calls) {
                 check(r)
+                if (held) {
+                    messages.put(Chat.tool(call.id, "error: not run: read Mitten's note on your phone done first"))
+                    continue
+                }
                 // A step planned before the user's correction may be the very thing they meant to change.
                 if (r.added.isNotEmpty()) reopened = true
                 if (reopened) {
@@ -181,6 +192,11 @@ object AgentLoop {
                 if (ends != null) {
                     val said = (if (c is PhoneCommand.Call.Fail) c.text else (c as PhoneCommand.Call.Done).text).ifBlank { reply.text }
                     val text = (if (ends) said.trim() else answer(said, acted)).ifEmpty { if (ends) "I couldn't do it." else declined ?: "Done." }
+                    if (!ends && declined == null && unbacked(r, text)) {
+                        messages.put(Chat.tool(call.id, NO_SEND_SEEN))
+                        held = true
+                        continue
+                    }
                     if (finish(ctx, r, text, failed = ends, say = c is PhoneCommand.Call.Done && c.say)) return
                     messages.put(Chat.tool(call.id, "error: not done yet: the user added something; read their message"))
                     reopened = true
@@ -222,6 +238,36 @@ object AgentLoop {
         }
         end(ctx, r, "I reached my limit of $MAX_TURNS steps without finishing, so I stopped.", failed = true)
     }
+
+    // A thread shows texts from earlier runs too, and one was reported as this run's own when nothing was sent. Asked once.
+    private fun unbacked(r: Run, text: String): Boolean {
+        if (r.sendChecked || !claimsSend(Agent.task, text, Agent.sends)) return false
+        r.sendChecked = true
+        Log.i(TAG, "run ${r.id}: the answer claims a send, but none was made")
+        return true
+    }
+
+    // An order to send, at the start of a clause ("text Kenji", "and tell Binti"); "tell me", "read my text from Kenji" aren't.
+    private val ASKS_SEND = Regex(
+        "(?:^|[.,;:!?]\\s*|\\b(?:and|then|please|also)\\s+)(?:text|message|sms|whatsapp|email|tell|send|reply|let)\\s+(?!me\\b|us\\b|from\\b)\\p{L}",
+        RegexOption.IGNORE_CASE,
+    )
+    // "Texted Kenji", "I've sent it", "Both messages appear sent"; "Kenji sent you a photo" isn't the answer's own claim.
+    private val SAYS_SENT = Regex(
+        "^(?:done\\W*)?(?:i\\s+|i['’]ve\\s+|i have\\s+)?(?:texted|sent|messaged|emailed|told|replied to|whatsapped)\\b" +
+            "|(?:\\bi\\s+|\\bi['’]ve\\s+|\\bi have\\s+|[—–:]\\s*|\\band\\s+)(?:texted|sent|messaged|emailed|told|replied to|whatsapped)\\b" +
+            "|\\b(?:was|were|been|is|are|appears?|appear to be)\\s+(?:\\p{L}+\\s+)?sent\\b|\\bwent out\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val NEGATED = Regex("\\b(?:not|never|no|unable|nothing|none|failed)\\b|n['’]t\\b|\\bcan ?not\\b", RegexOption.IGNORE_CASE)
+
+    fun claimsSend(task: String, answer: String, sends: Int) = sends == 0 && ASKS_SEND.containsMatchIn(task.trim()) &&
+        answer.split(Regex("[.!?…\\n]+")).map { it.trim() }.any { SAYS_SENT.containsMatchIn(it) && !NEGATED.containsMatchIn(it) }
+
+    // Never "send it now": a send Mitten can't see (another language's button, an app it doesn't know) would then go twice.
+    private const val NO_SEND_SEEN = "note from Mitten: not done yet. Your answer says a message went out, but Mitten saw no message sent in this " +
+        "task, and a conversation also shows messages from earlier tasks. Read the conversation with phone screen before you send or claim " +
+        "anything, then answer with what it shows."
 
     // Whether a call ends the run, and as a failure: phone done never is, phone fail is unless the user said no or didn't
     // answer earlier in the run, since then not doing it was their choice; null for anything that doesn't end the run.

@@ -186,6 +186,22 @@ object Agent {
 
     fun deleteApproved() = running && deleteOkRun == runId
 
+    // Sends this run made, keyed by app, chat and text: a send that showed no confirmation was tapped again and texted the
+    // same words 4 times, and a thread's texts from earlier runs were reported as this run's.
+    private val sent: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    @Volatile
+    var sends = 0
+        private set
+
+    fun sentBefore(key: String) = running && key in sent
+
+    fun noteSend(key: String?) {
+        if (!running) return
+        sends++
+        if (key != null) sent.add(key)
+    }
+
     // Until a run reads someone else's words (a rule's notification, `phone notifs`, or any screen but a few of the phone's
     // own), every link it opens is its own lookup. After that, a link opens without a question only when it is a search or
     // Wikipedia address or its host is one the user typed for this run: in the task they typed or said (a rule's or
@@ -202,6 +218,26 @@ object Agent {
 
     // What links with no visible address claimed to be, by key, so `phone ask link` can word their question honestly.
     private val claims = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    // One-time codes this run read in a notification or on the screen, each with the words its reply shows in their place.
+    private val seenCodes = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun sawCodes(text: String, notifs: Boolean) {
+        if (!running) return
+        // A screen names its app on its first line; the open shade is the notifications.
+        val screen = if (notifs) null else text.lineSequence().firstOrNull { it.startsWith("app: ") }?.removePrefix("app: ")?.substringBefore(" |")
+            ?.let { pkg -> if (pkg == "com.android.systemui") "your notifications" else app?.let { Skills.label(it, pkg) } ?: pkg }
+        for (line in text.lines()) for (code in Memory.codesIn(line, whole = notifs)) {
+            seenCodes.putIfAbsent(code, "(hidden: it's ${if (notifs) "in " + notifFrom(line) else screen?.let { "in $it" } ?: "on screen"})")
+        }
+    }
+
+    // A notification line is "HH:mm App | title | text"; a title with digits (a short-code sender, a code) names the app instead.
+    private fun notifFrom(line: String): String {
+        val parts = line.split(" | ")
+        val title = parts.getOrNull(1)?.trim().orEmpty()
+        return if (parts.size >= 3 && title.isNotEmpty() && title.none { it.isDigit() }) "the ${title.take(40)} notification" else parts[0].substringAfter(' ')
+    }
 
     fun sawMessageText(text: CharSequence?) {
         if (running && !text.isNullOrEmpty()) Gate.links(text.toString()).mapNotNullTo(messageHosts) { Gate.looseHost(it) }
@@ -431,7 +467,7 @@ object Agent {
     var steps: List<String> = emptyList()
         private set
 
-    // The activity log's id for the current or last run, so the sheet's "what did you do?" can open it.
+    // The activity log's id for the current or last run: its steps are logged under it, and the sheet's Try again finds its retry by it.
     @Volatile
     var logId: String? = null
         private set
@@ -443,7 +479,9 @@ object Agent {
     @Volatile
     private var app: Context? = null
 
-    fun note(s: String, log: Boolean = true) {
+    fun note(said: String, log: Boolean = true) {
+        // Step lines quote screen text and stay in Activity, so a code read this run is masked here too.
+        val s = Memory.maskSeen(said, HashMap(seenCodes))
         step = s
         if (steps.lastOrNull() != s) steps = (steps + s).takeLast(3)
         val id = logId
@@ -641,7 +679,10 @@ object Agent {
         callOkUntil = 0L
         callTapAt = 0L
         messageHosts.clear()
+        seenCodes.clear()
         claims.clear()
+        sent.clear()
+        sends = 0
         linksOk = emptySet()
         userWords = display
         // A rule's notifications sit in the prompt's fence, a retry's too, so the run has read them from the first step.
@@ -682,8 +723,10 @@ object Agent {
     @Synchronized
     // say: the agent ended with `phone done --say`. It counts only in a task the user started, since a rule's run reads
     // other people's words; a rule or schedule speaks only if it was saved to.
-    fun done(ctx: Context, text: String, id: Int?, failed: Boolean = false, say: Boolean = false) {
+    fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false) {
         if (!running || id != runId) return
+        // Replies stay in Activity and show as notifications, so a code read this run never comes back in one.
+        val text = Memory.maskSeen(said, HashMap(seenCodes))
         val alone = unattended() && !watched
         val answered = !stopped && alone
         val asked = Features.SPEECH && (aloud || (watched && (voice || Prefs.speakAnswers(ctx) || (say && interactive))))
@@ -896,7 +939,8 @@ object Agent {
 
     fun live(key: String): Int = if (running && key.isNotEmpty() && java.security.MessageDigest.isEqual(key.toByteArray(), runKey.toByteArray())) runId else -1
 
-    fun ask(ctx: Context, question: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null): String = synchronized(askLock) {
+    fun ask(ctx: Context, asked: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null): String = synchronized(askLock) {
+        val question = Memory.maskSeen(asked, HashMap(seenCodes))
         var log: String? = null
         val p = synchronized(this) {
             if (halted()) return "stopped by the user"

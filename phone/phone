@@ -11,7 +11,7 @@ case "${1:-}" in
   longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "sel=${2:-}"; fi ;;
   type) if [ $# -ge 3 ]; then call type --data-urlencode "sel=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
   swipe) call swipe --data-urlencode "dir=${2:-}" ;;
-  back|home|recents|notifications) call key --data-urlencode "k=$1" ;;
+  back|home|recents|notifications|quicksettings) call key --data-urlencode "k=$1" ;;
   key) call key --data-urlencode "k=${2:-}" ;;
   open) call open --data-urlencode "app=${*:2}" ;;
   do) steps=(); for s in "${@:2}"; do steps+=(--data-urlencode "s=$s"); done; WAIT=60 call do "${steps[@]}" ;;
@@ -43,12 +43,12 @@ phone set T N           set slider T to N percent (0-100), such as phone set "Me
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,
-                        recents, notifications, key enter|search|send|done|tab,
-                        open NAME, wait SECONDS, expect "text"
+                        recents, notifications, quicksettings, key enter|search|send|done|tab,
+                        open NAME, wait SECONDS, expect "text", expect "label" ON|OFF
                         each step waits up to 3 s for an exact label; stops at the first miss
                         or after 25 s; a number T works only in the first step
 phone swipe up|down|left|right
-phone back | home | recents | notifications
+phone back | home | recents | notifications | quicksettings
 phone key enter|search|send|done   press the focused field's keyboard action (submit a search, send, finish);
                         says when it can't tell whether the app acted: check the screen then
 phone key tab           move to the next text field on the screen

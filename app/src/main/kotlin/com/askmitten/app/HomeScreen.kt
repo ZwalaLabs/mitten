@@ -8,7 +8,6 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.time.LocalTime
@@ -25,7 +24,8 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
     private val status = c.text(Type.text16, "", Look.face).apply {
         alpha = 0.72f
         maxWidth = c.dp(Space.s192)
-        maxLines = 2
+        // Three lines, so at a large font size the status wraps instead of cutting off.
+        maxLines = 3
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
     private val hello = c.column {
@@ -76,7 +76,16 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         pressable()
     }
 
-    private val settingsLabel = c.row()
+    // Shown only for a problem that breaks tasks; an optional step left off is listed quietly in Settings instead.
+    // The tile's own description names the problem, so TalkBack doesn't stop on the dot as well.
+    private val settingsDot = View(c).apply {
+        background = c.box(Look.ember, Radius.r8)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private val settingsLabel = c.row {
+        addView(label(R.drawable.ic_gear, "settings", Look.soft))
+        addView(settingsDot, lp(c.dp(Space.s8), c.dp(Space.s8)) { marginStart = c.dp(Space.s8) })
+    }
     private val settingsValue = c.text(Type.text30, "", Look.ink, Weight.strong)
     private val settingsLine = c.ellipsized(Type.text14, Look.soft)
     private val settings = tile(settingsLabel, settingsValue, null, settingsLine).apply {
@@ -176,12 +185,6 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
     private fun label(icon: Int, text: String, color: Int) = c.row {
         addView(c.glyph(icon, color), lp(c.dp(Size.iconSmall), c.dp(Size.iconSmall)) { marginEnd = c.dp(Space.s8) })
         addView(c.text(Type.text14, text, color, Weight.strong))
-    }
-
-    private fun setLabel(row: LinearLayout, icon: Int, text: String, color: Int) {
-        row.removeAllViews()
-        row.addView(c.glyph(icon, color), lp(c.dp(Size.iconSmall), c.dp(Size.iconSmall)) { marginEnd = c.dp(Space.s8) })
-        row.addView(c.text(Type.text14, text, color, Weight.strong))
     }
 
     private fun tile(labelRow: View, value: TextView, unit: TextView?, line: TextView) = c.column {
@@ -374,7 +377,8 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         val total = Schedules.load(c).size + Rules.load(c).size
         val on = SavedTasks.on(c)
         return when {
-            total == 0 -> "all quiet. hold the power button and ask."
+            total == 0 && Checks.one(c, Checks.Id.POWER)?.state == Checks.State.ON -> "all quiet. hold the power button and ask."
+            total == 0 -> "all quiet. tap the bar below and ask."
             on == 0 -> "all quiet. everything i do on my own is paused."
             on == 1 -> "all quiet. 1 thing to do on my own."
             else -> "all quiet. $on things to do on my own."
@@ -415,14 +419,12 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
     }
 
     private fun settingsTile() {
-        val fix = Checks.toFix(c)
-        val ok = fix.isEmpty()
-        val tone = if (ok) Look.soft else Look.ember
-        setLabel(settingsLabel, if (ok) R.drawable.ic_gear else R.drawable.ic_alert, "settings", tone)
-        settingsValue.text = if (ok) "all set" else "${fix.size} to fix"
-        settingsLine.text = if (ok) "nothing to fix" else fix.first().tag
-        settingsLine.setTextColor(tone)
-        settings.background = c.box(if (ok) Look.card else Look.peach, Radius.card)
+        val problem = Checks.problems(c).firstOrNull()
+        settingsDot.visibility = if (problem == null) View.GONE else View.VISIBLE
+        settingsValue.text = if (problem == null) "all set" else "needs you"
+        settingsLine.text = problem?.tag ?: "nothing to fix"
+        settingsLine.setTextColor(if (problem == null) Look.soft else Look.ember)
+        settings.contentDescription = "settings, " + (problem?.tag ?: "all set")
     }
 }
 

@@ -275,7 +275,7 @@ object Schedules {
 // One-time tasks, routines and rules together: what phone saved lists and the on-my-own page shows.
 object SavedTasks {
     fun list(ctx: Context): String {
-        val parts = listOf("once" to Schedules.lines(ctx, true), "routines" to Schedules.lines(ctx, false), "rules" to Rules.lines(ctx))
+        val parts = listOf("once" to Schedules.lines(ctx, true), "routines" to Schedules.lines(ctx, false), (if (ctx.readsNotifications()) "rules" else "rules (all asleep: notification reading is off for Mitten)") to Rules.lines(ctx))
             .filter { it.second.isNotEmpty() }
         if (parts.isEmpty()) return "(nothing saved)"
         return parts.joinToString("\n") { (head, lines) -> "$head:\n" + lines.joinToString("\n") }

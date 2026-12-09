@@ -180,13 +180,12 @@ fun Context.round(icon: Int, label: String, color: Int = Look.well, tint: Int = 
     pressable()
 }
 
-fun Context.chip(label: String, icon: Int? = null, onClick: () -> Unit) = row {
+fun Context.chip(label: String, onClick: () -> Unit) = row {
     // Drawn 32 dp tall inside a 48 dp touch target; callers size it 48.
     val inset = dp((Size.touch - Size.chip) / 2f)
     background = InsetDrawable(Look.pill(Look.card, dp(Radius.pill(Size.chip)).toFloat(), dp(Border.hair), Look.line), 0, inset, 0, inset)
     setPadding(dp(Space.s12), 0, dp(Space.s12), 0)
     minimumHeight = dp(Size.touch)
-    icon?.let { addView(glyph(it, Look.ink), lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s4) }) }
     addView(text(Type.text14, label).apply { maxLines = 1 })
     isFocusable = false
     setOnClickListener { onClick() }

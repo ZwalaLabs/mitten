@@ -121,7 +121,10 @@ object Memory {
 
     private val keyWord = Regex(
         "(?<!\\p{L})(?:codes?|otps?|pins?|passwords?|passcodes?|pwd|cvvs?|verification|verify|passwort|mot de passe|contraseña|senha|" +
-            "código|codice|kod|clave|tan|पासवर्ड|ओटीपी|कोड)(?!\\p{L})",
+            "código|codice|kod|kode|clave|tan|код\\p{L}{0,2}|पासवर्ड|ओटीपी|कोड)(?!\\p{L})|" +
+            // Chinese, Japanese and Arabic words sit glued to the words around them. Katakana around コード makes another
+            // word (バーコード, コードレス); رمز بريدي is a postcode.
+            "(?<![\\u30a0-\\u30ff])コード(?![\\u30a0-\\u30ff])|验证码|驗證碼|رمز(?!\\s*بريدي)",
         RegexOption.IGNORE_CASE,
     )
 
@@ -138,6 +141,38 @@ object Memory {
             val r = m.range
             if (dates.any { r.first >= it.first && r.last <= it.last } || amount(t, r)) m.value else CODE_HIDDEN
         }
+    }
+
+    private val plusPhone = Regex("\\+\\d[\\d ()-]{5,}\\d")
+    // Indian toll-free and bank helplines: "1800 266 1234", "1860-500-1290".
+    private val helpline = Regex("(?<!\\d)18[06]0[ -]?\\d{2,4}[ -]?\\d{3,4}(?!\\d)")
+    private val cardTail = Regex("(?<!\\p{L})(?:ending(?:\\s+(?:in|with))?|xx|card|a/c(?:\\s+no\\.?)?)\\s*[:#-]?\\s*$", RegexOption.IGNORE_CASE)
+    // Chinese and Japanese put a code right after a word with no space, which number's letter lookbehind refuses.
+    private val cjkNumber = Regex("(?<=[\\u3040-\\u30ff\\u3400-\\u9fff])\\d{4,8}(?!\\d)")
+
+    // The numbers maskCodes would hide on a line with a code word, as bare digits. A notification line (its text capped at 300
+    // characters) gives all of them, since bank texts put the amount, merchant and card between the word and the code
+    // ("OTP for … Rs. 2500.00 at AMAZON thru State Bank Debit Card 1234 is 482913"); a screen line only those within 80
+    // characters of the word. Dates, amounts, card tails, an Indian postcode after "pin code", helplines and numbers after
+    // + stay out.
+    fun codesIn(text: String, whole: Boolean = false): List<String> = text.lines().flatMap { line ->
+        val keys = keyWord.findAll(line).map { it.range }.toList()
+        if (keys.isEmpty()) return@flatMap emptyList()
+        val skip = (date.findAll(line) + postal.findAll(line) + plusPhone.findAll(line) + helpline.findAll(line)).map { it.range }.toList()
+        (number.findAll(line) + cjkNumber.findAll(line)).map { it.range }.filter { r ->
+            skip.none { r.first >= it.first && r.last <= it.last } && !amount(line, r) &&
+                // Card tails are 4 digits and codes usually 6, so "card 482913" is still a code.
+                !(r.last - r.first == 3 && cardTail.containsMatchIn(line.substring(0, r.first))) &&
+                (whole || keys.any { r.first - it.last <= 80 && it.first - r.last <= 80 })
+        }.map { r -> line.substring(r).filter { it.isDigit() } }.filter { it.length >= 4 }.toList()
+    }
+
+    // Each code wherever it appears whole, spaced, dashed or glued to a word, so "604217", "604 217" and "OTP604217" all go.
+    // One pass, so a mask's own words are never masked again.
+    fun maskSeen(text: String, codes: Map<String, String>): String {
+        if (codes.isEmpty()) return text
+        val any = Regex("(?<!\\d)(?:" + codes.keys.sortedByDescending { it.length }.joinToString("|") { it.toList().joinToString("[ -]?") } + ")(?!\\d)")
+        return any.replace(text) { m -> codes[m.value.filter { it.isDigit() }] ?: m.value }
     }
 
     private fun maskGiven(text: String, with: String) = given.replace(text) { m ->

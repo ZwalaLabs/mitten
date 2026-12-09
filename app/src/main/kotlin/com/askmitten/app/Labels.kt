@@ -39,7 +39,7 @@ object Labels {
     // One printed element: borrowed is a toggle named after its row's title; clickable, that the element itself takes a click.
     class Item(
         val text: String, val role: String, val acts: Boolean, val borrowed: Boolean = false, val viewId: String? = null,
-        val clickable: Boolean = acts, val slider: Boolean = false,
+        val clickable: Boolean = acts, val slider: Boolean = false, val checkable: Boolean = false,
     )
 
     // A row-title name loses to the title's own element if that acts or the toggle taps on its own (`tap "Buy milk"` opens the item).
@@ -52,13 +52,35 @@ object Labels {
 
     fun norm(s: String) = s.removePrefix("(hint) ").replace(Regex("\\s+"), " ").trim().lowercase()
 
+    private val STATE_SUFFIX = Regex(",\\s*(on|off)$")
+
+    // A tile's label carries its state on Pixel ("Flashlight, Off") and not on ColorOS (a switch "Flashlight"); either is "Flashlight".
+    private fun names(item: Item, want: String): Boolean {
+        val label = norm(item.text)
+        return label == want || item.text.split(" · ").any { norm(it) == want } || (item.checkable && STATE_SUFFIX.replace(label, "") == want)
+    }
+
+    // For `expect "label" ON|OFF`: the one checkable element the label names exactly, else the one whose label has it as a word.
+    fun toggle(items: List<Item>, text: String): Any {
+        val want = norm(text)
+        val checks = items.indices.filter { items[it].checkable }
+        val word = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(want) + "(?![\\p{L}\\p{N}])")
+        val hits = checks.filter { names(items[it], want) }.ifEmpty { checks.filter { word.containsMatchIn(norm(items[it].text)) } }
+        return when (hits.size) {
+            1 -> hits[0]
+            0 -> "error: no switch \"$text\" on screen"
+            else -> "error: ${hits.size} switches match \"$text\": " + hits.take(8).joinToString(", ") { "[${it + 1}] \"${items[it].text}\"" } +
+                "; use a longer label"
+        }
+    }
+
     // A 0-based index into items, or an error. slider: for set, where only a slider can act.
     fun locate(items: List<Item>, text: String, id: String?, exactOnly: Boolean, slider: Boolean = false): Any {
         val want = norm(text)
         val exact = if (id != null) {
             items.indices.filter { items[it].viewId == id }
         } else {
-            items.indices.filter { i -> norm(items[i].text) == want || items[i].text.split(" · ").any { norm(it) == want } }
+            items.indices.filter { names(items[it], want) }
         }.let { if (id == null) preferOwn(items, it) else it }
         val partial = exact.isEmpty() && id == null && !exactOnly
         val hits = if (partial) preferOwn(items, items.indices.filter { want in norm(items[it].text) }) else exact

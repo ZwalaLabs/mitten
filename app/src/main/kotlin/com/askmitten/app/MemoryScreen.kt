@@ -35,11 +35,13 @@ class MemoryScreen(app: MittenActivity) : PageScreen(app) {
         setTextColor(Look.ink)
         setHintTextColor(Look.soft)
         background = null
-        isSingleLine = true
         imeOptions = EditorInfo.IME_ACTION_DONE
         inputType = EditorInfo.TYPE_CLASS_TEXT or EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES or EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT
+        // Wraps at a large font instead of scrolling sideways, and the keyboard still offers done. Must follow inputType, which resets single-line.
+        maxLines = 3
+        setHorizontallyScrolling(false)
         filters = arrayOf(InputFilter.LengthFilter(Memory.MAX_TEXT))
-        setPadding(0, 0, c.dp(Space.s8), 0)
+        setPadding(0, c.dp(Space.s12), c.dp(Space.s8), c.dp(Space.s12))
         setOnEditorActionListener { _, id, e ->
             val enter = id == EditorInfo.IME_ACTION_DONE || (e?.keyCode == KeyEvent.KEYCODE_ENTER && e.action == KeyEvent.ACTION_DOWN)
             enter.also { if (it) add() }

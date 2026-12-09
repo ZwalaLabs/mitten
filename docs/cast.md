@@ -10,10 +10,16 @@ Names we use for test contacts, bots, demos and the landing page, and where they
 |---|---|---|---|---|
 | Dave Bowman | *2001: A Space Odyssey* (Stanley Kubrick; Arthur C. Clarke wrote the novel alongside it) | Film, 1968 | Telegram test bot `@mitten_dave_bowman_bot`; avatar `docs/cast-avatars/dave-bowman.png` | ★ The film every space movie answers to. Dave versus HAL is the original story of an assistant that won't do what it's told. |
 | TARS | *Interstellar* (Christopher Nolan) | Film, 2014 | Telegram test bot `@mitten_tars_bot`; avatar `docs/cast-avatars/tars.png` | ★ TARS is the best robot sidekick on film: honest, funny, with a humour setting. |
+| Binti | *Binti* (Nnedi Okorafor) | Novella, 2015 | Persona eval contacts (`evals/`) | ★ A Himba girl leaves Earth for university. Short and quick to read. |
+| Naomi Nagata, Amos Burton, Chrisjen Avasarala | *The Expanse* (James S. A. Corey) | Novels from 2011, TV 2015–2022 | Persona eval contacts (`evals/`) | ★ The best space TV series. Avasarala, a sharp-tongued Indian politician, is a favourite. |
+| Mark Watney | *The Martian* (Andy Weir; Ridley Scott's film) | Novel 2011, film 2015 | Persona eval contacts (`evals/`) | ★ Funny survival on Mars. Book or film, both great. |
+| Louise Banks | *Arrival* (Denis Villeneuve; from Ted Chiang's "Story of Your Life") | Film 2016, story 1998 | Persona eval contacts (`evals/`) | ★ Learning an alien language changes how she sees time. |
+| Hari Seldon | *Foundation* (Isaac Asimov) | Novels from 1951 | Persona eval contacts (`evals/`) | Predicting the future with maths: a classic of idea-driven sci-fi. |
+| Hiro Protagonist, Y.T. | *Snow Crash* (Neal Stephenson) | Novel, 1992 | Persona eval contacts (`evals/`) | ★ Fast and funny; it named the "metaverse" and the "avatar" as we use them. |
 
 ### On the landing page
 
-Everyday names on askmitten.com (`site/src/pages/index.astro` and the hero flows in `site/src/components/Flows.astro`). Four hero flows belong to the eval personas in `evals/README.md` (on the `evals/personas` branch), shown under each tab label. All are made up, and so is the shop "Taquería Luna".
+Everyday names on askmitten.com (`site/src/pages/index.astro` and the hero flows in `site/src/components/Flows.astro`). Four hero flows belong to the eval personas in `evals/README.md`, shown under each tab label. All are made up, and so is the shop "Taquería Luna".
 
 | Name | Who | Where on the page |
 |---|---|---|
@@ -38,19 +44,13 @@ Everyday names on askmitten.com (`site/src/pages/index.astro` and the hero flows
 | Sarah Connor, the T-800 | *The Terminator*, *Terminator 2: Judgment Day* (James Cameron) | Films, 1984 and 1991 | Demo contacts ("Sarah: running late") | ★ Watch T2 first if you only watch one. |
 | Ellen Ripley | *Alien* (Ridley Scott) | Film, 1979 | Demo contact | ★ Horror on a spaceship; Ripley is one of film's great heroes. |
 | Roy Batty, Rachael | *Blade Runner* (Ridley Scott; based on Philip K. Dick) | Film, 1982 | Demo contacts | What makes a machine human. The look of half of all sci-fi since. |
-| Hiro Protagonist, Y.T. | *Snow Crash* (Neal Stephenson) | Novel, 1992 | Demo contacts (Y.T. is a courier: perfect for delivery demos) | ★ Fast and funny; it named the "metaverse" and the "avatar" as we use them. |
 | Nell, John Percival Hackworth, Miranda | *The Diamond Age* (Neal Stephenson) | Novel, 1995 | Demo contacts | A girl raised by an interactive book that teaches her: the most relevant sci-fi story for an AI assistant. |
 | Ye Wenjie, Wang Miao, Shi Qiang (Da Shi), Luo Ji | *The Three-Body Problem* trilogy (Liu Cixin, China) | Novels, 2006–2010 | Demo contacts | ★ Huge ideas about physics and first contact. Da Shi, the scruffy detective, steals every scene. |
 | Motoko Kusanagi, Batou | *Ghost in the Shell* (Masamune Shirow; Mamoru Oshii's film) | Manga 1989, anime film 1995 (Japan) | Demo contacts | ★ (the 1995 film) The classic about minds in machines. |
 | Kris Kelvin | *Solaris* (Stanisław Lem, Poland; Tarkovsky's film) | Novel 1961, film 1972 | Demo contact | A planet that is one mind. Slow and haunting. |
 | Professor Shonku | Satyajit Ray's Professor Shonku stories (India) | Stories, 1961–1992 | Demo contact | Bengali inventor-explorer by India's greatest filmmaker; short and charming. |
-| Binti | *Binti* (Nnedi Okorafor) | Novella, 2015 | Demo contact | ★ A Himba girl leaves Earth for university. Short and quick to read. |
-| Naomi Nagata, Amos Burton, Chrisjen Avasarala | *The Expanse* (James S. A. Corey) | Novels from 2011, TV 2015–2022 | Demo contacts | ★ The best space TV series. Avasarala, a sharp-tongued Indian politician, is a favourite. |
 | Ryland Grace, Rocky | *Project Hail Mary* (Andy Weir) | Novel, 2021 | Demo contacts | ★ The easiest door into sci-fi novels: a mystery, science you can follow, and the best alien friend in fiction. |
-| Mark Watney | *The Martian* (Andy Weir; Ridley Scott's film) | Novel 2011, film 2015 | Demo contact | ★ Funny survival on Mars. Book or film, both great. |
-| Louise Banks | *Arrival* (Denis Villeneuve; from Ted Chiang's "Story of Your Life") | Film 2016, story 1998 | Demo contact | ★ Learning an alien language changes how she sees time. |
 | Murderbot | *The Murderbot Diaries* (Martha Wells) | Novellas from 2017 | Easter egg | ★ A security robot that just wants to watch its shows. Short and very funny. |
-| Hari Seldon | *Foundation* (Isaac Asimov) | Novels from 1951 | Demo contact | Predicting the future with maths: a classic of idea-driven sci-fi. |
 | Arthur Dent, Marvin | *The Hitchhiker's Guide to the Galaxy* (Douglas Adams) | Novel, 1979 | Easter egg (42, towels) | ★ The funniest sci-fi ever written. |
 | Luke Skywalker | *Star Wars* (George Lucas) | Film, 1977 | Demo contact | ★ You probably know this one. |
 

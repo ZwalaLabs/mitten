@@ -196,6 +196,34 @@ object Gate {
     fun endsCall(text: String?, desc: String?, id: String? = null): Boolean =
         listOfNotNull(text, desc).any { END_LABEL.matches(it.trim().replace(Regex("\\s+"), " ")) } || viewName(id)?.let { END_ID.containsMatchIn(it) } == true
 
+    // A chat or mail app's own send button: "Send", "Send SMS", WhatsApp's id send. "Send to Kenji" only opens a chat.
+    private val SEND_LABEL = Regex(
+        "^(?:send|send (?:sms|mms|message|text|now|reply|email|encrypted message|as sms)|enviar|envoyer|senden|invia|enviar mensagem|भेजें)$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SEND_ID = Regex("(?:^|_)send(?:_?(?:button|btn|icon|message|message_button|message_button_icon|fab))?$", RegexOption.IGNORE_CASE)
+
+    fun sendButton(labels: List<String>, id: String?): Boolean {
+        val l = labels.map { it.trim().trimEnd('.').replace(Regex("\\s+"), " ") }.filter { it.isNotEmpty() }
+        return l.any { SEND_LABEL.matches(it) } || viewName(id)?.let { SEND_ID.containsMatchIn(it) } == true
+    }
+
+    // A field that names who gets a message or looks something up, never the message itself: an id like to, cc, bcc or
+    // recipients, or a hint like "To", "Search" or "Email address". "Compose email" and "Reply to thread" are message boxes.
+    private val NOT_A_MESSAGE_ID = Regex("(?:^|_)(?:to|cc|bcc|recipients?|search\\w*|email_?address)(?:_|$)", RegexOption.IGNORE_CASE)
+    private val NOT_A_MESSAGE_HINT = Regex(
+        "^(?:to|cc|bcc|from)\\b|recipient|search|e-?mail address|phone numbers?|^type (?:a )?names?\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun notAMessage(id: String?, hints: List<String>) =
+        viewName(id)?.let { NOT_A_MESSAGE_ID.containsMatchIn(it) } == true || hints.any { NOT_A_MESSAGE_HINT.containsMatchIn(it.trim()) }
+
+    // What one send is known by: the app, the chat's title and the message, so a second, different text or the same text
+    // to someone else still goes.
+    fun sendKey(pkg: String?, chat: String?, text: String) =
+        listOf(pkg.orEmpty(), clean(chat.orEmpty()).lowercase(), clean(text).lowercase()).joinToString("\u0000")
+
     // Clearing Recents closes every app the user has open, and on some phones kills Mitten mid-run.
     const val NO_CLEAR_RECENTS = "error: not tapped: clearing Recents closes every app the user has open, Mitten too, and ends this task; " +
         "leave Recents with phone back or phone home, and tell the user they have to clear recent apps themselves"
@@ -456,9 +484,21 @@ object Gate {
             Regex("^https://[a-z]{2,3}(?:-[a-z]{2,4})?\\.wikipedia\\.org/wiki/[^?#]+$").matches(t)
     }
 
+    // Google Maps searches and directions show places and redirect nowhere. A dot segment is refused, since a browser
+    // would fold /maps/search/../../url?q= into Google's redirector.
+    private val MAPS_LOOKUP = Regex("^https://(?:www|maps)\\.google\\.com/maps/(?:search|dir)/[^#]*$")
+
+    fun mapsLookup(url: String): Boolean {
+        val t = url.trim()
+        if (!MAPS_LOOKUP.matches(t) || webHost(t) == null) return false
+        return !Regex("(?:^|/)\\.{1,2}(?:/|$)").containsMatchIn(fully(t.substringBefore('?')).substringAfter("://"))
+    }
+
+    private val MAPS_APPS = setOf("com.google.android.apps.maps", "com.google.android.apps.mapslite")
+
     // Before a run has read anyone else's words its links are its own lookups; after, only a domain the user typed, or a
-    // search or Wikipedia address, opens.
-    fun opensFreely(url: String, words: String, sawThirdParty: Boolean) = !sawThirdParty || lookup(url) || userNamed(url, words)
+    // search, Maps or Wikipedia address, opens. A tap on a link inside a message still asks (MittenService.linkGuard).
+    fun opensFreely(url: String, words: String, sawThirdParty: Boolean) = !sawThirdParty || lookup(url) || mapsLookup(url) || userNamed(url, words)
 
     private val HOST_LIKE = "[\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]*[\\p{L}\\p{N}])?(?:\\.[\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]*[\\p{L}\\p{N}])?)*\\.(?:\\p{L}{2,24}|xn--[a-z0-9-]+)"
     private val LINK_START = Regex("^(?:[a-z][a-z0-9+.-]*://\\S|www\\.[^./\\s]+\\.|$HOST_LIKE(?::\\d+)?/)", RegexOption.IGNORE_CASE)
@@ -616,9 +656,10 @@ object Gate {
             // Known gap: some browsers open a URL given as the query, past the link check.
             action in ALARMS || settings || action == WEB_SEARCH -> true
             action == DIAL -> s == "tel"
-            action == VIEW && s == "geo" -> true
+            // A place or a route in Maps, which sends nothing and opens no web page.
+            action == VIEW && (s == "geo" || s == "google.navigation") -> true
             (action == VIEW || action == SEARCH) && a.data == null && a.type in CONTACT_TYPES -> true
-            action == VIEW && (s == "http" || s == "https") -> handler != null && handler == browser
+            action == VIEW && (s == "http" || s == "https") -> handler != null && (handler == browser || handler in MAPS_APPS && mapsLookup(a.data!!))
             // A new contact's form saves nothing until Save is tapped, like a compose screen.
             action == INSERT -> a.data?.startsWith("content://com.android.calendar/") == true || a.type in CALENDAR_TYPES || (!askFirst && a.type in CONTACT_TYPES)
             !askFirst && action == SEND -> true
