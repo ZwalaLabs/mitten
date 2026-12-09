@@ -4,7 +4,6 @@ description: Google Phone. Find a contact, read recent and missed calls, and get
 metadata:
   packages: com.google.android.dialer
   covers: recent calls, missed calls, find a contact, call
-  aliases: dialer, call, calls, missed call, missed calls, recent calls, call log
   rom: any
   verified-on: Pixel emulator, Android 15, Phone
   version: 1

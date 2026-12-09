@@ -29,9 +29,9 @@ class SkillsScreen(app: MittenActivity) : PageScreen(app) {
     }
 
     override fun refresh() {
-        val added = Skills.added(c)
-        val offered = Skills.offered(c)
-        val key = listOf(added.map { it.first.name }, offered.map { it.first.name }, english()).toString()
+        val on = Skills.on(c)
+        val off = Skills.removed(c)
+        val key = listOf(on.map { it.first.name }, off.map { it.first.name }, english()).toString()
         if (key == drawn) return
         drawn = key
         list.removeAllViews()
@@ -42,7 +42,7 @@ class SkillsScreen(app: MittenActivity) : PageScreen(app) {
             setOnClickListener { app.push(MittenActivity.Page.SKILL, Skills.BASICS) }
             pressable()
         }
-        val known = listOf(basics) + added.map { (s, pkg) ->
+        val known = listOf(basics) + on.map { (s, pkg) ->
             c.groupRow(c.appIcon(pkg, Size.round, Radius.row), s.title(c, pkg), s.covers.joinToString(", "), trailing = c.glyph(R.drawable.ic_chev, Look.soft)).apply {
                 tag = s.name
                 setOnClickListener { app.push(MittenActivity.Page.SKILL, s.name) }
@@ -51,21 +51,28 @@ class SkillsScreen(app: MittenActivity) : PageScreen(app) {
         }
         list.addView(c.group(known))
 
-        list.addView(c.section("for apps on your phone"))
-        if (offered.isEmpty()) {
-            list.addView(c.note("no more skills for your apps yet.").apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })
-        } else {
-            list.addView(c.group(offered.map { (s, pkg) ->
-                val add = c.button("add", Btn.QUIET, small = true) {
-                    Skills.add(c, s.name)
-                    popped = s.name
-                    refresh()
-                }.apply { contentDescription = "add ${s.title(c, pkg)}" }
-                c.groupRow(c.appIcon(pkg, Size.round, Radius.row), s.title(c, pkg), s.covers.joinToString(", "), trailing = add).apply {
-                    setOnClickListener { app.push(MittenActivity.Page.SKILL, s.name) }
-                    pressable()
+        // Removed skills stay listed, quietly, so one can be added back.
+        if (off.isNotEmpty()) {
+            list.addView(c.note("removed"), lp { topMargin = c.dp(Space.s8) })
+            list.addView(c.column {
+                off.forEach { (s, pkg) ->
+                    val back = c.button("add back", Btn.QUIET, small = true) {
+                        Skills.add(c, s.name)
+                        popped = s.name
+                        refresh()
+                    }.apply { contentDescription = "add back ${s.title(c, pkg)}" }
+                    addView(c.row {
+                        gravity = Gravity.CENTER_VERTICAL
+                        minimumHeight = c.dp(Size.touch)
+                        setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0)
+                        addView(c.appIcon(pkg, Size.iconFeature, Radius.r8), lp(c.dp(Size.iconFeature), c.dp(Size.iconFeature)) { marginEnd = c.dp(Space.s12) })
+                        addView(c.text(Type.text16, s.title(c, pkg), Look.soft), lp(0, WRAP_CONTENT, 1f))
+                        addView(back, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s12) })
+                        setOnClickListener { app.push(MittenActivity.Page.SKILL, s.name) }
+                        pressable()
+                    })
                 }
-            }))
+            })
         }
         list.addView(c.note("skills are written and checked by the mitten team. without one i still work, just slower."))
 
@@ -88,7 +95,7 @@ class SkillScreen(app: MittenActivity, private val name: String) : PageScreen(ap
         val skill = Skills.catalogue(c).firstOrNull { it.name == name } ?: return gone()
         val basics = name == Skills.BASICS
         val pkg = if (basics) null else Skills.installedPackage(c, skill) ?: return gone()
-        val added = basics || Skills.added(c).any { it.first.name == name }
+        val added = basics || Skills.on(c).any { it.first.name == name }
         val key = listOf(added, pkg).toString()
         if (key == drawn) return
         drawn = key
@@ -101,8 +108,8 @@ class SkillScreen(app: MittenActivity, private val name: String) : PageScreen(ap
                 addView(c.text(Type.text24, title, Look.ink, Weight.strong))
                 val line = when {
                     basics -> "built in · always on"
-                    added -> "added · i use it when you mention ${skill.covers.firstOrNull() ?: title}"
-                    else -> "not added"
+                    added -> "on · i read this when a task uses $title"
+                    else -> "removed · i still use $title, just slower"
                 }
                 addView(c.text(Type.text14, line, Look.soft), lp { topMargin = c.dp(Space.s4) })
             }, lp(0, WRAP_CONTENT, 1f))
@@ -131,7 +138,7 @@ class SkillScreen(app: MittenActivity, private val name: String) : PageScreen(ap
                     refresh()
                 }
             }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s12) })
-            else -> body.addView(c.button("add skill", Btn.PRIMARY) {
+            else -> body.addView(c.button("add back", Btn.PRIMARY) {
                 Skills.add(c, name)
                 refresh()
             }, lp { topMargin = c.dp(Space.s16) })

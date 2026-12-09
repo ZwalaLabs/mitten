@@ -27,9 +27,9 @@ fi
 
 # A release build has no other way to reach a model: without the hosted proxy it can't run a single task.
 if [ "${ALLOW_NO_PROXY:-}" != 1 ]; then
-  # A string literal, not the comment that mentions the proxy before it lands.
-  if ! grep -v '^[[:space:]]*//' app/src/main/kotlin/com/askmitten/app/Endpoint.kt | grep -q '"[^"]*api\.askmitten\.com'; then
-    echo "Endpoint.kt doesn't point at api.askmitten.com yet, so a release build couldn't run tasks. Merge the hosted proxy first (ALLOW_NO_PROXY=1 builds anyway, for testing only)." >&2
+  # The release build type's HOSTED_BASE, not a comment that mentions the proxy.
+  if ! grep -v '^[[:space:]]*//' app/build.gradle.kts | grep -q '"HOSTED_BASE", "\\"https://api\.askmitten\.com/'; then
+    echo "app/build.gradle.kts doesn't point release builds at api.askmitten.com, so a release build couldn't run tasks. Merge the hosted proxy first (ALLOW_NO_PROXY=1 builds anyway, for testing only)." >&2
     exit 1
   fi
   if ! curl -fsS -o /dev/null --max-time 15 https://api.askmitten.com/v1/models; then
@@ -92,11 +92,22 @@ DEST="dist/mitten-$VERSION.apk"
 cp "$APK" "$DEST"
 sha=$(shasum -a 256 "$DEST" | cut -d' ' -f1)
 commit=$(git rev-parse HEAD)
+# The prompts are what Chrome, Android 15 and Play Protect showed for a sideloaded release on 9 Dec 2026 (see #146).
+steps="Install on your Android phone:
+
+1. Download mitten-$VERSION.apk. If your browser says the file might be harmful, tap **Download anyway**.
+2. Open the file. If Android asks, let your browser install apps.
+3. If Play Protect says it hasn't seen the app before, tap **Scan app**, then **Install**.
+4. Open Mitten and follow its setup. If a switch is grey, tap it once, then open App info, tap ⋮ and **Allow restricted settings**."
 # Test installs so far are debug-signed, and Android won't update across signing keys; only later releases update in place.
 if [ "$first" = 1 ]; then
-  install_note="Install: download mitten-$VERSION.apk on your Android phone and open it. If a test build of Mitten is installed, uninstall it first: it is signed differently, so this release can't update over it, and its one-time tasks, routines, rules and memory don't carry over."
+  install_note="$steps
+
+If a test build of Mitten is installed, uninstall it first: it is signed differently, so this release can't update over it, and its one-time tasks, routines, rules and memory don't carry over."
 else
-  install_note="Install: download mitten-$VERSION.apk on your Android phone and open it. It updates an installed Mitten in place."
+  install_note="$steps
+
+This release updates an installed Mitten in place."
 fi
 
 cat <<EOF

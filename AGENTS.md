@@ -8,7 +8,7 @@ The code is the source of truth. Don't describe implemented behaviour in docs. W
 
 ## Names and copy
 
-- Mitten does three kinds of things on its own: a one-time task ("once" as a label), a routine (repeats at set times) and a rule (runs when a matching notification arrives); together they are the page "on my own". In code they are schedules (`Schedules.kt`, once or repeating), rules (`Rules.kt`) and saved tasks (either). "Routine" is a word for the user only, never a class or file name; `Wording.kt` holds the words. "Reminder" is only for the Clock app's reminders.
+- Mitten does three kinds of things on its own: a one-time task ("once" as a label), a routine (repeats at set times) and a rule (runs when a matching notification arrives); together they are the page "on my own". In code they are schedules (`Schedules.kt`, once or repeating), rules (`Rules.kt`) and saved tasks (either). "Routine" is a word for the user only, never a class or file name; `Wording.kt` holds the words. A "reminder" is a one-time task that tells the user something ("tell me to …"); Clock's are alarms.
 - Mitten's own words are lowercase, say "i" and "you", and end short sentences with a full stop ("on it.", "done."). Words from elsewhere keep their casing: app names, the user's task, the agent's result. Notifications sit among other apps, so they use sentence case ("OK" there, "ok" in Mitten's sentences).
 - Buttons say exactly what happens, with the same word everywhere. Errors name the cause and the fix and never apologise.
 - The user never sees: agent, automation, YOLO, trigger, schedule, permission, accessibility service, token, Termux (outside the debug engine page), run ids or error codes.
@@ -16,7 +16,7 @@ The code is the source of truth. Don't describe implemented behaviour in docs. W
 
 ## Skill cards
 
-Cards in app/src/main/assets/skills use only `phone` verbs with visible text or `#viewId` selectors: no `tapxy`, coordinates, hard-coded element numbers or personal data (telling the agent to tap by number from the latest screen is fine). Sends, deletes, calls, orders and payments in a card follow the brief's rules for the active mode, and a card adds no `phone ask` beyond the brief's. A card ships only with a real `verified-on` device. App cards must fit `Skills.CARD_MAX`; android-basics, which is always in the brief, is exempt. Nothing lints this, so check by hand.
+Cards in app/src/main/assets/skills use only `phone` verbs with visible text or `#viewId` selectors: no `tapxy`, coordinates, hard-coded element numbers or personal data (telling the agent to tap by number from the latest screen is fine). Sends, deletes, calls, orders and payments in a card follow the brief's rules for the active mode, and a card adds no `phone ask` beyond the brief's. A card ships only with a real `verified-on` device. App cards stay under 2,000 characters; android-basics, which is always in the brief, is exempt. Nothing lints this, so check by hand.
 
 ## Tests
 

@@ -14,13 +14,13 @@ import java.time.LocalTime
 import java.time.ZoneId
 import kotlin.concurrent.thread
 
-// Where the in-app loop sends model requests and the bearer it sends. Normally that is Mitten's proxy at api.askmitten.com
-// with this install's token, which the proxy mints on first use. A developer key that scripts/dev-key.sh writes to
+// Where the in-app loop sends model requests and the bearer it sends. Normally that is Mitten's proxy (api.askmitten.com
+// for release builds, api-dev.askmitten.com for debug ones) with this install's token, which the proxy mints on first use. A developer key that scripts/dev-key.sh writes to
 // files/model-key overrides it and goes straight to OpenRouter. The APK holds no key, and app-private files are excluded
 // from backup and device transfer.
 object Endpoint {
     const val OPENROUTER = "https://openrouter.ai/api/v1"
-    const val PROXY = "https://api.askmitten.com/v1"
+    const val PROXY = BuildConfig.HOSTED_BASE
     const val KEY_FILE = "model-key"
     const val TOKEN_FILE = "install-token"
     // Debuggable builds only: a stand-in for OpenRouter (scripts/fake-provider.sh), or a proxy running locally (proxy/README.md).
@@ -32,7 +32,18 @@ object Endpoint {
     private const val PLACEHOLDER_BEARER = "local-dev"
 
     // bearer is null for the proxy, whose bearer is this install's token().
-    class Config(val base: String, val bearer: String?, val proxy: Boolean)
+    class Config(val base: String, val bearer: String?, val proxy: Boolean) {
+        // Mitten's own endpoint or a debug stand-in for it; a user's own key goes to OpenRouter and gets no Mitten headers.
+        val ours get() = base != OPENROUTER
+    }
+
+    // What the proxy records with each turn: who started the run, which turn it is (0 for a rule's condition check) and the app version.
+    fun tag(c: HttpURLConnection, ep: Config, source: RunSource, turn: Int) {
+        if (!ep.ours) return
+        c.setRequestProperty("X-Mitten-Source", source.name.lowercase())
+        c.setRequestProperty("X-Mitten-Turn", turn.toString())
+        c.setRequestProperty("X-Mitten-Version", BuildConfig.VERSION_NAME)
+    }
 
     // A stand-in for OpenRouter wins, then a local proxy (both debug-only test setups), then a developer key, then the proxy.
     fun choose(key: String?, base: String?, proxyBase: String?): Config = when {
@@ -161,6 +172,7 @@ object Endpoint {
             c.setRequestProperty("Accept-Encoding", "identity")
             c.setRequestProperty("X-Title", "Mitten")
             c.setRequestProperty("Authorization", "Bearer $bearer")
+            tag(c, ep, RunSource.RULE, 0)
             c.outputStream.use { it.write(body) }
             val code = c.responseCode
             if (code !in 200..299) throw http(code, runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty())

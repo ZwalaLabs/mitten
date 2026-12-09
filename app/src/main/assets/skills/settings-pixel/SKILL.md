@@ -4,7 +4,6 @@ description: Pixel and near-stock Settings. Wi‑Fi, Bluetooth, dark theme, Do N
 metadata:
   packages: com.android.settings
   covers: wi-fi, bluetooth, dark theme, do not disturb, volume, brightness, storage, android version, app info
-  aliases: settings, wifi, wi-fi, bluetooth, dark mode, dark theme, do not disturb, dnd, volume, brightness, storage, android version, app info, force stop, clear cache
   rom: stock
   verified-on: Pixel emulator, Android 15
   version: 1

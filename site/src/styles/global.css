@@ -17,6 +17,13 @@
   --sky-dawn: linear-gradient(180deg, #a9c9f0 0%, #c8d3ee 38%, #f3d6c4 68%, #fdd294 100%);
   --sky-dusk: linear-gradient(180deg, #5b5fa8 0%, #9a78b8 36%, #e88f9a 66%, #ff7a4a 90%, #ff6a3d 100%);
   --sky-night: linear-gradient(180deg, #0b1b3a 0%, #1e2f5c 58%, #3a3f73 100%);
+  /* Laid over a sky to soften it so dark text reads easily, keeping its colours. */
+  --wash: linear-gradient(rgb(252 250 246 / 0.5), rgb(252 250 246 / 0.5));
+  --sky-soft:
+    radial-gradient(ellipse 56% 48% at 50% 22%, #fffdf9 0%, rgb(255 253 249 / 0) 100%),
+    radial-gradient(ellipse 56% 64% at 0% 0%, rgb(201 179 239 / 0.36) 0%, rgb(201 179 239 / 0) 100%),
+    radial-gradient(ellipse 48% 64% at 100% 16%, rgb(242 167 180 / 0.2) 0%, rgb(242 167 180 / 0) 100%),
+    linear-gradient(180deg, var(--paper) 0%, #fbeee6 56%, var(--peach) 100%);
 
   --s4: 4px; --s8: 8px; --s12: 12px; --s16: 16px; --s24: 24px; --s32: 32px;
   --s48: 48px; --s64: 64px; --s96: 96px; --s128: 128px;

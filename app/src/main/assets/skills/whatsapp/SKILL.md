@@ -4,7 +4,6 @@ description: WhatsApp and WhatsApp Business. Open a chat, read the latest messag
 metadata:
   packages: com.whatsapp, com.whatsapp.w4b
   covers: chats, send a message, read messages, search chats, attach a photo
-  aliases: whatsapp, whats app, wa business
   rom: any
   verified-on: Oppo A5 2020, ColorOS 7.1, WhatsApp Business 2.26.47
   version: 2

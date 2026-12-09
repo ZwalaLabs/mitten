@@ -379,6 +379,21 @@ class GateTest {
         for (l in listOf("Buy now", "Place Order")) assertFalse(l, Gate.payMethod(l))
         assertTrue(Gate.payMethod(Gate.orderStep("Pay with card")!!))
         assertTrue(Gate.payMethod(Gate.orderStep("Pay ₹450 via UPI")!!))
+        // A run nobody watches may place an order unasked, never pay.
+        for (l in listOf(
+            "Place order", "₹450 · TOTAL · Place Order", "Place order · KSh 1,850", "Confirm order", "Confirm and Place Order",
+            "Submit order", "Finish order", "Slide to order", "ऑर्डर करें", "ऑर्डर की पुष्टि करें",
+        )) assertTrue(l, Gate.placesOrder(l))
+        for (l in listOf(
+            "Pay", "Pay now", "Pay ₹450", "Confirm payment", "Buy now", "Buy", "Proceed to pay", "Make payment", "Place Order & Pay",
+            "Pay & Place Order", "Confirm and pay", "Complete purchase", "Purchase", "Swipe to pay", "भुगतान करें", "अभी खरीदें",
+            // A pay step or a card, UPI or wallet beside "Place order" in the same control.
+            "Place order · Pay ₹450", "Place order, pay with card", "Submit order · UPI",
+        )) assertFalse(l, Gate.placesOrder(l))
+        for (l in listOf("Place order, pay with card", "Submit order · UPI", "Place order · Visa •••• 4242", "Pay with card"))
+            assertTrue(l, Gate.paysByMethod(l))
+        for (l in listOf("Leather Wallet, ₹799, Buy now", "SD Card 64GB · Buy now", "Place order · KSh 1,850", "Place order · Pay ₹450"))
+            assertFalse(l, Gate.paysByMethod(l))
     }
 
     @Test

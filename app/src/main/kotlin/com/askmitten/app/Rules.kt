@@ -119,6 +119,7 @@ object Rules {
         val id = maxOf(saved.maxOfOrNull { it.id } ?: 0, Prefs.lastRuleId(ctx)) + 1
         Prefs.setLastRuleId(ctx, id)
         save(ctx, saved + Rule(label, pkg, match.trim(), task.trim(), from = from.trim(), cond = cond.trim(), say = say, id = id))
+        Analytics.capture("saved_task_created", "kind" to "rule", "from" to "agent", "say" to say, "has_sender" to from.isNotBlank(), "has_condition" to cond.isNotBlank())
         val runs = if (Prefs.askFirst(ctx)) "each time it matches, the user slides to run its task" else "each time it matches, its task starts by itself"
         return "saved rule r$id; $runs\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
     }
@@ -143,13 +144,13 @@ object Rules {
             "(Mitten's settings, \"read notifications\"); your reply must say that.\n"
 
     // "Its task starts by itself" read as "without your approval" once (evals sales-04), but a run nobody started still asks
-    // before a call and never pays, so saving a rule, routine or one-time task hands the reply the truth to repeat. Only a
+    // before a call and before paying, so saving a rule, routine or one-time task hands the reply the truth to repeat. Only a
     // hint: "tell me to call the dentist" mentions a call without making one, and only the model can tell.
     fun promise(ctx: Context, task: String): String {
         val ask = Prefs.askFirst(ctx)
         return listOfNotNull(
             if (CALLS.containsMatchIn(task)) "calls someone" to "I'll ask you before calling" else null,
-            if (PAYS.containsMatchIn(task)) "pays or sends money" to "I won't make payments; you confirm those yourself" else null,
+            if (PAYS.containsMatchIn(task)) "pays or sends money" to "I'll ask you before paying; card, UPI and wallet payments are yours to finish" else null,
             // A delete nobody can answer ends the run, and Try again asks the user then.
             if (DELETES.containsMatchIn(task)) "deletes something" to (if (ask) "I'll check with you before deleting" else "I'll check with you before deleting files, photos or several things") else null,
             if (ORDERS.containsMatchIn(task)) "orders or buys something" to (if (ask) "I'll ask you before ordering" else "I'll only order cash on delivery, without asking") else null,
@@ -521,7 +522,7 @@ object Rules {
             return keepAwake(ctx)
         }
         // An answer being read out finishes first; its end calls ended() as a run's end does.
-        if (Agent.running || Speaker.speaking) {
+        if (Agent.running || SelfSetup.running || Speaker.speaking) {
             p.state = State.IDLE
             return keepAwake(ctx)
         }
@@ -579,7 +580,7 @@ object Rules {
         Agent.woke(o)
         val r = byOrigin(ctx, o) ?: return drop(ctx, o)
         // An answer being read out finishes first; its end calls ended() as a run's end does.
-        if (Agent.running || Speaker.speaking) {
+        if (Agent.running || SelfSetup.running || Speaker.speaking) {
             p.state = State.IDLE
             return keepAwake(ctx)
         }

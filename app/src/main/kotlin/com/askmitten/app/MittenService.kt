@@ -42,6 +42,8 @@ class MittenService : AccessibilityService() {
         @Volatile
         private var instance: MittenService? = null
 
+        fun service(): MittenService? = instance
+
         // Nobody touches the phone during a scheduled run, so without this the screen would time out and lock mid-task.
         // The in-app loop's way in: the same run-key gate and router as a localhost request from phone, without the HTTP hop.
         fun call(path: String, pairs: List<Pair<String, String>>, runKey: String): String {
@@ -775,7 +777,7 @@ class MittenService : AccessibilityService() {
         val join = kind == "join"
         if (who.isEmpty() && !join) return "error: say who the call is to: phone ask call \"Kenji\""
         val question = if (join) "This will join a call" + (if (who.isEmpty()) "." else ": $who.") else "This will place a phone call to $who."
-        val a = Agent.ask(this, question, 180, run)
+        val a = Agent.ask(this, question, 180, run, kind = kind)
         if (a == "approved") Agent.approveCall()
         return a
     }
@@ -785,7 +787,7 @@ class MittenService : AccessibilityService() {
         val what = clip(rawWhat.trim().lineSequence().firstOrNull().orEmpty().replace(Regex("\\s+"), " ").trim().trimEnd('.', '?', '!').trim(), MAX_DELETE)
         if (what.isEmpty()) return "error: say what will be deleted and how many: phone ask delete \"6 screenshots\""
         needYes("I need your yes to delete $what. Tap Try again and I'll ask you first.", run)?.let { return it }
-        val a = Agent.ask(this, "Delete $what? You may not be able to undo this.", 180, run)
+        val a = Agent.ask(this, "Delete $what? You may not be able to undo this.", 180, run, kind = "delete")
         if (a == "approved") Agent.approveDelete(run)
         return if (a == "approved") a else "${AgentLoop.DECLINE} deleting it ($a)"
     }
@@ -811,7 +813,7 @@ class MittenService : AccessibilityService() {
     }
 
     private fun askOpen(q: String, key: String, run: Int): String {
-        val a = Agent.ask(this, q, 180, run)
+        val a = Agent.ask(this, q, 180, run, kind = "link")
         if (a == "approved") Agent.approveLink(run, key)
         return if (a == "approved") a else "${AgentLoop.DECLINE} opening it ($a)"
     }
@@ -897,7 +899,7 @@ class MittenService : AccessibilityService() {
             // Asked before taking the nodes lock, so a three-minute wait never blocks phone screen or stop.
             @Suppress("DEPRECATION")
             val extras = i.extras?.let { b -> b.keySet().sorted().map { k -> k to b.get(k) } }.orEmpty()
-            val answer = Agent.ask(this, Gate.question(app, i.action.orEmpty(), i.dataString, i.type, extras), 180, run)
+            val answer = Agent.ask(this, Gate.question(app, i.action.orEmpty(), i.dataString, i.type, extras), 180, run, kind = "intent")
             if (Agent.halted()) return STOPPED
             if (answer != "approved") return "${AgentLoop.DECLINE} opening it ($answer)"
         }
@@ -998,7 +1000,7 @@ class MittenService : AccessibilityService() {
         unsaid(task, say, run)?.let { return it }
         val q = "Save a $kind that runs by itself? ${plan.text}: $task" + Wording.aloud(say)
         val ask = Prefs.askFirst(this)
-        if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} this $kind ($it)" }
+        if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run, kind = "save").let { if (it != "approved") return "${AgentLoop.DECLINE} this $kind ($it)" }
         val out = Schedules.add(this, plan, task, say)
         if (!ask && !out.startsWith("error")) Schedules.load(this).lastOrNull()?.let { Rules.savedSchedule(this, it) }
         return out
@@ -1011,11 +1013,11 @@ class MittenService : AccessibilityService() {
         val n = Regex("r(\\d{1,6})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
         if (n != null) {
             val r = Rules.load(this).firstOrNull { it.id == n } ?: return missing
-            if (Prefs.askFirst(this)) Agent.ask(this, "Delete this rule? ${Wording.spoken(r)}: ${r.task}", 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
+            if (Prefs.askFirst(this)) Agent.ask(this, "Delete this rule? ${Wording.spoken(r)}: ${r.task}", 180, run, kind = "delete").let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
             return Rules.remove(this, r)
         }
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
-        if (Prefs.askFirst(this)) Agent.ask(this, "Delete this ${Wording.noun(s)}? ${Wording.spoken(this, s)}: ${s.task}", 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
+        if (Prefs.askFirst(this)) Agent.ask(this, "Delete this ${Wording.noun(s)}? ${Wording.spoken(this, s)}: ${s.task}", 180, run, kind = "delete").let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
         return Schedules.remove(this, id)
     }
 
@@ -1068,7 +1070,7 @@ class MittenService : AccessibilityService() {
                     if (say == aloud) return "You already have this rule, and it's on: $rule Nothing new was saved.\n" + Rules.asleep(this) + SavedTasks.list(this)
                     // Only reading aloud changes: a change like any other, so "ask before acting" asks first.
                     val change = if (say) "read its answer aloud" else "stop reading its answer aloud"
-                    if (ask) Agent.ask(this, "Change your rule to $change? $rule", 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} this change ($it)" }
+                    if (ask) Agent.ask(this, "Change your rule to $change? $rule", 180, run, kind = "change").let { if (it != "approved") return "${AgentLoop.DECLINE} this change ($it)" }
                     return Rules.retask(this, twin, twin.task, say)
                 }
                 Alike.Offer.RESUME -> Triple("turn it back on?", "You already have this rule, but it's paused: $rule Turn it back on?", listOf("resume" to "turn it back on"))
@@ -1081,14 +1083,14 @@ class MittenService : AccessibilityService() {
                     listOf("add" to "add anyway", "update" to "update"),
                 )
             }
-            when (val a = Agent.ask(this, warn.replace(Regex("\\s+"), " "), 180, run, picks, title)) {
+            when (val a = Agent.ask(this, warn.replace(Regex("\\s+"), " "), 180, run, picks, title, kind = "rule")) {
                 // The new request says whether to read aloud; turning a paused rule back on keeps what it had.
                 "update" -> return Rules.retask(this, twin, task, if (Features.SPEECH) say else twin.say)
                 "resume" -> return Rules.resume(this, twin)
                 "add" -> {}
                 else -> return "${AgentLoop.DECLINE} this rule (${if (a == "denied") "cancelled" else a})"
             }
-        } else if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run).let { if (it != "approved") return "${AgentLoop.DECLINE} this rule ($it)" }
+        } else if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run, kind = "rule").let { if (it != "approved") return "${AgentLoop.DECLINE} this rule ($it)" }
         val out = Rules.add(this, app, match, task, from, cond, say)
         if (!ask && twin == null && !out.startsWith("error")) Rules.load(this).lastOrNull()?.let { Rules.savedRule(this, it) }
         return out
@@ -1755,8 +1757,9 @@ class MittenService : AccessibilityService() {
     }
 
     // The model placed orders and said "paid by card" without asking, so the final order or payment step needs a yes to a
-    // `phone ask` about the order in a task the user started; a one-time task, routine or rule may order cash on delivery
-    // unless the user turned on "ask before acting". Card, UPI or a wallet is the user's to pay, yes or not.
+    // `phone ask` about the order in a task the user started; a one-time task, routine or rule may place a cash-on-delivery
+    // order unless the user turned on "ask before acting", but never pays without a yes. Card, UPI or a wallet is the user's
+    // to pay, yes or not.
     private fun orderGuard(tapped: AccessibilityNodeInfo?, name: String? = null): String? {
         val n = tapped ?: return null
         if (!Agent.running || n.isEditable) return null
@@ -1765,22 +1768,23 @@ class MittenService : AccessibilityService() {
         // Every text on the control counts: a row of texts ("₹450", "TOTAL", "Place Order") or a description over them.
         val own = listOfNotNull(clicked.text, clicked.contentDescription, n.text, n.contentDescription, name).map { it.toString() }.filter { it.isNotBlank() }
         val inside = ArrayList<String>().also { collect(clicked, it, 0) }
-        val step = (own + inside).firstNotNullOfOrNull { Gate.orderStep(it) } ?: return null
-        return orderRule(clicked, step)
+        val label = (own + inside).joinToString(" · ")
+        if (Gate.orderStep(label) == null) return null
+        return orderRule(clicked, label)
     }
 
-    // Only the words of the order step itself say how it pays ("Pay with card"); a product's name ("Leather Wallet") doesn't.
-    private fun orderRule(at: AccessibilityNodeInfo, step: String): String? {
-        if (Gate.payMethod(step) || payMethodChosen(at)) {
+    // label is all the control's text, so a pay step or a card beside "Place order" counts too.
+    private fun orderRule(at: AccessibilityNodeInfo, label: String): String? {
+        if (Gate.paysByMethod(label) || payMethodChosen(at)) {
             Log.i("mitten", "refused a card, UPI or wallet payment in ${at.packageName}")
             return NO_PAY_TAP
         }
-        if (orderAllowed()) return null
+        if (orderAllowed(label)) return null
         Log.i("mitten", "refused an order in ${at.packageName} without a yes")
         return NO_ORDER_TAP
     }
 
-    private fun orderAllowed() = (Agent.unattended() && !Prefs.askFirst(this)) || Agent.orderApproved()
+    private fun orderAllowed(label: String) = Agent.orderApproved() || (Agent.unattended() && !Prefs.askFirst(this) && Gate.placesOrder(label))
 
     // A checked or selected choice in the control's window, off-screen too, that names card, UPI or a wallet and not cash
     // or delivery ("Pay on delivery · UPI / Card accepted at doorstep" is cash). A web page's radio has no text of its own;
@@ -1813,7 +1817,7 @@ class MittenService : AccessibilityService() {
     // Enter in a form's field can submit the order its page shows, whichever key word ran it; a search box or a chat's
     // message box can't.
     private fun orderKey(field: AccessibilityNodeInfo): String? {
-        if (!Agent.running || orderAllowed()) return null
+        if (!Agent.running || Agent.orderApproved()) return null
         val pkg = field.packageName?.toString()
         if (Gate.messagingApp(pkg, smsApp())) return null
         val hints = listOfNotNull(field.hintText?.toString(), field.viewIdResourceName, field.contentDescription?.toString())
@@ -1822,9 +1826,8 @@ class MittenService : AccessibilityService() {
         var seen = 0
         while (todo.isNotEmpty() && seen++ < 3000) {
             val x = todo.removeFirst()
-            if (x.isVisibleToUser && x.isClickable && !x.isEditable &&
-                listOfNotNull(x.text, x.contentDescription).any { Gate.orderStep(it.toString()) != null }
-            ) {
+            val label = if (x.isVisibleToUser && x.isClickable && !x.isEditable) listOfNotNull(x.text, x.contentDescription).joinToString(" · ") else ""
+            if (Gate.orderStep(label) != null && !orderAllowed(label)) {
                 Log.i("mitten", "refused a key in a field beside an order step in $pkg without a yes")
                 return NO_ORDER_KEY
             }

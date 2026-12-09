@@ -4,7 +4,6 @@ description: Google Contacts. Find a contact and their number, add a contact, ed
 metadata:
   packages: com.google.android.contacts
   covers: find a contact, add a contact, edit a contact
-  aliases: contacts, contact, phone number, number for, save number, add contact
   rom: any
   verified-on: Pixel emulator, Android 15, Contacts
   version: 1

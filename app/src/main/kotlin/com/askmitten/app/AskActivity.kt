@@ -103,6 +103,11 @@ class AskActivity : Activity() {
     private var approveFor = ""
     private var readAll = false
     private var assisted = false
+    // For analytics: what opened the sheet, when it came up, and whether the user sent anything before it went away.
+    private var openedFrom = "other"
+    private var openedAt = 0L
+    private var abandonable = false
+    private var submitted = false
     @Volatile
     private var resumed = false
     private var trouble: Trouble? = null
@@ -150,6 +155,7 @@ class AskActivity : Activity() {
         showResult = savedInstanceState?.getBoolean(STATE_RESULT) ?: (intent?.getBooleanExtra(EXTRA_RESULT, false) == true)
         wasRunning = savedInstanceState?.getBoolean(STATE_RUNNING) ?: Agent.running
         assisted = fromAssistant(intent)
+        if (savedInstanceState == null) openedFrom = from(intent)
         if (savedInstanceState == null && assisted && !Agent.running && fresh(intent) && Prefs.listenOnOpen(this)) autoListen()
         if (savedInstanceState == null) fromApp(intent)
         if (savedInstanceState == null) rose(intent)
@@ -182,6 +188,7 @@ class AskActivity : Activity() {
         if (intent?.getBooleanExtra(EXTRA_RESULT, false) == true) trouble = null
         rose(intent)
         assisted = fromAssistant(intent)
+        openedFrom = from(intent)
         if (assisted && !Agent.running && fresh(intent) && Prefs.listenOnOpen(this)) autoListen()
         fromApp(intent)
         if (draw) render()
@@ -199,6 +206,12 @@ class AskActivity : Activity() {
         // second one over it; the one underneath would keep showing what it last drew, such as a question already answered.
         sheets.filter { it !== this }.forEach { it.finish() }
         resumedAt = SystemClock.elapsedRealtime()
+        if (openedAt == 0L) {
+            openedAt = resumedAt
+            submitted = false
+            abandonable = !Agent.running && !Agent.waiting && !showResult
+            Analytics.capture("sheet_opened", "from" to openedFrom, "running" to Agent.running)
+        }
         Agent.onChange = { runOnUiThread { render() } }
         Agent.sheet = Agent.Sheet(userOpened = Agent.running, close = closer)
         if (!Agent.running) Endpoint.warm(this)
@@ -239,6 +252,10 @@ class AskActivity : Activity() {
         super.onStop()
         // Closing the sheet closes its answer too.
         if (!isChangingConfigurations) Speaker.stop(this)
+        if (!isChangingConfigurations && openedAt > 0) {
+            if (!submitted && abandonable) Analytics.capture("sheet_abandoned", "from" to openedFrom, "ms_open" to SystemClock.elapsedRealtime() - openedAt, "had_text" to field.text.isNotBlank())
+            openedAt = 0L
+        }
         if (assisted && !awake() && !Agent.running && !Agent.waiting && Agent.proposal() == null && Agent.memory() == null) finish()
     }
 
@@ -1061,6 +1078,7 @@ class AskActivity : Activity() {
                 return render()
             }
             Agent.typing(false)
+            submittedNow(prompt, voice, added = true)
             sentAt = SystemClock.uptimeMillis()
             draft = ""
             field.setText("")
@@ -1069,7 +1087,26 @@ class AskActivity : Activity() {
             return
         }
         // Only words sent from the field clear it; a Try again leaves the user's draft alone.
-        if (start(Agent.Retry(prompt, prompt, null, interactive = true), voice)) clearSent(prompt)
+        if (start(Agent.Retry(prompt, prompt, null, interactive = true), voice)) {
+            submittedNow(prompt, voice, added = false)
+            clearSent(prompt)
+        }
+    }
+
+    // Only the length of what was sent: the words themselves never go to analytics.
+    private fun submittedNow(prompt: String, voice: Boolean, added: Boolean) {
+        submitted = true
+        Analytics.capture("sheet_submitted", "from" to openedFrom, "mode" to if (voice) "voice" else "typed", "chars" to prompt.length,
+            "added_to_run" to added, "ms_to_submit" to openedAt.takeIf { it > 0 }?.let { SystemClock.elapsedRealtime() - it })
+    }
+
+    private fun from(i: Intent?) = when {
+        fromAssistant(i) -> "assistant"
+        i?.getStringExtra(EXTRA_RETRY) != null -> "retry"
+        i?.getBooleanExtra(EXTRA_ROSE, false) == true -> "answer_rose"
+        i?.getBooleanExtra(EXTRA_RESULT, false) == true -> "answer"
+        i?.getStringExtra(EXTRA_APP) == MittenActivity.KEY -> "app"
+        else -> "other"
     }
 
     private fun clearSent(prompt: String) {
@@ -1122,12 +1159,14 @@ class AskActivity : Activity() {
             Log.w(TAG, "could not start: $error")
             hideKeyboard()
             if (Checks.blocking(this) != null) setupFailed()
+            else if (SelfSetup.running) fail(Trouble.START, "i'm still setting myself up. try again in a moment.", { !SelfSetup.running })
             else fail(Trouble.START, ENGINE_LINE) { openHome(MittenActivity.Page.SETTINGS) }
             render()
             return false
         }
         asked = task
         trouble = null
+        submitted = true
         Agent.sheet = Agent.Sheet(userOpened = false, close = closer)
         sentAt = SystemClock.uptimeMillis()
         hideKeyboard()

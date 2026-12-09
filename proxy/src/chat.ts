@@ -165,10 +165,25 @@ export function holdFor(
 
 export type Usage = { cost?: number; prompt?: number; completion?: number };
 
-// Reads SSE bytes as they pass and keeps the last usage and provider seen; it never holds back or changes a byte.
-export class UsageScanner {
+export type ToolCall = { id: string; name: string; arguments: string };
+
+// What the trace keeps of a reply is bounded, so a runaway stream can't grow the Worker's memory.
+export const MAX_REPLY = 64_000;
+const MAX_CALLS = 16;
+
+// Reads SSE bytes as they pass: the last usage and provider seen, and the reply assembled the way Chat.kt does (text,
+// tool calls by index, finish reason, the first token's time). It never holds back or changes a byte.
+export class TurnRecorder {
 	usage: Usage | undefined;
 	provider: string | undefined;
+	model: string | undefined;
+	text = "";
+	// Reply characters past MAX_REPLY, counted but not kept.
+	cut = 0;
+	calls: ToolCall[] = [];
+	finish: string | undefined;
+	error: string | undefined;
+	firstAt: number | undefined;
 	private buf = "";
 	private readonly dec = new TextDecoder();
 
@@ -191,22 +206,69 @@ export class UsageScanner {
 		const l = raw.trimEnd();
 		if (!l.startsWith("data:")) return;
 		const payload = l.slice(5).trim();
-		if (!payload.includes('"usage"') && !payload.includes('"provider"')) return;
-		let o: { usage?: Record<string, unknown>; provider?: unknown };
+		if (!payload.startsWith("{")) return;
+		let o: Obj;
 		try {
 			o = JSON.parse(payload);
 		} catch {
 			return;
 		}
+		if (!isObj(o)) return;
 		if (typeof o.provider === "string" && o.provider) this.provider = o.provider;
+		if (typeof o.model === "string" && o.model) this.model = o.model.slice(0, 128);
 		const u = o.usage;
-		if (u && typeof u === "object") {
+		if (isObj(u)) {
 			this.usage = {
 				cost: typeof u.cost === "number" ? u.cost : undefined,
 				prompt: typeof u.prompt_tokens === "number" ? u.prompt_tokens : undefined,
 				completion: typeof u.completion_tokens === "number" ? u.completion_tokens : undefined,
 			};
 		}
+		const e = o.error;
+		if (isObj(e))
+			this.error = (typeof e.message === "string" ? e.message : JSON.stringify(e)).slice(0, 500);
+		else if (typeof e === "string") this.error = e.slice(0, 500);
+		// The reply is kept for the trace only; nothing in it may stop usage being read or the stream being forwarded.
+		try {
+			this.reply(o);
+		} catch {
+			this.cut++;
+		}
+	}
+
+	private reply(o: Obj): void {
+		const choice = Array.isArray(o.choices) ? o.choices[0] : undefined;
+		if (!isObj(choice)) return;
+		if (typeof choice.finish_reason === "string") this.finish = choice.finish_reason;
+		const part = isObj(choice.delta)
+			? choice.delta
+			: isObj(choice.message)
+				? choice.message
+				: undefined;
+		if (!part) return;
+		if (typeof part.content === "string" && part.content) {
+			this.firstAt ??= Date.now();
+			const room = MAX_REPLY - this.text.length;
+			this.text += part.content.slice(0, Math.max(0, room));
+			this.cut += Math.max(0, part.content.length - Math.max(0, room));
+		}
+		if (Array.isArray(part.tool_calls)) {
+			this.firstAt ??= Date.now();
+			for (const c of part.tool_calls) if (isObj(c)) this.call(c);
+		}
+	}
+
+	// Tool calls may come as deltas keyed by index, or whole in one chunk.
+	private call(c: Obj): void {
+		const at = Number.isInteger(c.index) ? (c.index as number) : this.calls.length;
+		if (at < 0 || at >= MAX_CALLS) return;
+		while (this.calls.length <= at) this.calls.push({ id: "", name: "", arguments: "" });
+		const slot = this.calls[at];
+		if (typeof c.id === "string" && c.id && !slot.id) slot.id = c.id.slice(0, 128);
+		const f = isObj(c.function) ? c.function : undefined;
+		if (typeof f?.name === "string" && f.name) slot.name = f.name.slice(0, 128);
+		if (typeof f?.arguments === "string" && slot.arguments.length < MAX_REPLY)
+			slot.arguments += f.arguments.slice(0, MAX_REPLY - slot.arguments.length);
 	}
 
 	// What to charge: OpenRouter's cost, else the tokens at the hold prices, else the whole hold (a cut-off stream may still be billed).

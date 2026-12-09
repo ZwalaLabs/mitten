@@ -35,14 +35,14 @@ const { id, source, class: className = '' } = Astro.props;
       <label>company <input name="company" tabindex="-1" autocomplete="off" /></label>
     </div>
     <p class="wl-error" id={`${id}-error`} role="alert"></p>
-    <p class="wl-note" id={`${id}-note`}>we'll only email you about your invite. <a href="/privacy">privacy</a></p>
+    <p class="wl-note" id={`${id}-note`}>we’ll only email you about your invite. <a href="/privacy">privacy</a></p>
   </form>
 
   <div class="wl-done" hidden>
     <span class="wl-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"></path></svg></span>
     <div class="wl-done-copy">
-      <p class="wl-title" tabindex="-1"><strong data-done-title>you're on the list.</strong></p>
-      <p class="wl-body"><span data-done-body>we'll email</span> <b data-email></b> when your spot opens.</p>
+      <p class="wl-title" tabindex="-1"><strong data-done-title>you’re on the list.</strong></p>
+      <p class="wl-body"><span data-done-body>we’ll email</span> <b data-email></b> when your spot opens.</p>
       <p class="wl-thanks" hidden></p>
       <button class="wl-more" type="button" hidden>tell us a little about you</button>
     </div>
@@ -53,8 +53,8 @@ const { id, source, class: className = '' } = Astro.props;
       <button class="wl-close" type="button" aria-label="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"></path></svg></button>
       <div class="wl-sheet-head">
         <Mitten mood="happy" size={56} />
-        <h2 class="wl-sheet-title" id={`${id}-sheet-title`}>you're in. want to go first?</h2>
-        <p class="wl-sub">we let people in a few at a time. tell us a little about you, and we'll know who Mitten can help first.</p>
+        <h2 class="wl-sheet-title" id={`${id}-sheet-title`}>you’re in. want to go first?</h2>
+        <p class="wl-sub">we let people in a few at a time. tell us a little about you, and we’ll know who Mitten can help first.</p>
       </div>
       <div class="wl-field">
         <label for={`${id}-use`}>what would you hand to Mitten first?</label>
@@ -77,7 +77,7 @@ const { id, source, class: className = '' } = Astro.props;
           <span class="wl-prefix" aria-hidden="true">linkedin.com/in/</span>
           <input class="wl-input" id={`${id}-link`} name="handle" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="username or link" maxlength="200" aria-label="your username or profile link" aria-describedby={`${id}-link-note`} />
         </div>
-        <span class="wl-hint" id={`${id}-link-note`}>so we know you're a real person. we never post or message you there.</span>
+        <span class="wl-hint" id={`${id}-link-note`}>so we know you’re a real person. we never post or message you there.</span>
       </fieldset>
       <div class="wl-actions">
         <button class="btn btn-ink wl-save" type="submit">
@@ -94,10 +94,10 @@ const { id, source, class: className = '' } = Astro.props;
 <script>
   const copy = {
     empty: 'type your email so we can send your invite.',
-    invalid: "that doesn't look like an email. check for a typo?",
+    invalid: "that doesn’t look like an email. check for a typo?",
     limited: 'too many tries from here. wait a minute, then try again.',
-    server: "something went wrong on our side, so your email wasn't saved. try again in a minute.",
-    detailsFailed: "that didn't send. try again, or leave it for later; you're on the list either way.",
+    server: "something went wrong on our side, so your email wasn’t saved. try again in a minute.",
+    detailsFailed: "that didn’t send. try again, or leave it for later; you’re on the list either way.",
     saved: 'thanks for the answers. we read every one when we pick who goes next.',
   };
   const nets: Record<string, { prefix: string; url: (h: string) => string; host: RegExp; user: RegExp }> = {
@@ -223,8 +223,8 @@ const { id, source, class: className = '' } = Astro.props;
         const exists = status === 200;
         edit = data.edit ?? '';
         root.dataset.state = exists ? 'exists' : 'joined';
-        done.querySelector('[data-done-title]')!.textContent = exists ? "you're already on the list." : "you're on the list.";
-        done.querySelector('[data-done-body]')!.textContent = exists ? "nothing else to do. we'll email" : "we'll email";
+        done.querySelector('[data-done-title]')!.textContent = exists ? "you’re already on the list." : "you’re on the list.";
+        done.querySelector('[data-done-body]')!.textContent = exists ? "nothing else to do. we’ll email" : "we’ll email";
         done.querySelector('[data-email]')!.textContent = value;
         if (!exists) {
           celebrate(submit);

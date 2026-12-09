@@ -281,6 +281,12 @@ object Gate {
             "buy(?: now)?(?: for| at)?|buy (?:now )?with (?:one )?click|purchase(?: now)?|" +
             "(?:अभी )?(?:ऑर्डर (?:प्लेस |कन्फर्म )?(?:करें|दें)|ऑर्डर की पुष्टि करें|(?:का )?(?:भुगतान|पेमेंट) करें|खरीदें|पे करें))$",
     )
+    // The steps of ORDER_TAP that only place an order, with no pay, buy or purchase in them: the only ones a run nobody
+    // watches may tap without a yes, since paying always needs one.
+    private val PLACE_ORDER_TAP = Regex(
+        "^(?:place (?:your |my |the )?order|confirm (?:and place )?(?:your |my |the )?order|(?:complete|finish|submit|send) (?:your |my |the )?order|" +
+            "(?:swipe|slide) to (?:order|place (?:the )?order)|(?:अभी )?(?:ऑर्डर (?:प्लेस |कन्फर्म )?(?:करें|दें)|ऑर्डर की पुष्टि करें))$",
+    )
     private val AMOUNT = Regex("[₹₦\$€£]\\s*\\d[\\d,.]*k?|\\d[\\d,.]*k?|/-")
     private val CURRENCY = Regex("\\b(?:rs|inr|ksh|kes|ugx|tzs|ngn|zar|usd|eur|gbp|r)\\b")
     private val SEPARATOR = Regex("[\\n·•|,;:›»▶→–—]")
@@ -307,11 +313,32 @@ object Gate {
 
     // label is a control's text; the part of it that is the order or payment step ("₹450 · TOTAL · Place Order" gives
     // "Place Order"), amounts and arrows aside ("Pay ₹450 →"), or null.
-    fun orderStep(label: String): String? = (SEPARATOR.split(label) + label).firstOrNull { part ->
+    fun orderStep(label: String): String? = parts(label).firstOrNull(::isStep)
+
+    private fun parts(label: String) = SEPARATOR.split(label) + label
+
+    private fun isStep(part: String) = stepWords(part).let { it.isNotEmpty() && it.length <= MAX_BUTTON && ORDER_TAP.matches(it) }
+
+    // label is a control's whole text: true only when it places an order without paying ("Place order", not "Pay now",
+    // "Place order · Pay ₹450" or "Submit order · UPI"). A card, UPI or wallet named anywhere in it counts, a product's too.
+    fun placesOrder(label: String): Boolean {
+        val steps = parts(label).filter(::isStep)
+        return steps.isNotEmpty() && steps.all { PLACE_ORDER_TAP.matches(stepWords(it)) } && !payMethod(label)
+    }
+
+    // A part of label that pays by card, UPI or a wallet: a step naming one ("pay with card") or a part that is only one
+    // ("UPI", "Visa •••• 4242"). A product's name beside the step ("Leather Wallet", "SD Card 64GB") isn't.
+    fun paysByMethod(label: String) = parts(label).any { payMethod(it) && (isStep(it) || onlyPayMethod(it)) }
+
+    private val PAY_FILLER = Regex("\\b(?:pay|with|via|using|by|through|credit|or|and|selected|saved|ending|in)\\b")
+
+    private fun onlyPayMethod(part: String) =
+        stepWords(part).replace(PAY_METHOD, " ").replace(PAY_FILLER, " ").isBlank()
+
+    private fun stepWords(part: String): String {
         val l = part.lowercase()
-        val s = (if (l.any { it.isDigit() }) l.replace(AMOUNT, " ").replace(CURRENCY, " ") else l).replace("&", " and ")
+        return (if (l.any { it.isDigit() }) l.replace(AMOUNT, " ").replace(CURRENCY, " ") else l).replace("&", " and ")
             .replace(Regex("[^\\p{L}\\p{M}\\s]"), " ").replace(Regex("\\s+"), " ").trim()
-        s.isNotEmpty() && s.length <= MAX_BUTTON && ORDER_TAP.matches(s)
     }
 
     fun payMethod(label: String) = PAY_METHOD.containsMatchIn(label) && !ON_DELIVERY.containsMatchIn(label)

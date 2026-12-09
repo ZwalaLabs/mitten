@@ -1,6 +1,6 @@
 #!/bin/bash
 # Puts a developer OpenRouter key into Mitten's private files (files/model-key, mode 600) on one device, for the in-app loop.
-# It overrides the api.askmitten.com proxy on that device: the APK never holds a key, and only a debuggable build allows run-as.
+# It overrides the hosted proxy (api-dev.askmitten.com in debug builds) on that device: the APK never holds a key, and only a debuggable build allows run-as.
 # The key is read hidden, passed on stdin, and never echoed, logged or put on a command line.
 # Usage: ANDROID_SERIAL=<serial> scripts/dev-key.sh [remove]
 set -euo pipefail

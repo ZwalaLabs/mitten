@@ -4,7 +4,6 @@ description: Google Maps. Find a place, get directions and travel times, find pl
 metadata:
   packages: com.google.android.apps.maps
   covers: find a place, directions, travel time, nearby, share a place or route
-  aliases: maps, google maps, directions, travel time, walking time, driving time, near me
   rom: any
   verified-on: Pixel emulator, Android 15, Maps 11.129
   version: 1

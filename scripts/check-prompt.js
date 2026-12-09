@@ -1,6 +1,7 @@
 // Reads one recorded request (a requests.jsonl line from fake-provider.js) on stdin and counts what its system prompt holds.
 // Usage: node scripts/check-prompt.js ASSETS_DIR [skill:NAME | no-skill:NAME | TEXT_THAT_MUST_BE_ABSENT ...]
-// skill:NAME wants that card's body once in the system prompt, no-skill:NAME wants it absent; either way it must be absent from every other message.
+// skill:NAME wants that skill's index line once in the system prompt, no-skill:NAME wants it absent; either way the card's body stays out of
+// the system prompt, which holds only index lines (the agent reads a card with phone skill).
 const fs = require('fs');
 const [assets, ...args] = process.argv.slice(2);
 const absent = args.filter((a) => !/^(no-)?skill:/.test(a));
@@ -10,10 +11,6 @@ const req = JSON.parse(fs.readFileSync(0, 'utf8').trim().split('\n').pop());
 const system = req.body.messages
   .filter((m) => m.role === 'system' || m.role === 'developer')
   .map((m) => (typeof m.content === 'string' ? m.content : m.content.map((c) => c.text).join('')))
-  .join('\n');
-const others = req.body.messages
-  .filter((m) => m.role !== 'system' && m.role !== 'developer')
-  .map((m) => (typeof m.content === 'string' ? m.content : (m.content || []).map((c) => c.text || '').join('')))
   .join('\n');
 const cardBody = (name) => {
   const text = fs.readFileSync(`${assets}/skills/${name}/SKILL.md`, 'utf8');
@@ -44,8 +41,8 @@ line('android-basics body from the APK', count(system, body), 1);
 line('android-basics heading', count(system, '# Skill: android-basics'), 1);
 for (const s of skills) {
   const name = s.slice(s.indexOf(':') + 1);
-  line(`${name} body in the system prompt`, count(system, cardBody(name)), s.startsWith('no-') ? 0 : 1);
-  line(`${name} body in tool output and other messages (${req.body.messages.length - 1} of them)`, count(others, cardBody(name)), 0);
+  line(`${name} index line in the system prompt`, count(system, `Run \`phone skill ${name}\` for details.`), s.startsWith('no-') ? 0 : 1);
+  line(`${name} body in the system prompt`, count(system, cardBody(name)), 0);
 }
 for (const a of absent) line(`"${a}"`, count(system, a), 0);
 process.exit(ok ? 0 : 1);

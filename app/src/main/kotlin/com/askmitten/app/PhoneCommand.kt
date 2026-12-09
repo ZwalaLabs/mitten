@@ -210,7 +210,7 @@ phone key enter|search|send|done   press the focused field's keyboard action (su
 phone key tab           move to the next text field on the screen
 phone open NAME         open an app by name or part of it, or by package; run phone apps when it fails
 phone apps              list installed apps
-phone skill NAME        read an added skill card by name or app package
+phone skill NAME        read a skill card by name or app package
 phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
                         start an Android intent; each extra is its own argument, quoted when it has spaces;
                         extras are text unless typed: k:int=6, k:long=..., k:bool=true, k:ints=2,3
@@ -218,7 +218,8 @@ phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
                         direct calls are not supported: android.intent.action.DIAL data=tel:NUMBER opens the dialler
 phone link URL          open a web or app link
                         alarms, timers, dialling, maps, search and settings panels open at once;
-                        paying or opening an app link asks the user first (waits up to 3 minutes); with "ask before acting" on, so do sends and shares
+                        opening a payment or app link asks the user first (waits up to 3 minutes); with "ask before acting" on, so do sends and shares;
+                        card, UPI and wallet payments stay with the user
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
@@ -232,7 +233,8 @@ phone ask delete "WHAT" ask once before deleting files, photos, many items or an
 phone ask link "URL"    ask before opening a link from a message whose domain the user didn't type; Mitten shows its real domain; one yes covers that link
 phone once "WHEN" "task"    save a one-time task ("at 6 tonight", "in 2 hours", "tomorrow at 9"): it runs the task by itself once, then it is gone;
                         WHEN is HH:MM (the next one), YYYY-MM-DD HH:MM (24-hour, local time) or +10m / +2h from now
-                        "tell me to ... at 5" is a one-time task in the user's words, not an alarm; "remind me", alarms and timers go to Clock
+                        "remind me to ..." or "tell me to ..." at a time is a one-time task, not an alarm: save it as "tell me to ...";
+                        only a repeating time makes a routine; alarms and timers go to Clock
 phone every "WHEN" "task"   save a routine ("every day", "each morning", "on Mondays", "weekends"): it runs the task by itself each time;
                         WHEN is one of: daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM,
                         every Nd HH:MM [from YYYY-MM-DD] (24-hour, local time)

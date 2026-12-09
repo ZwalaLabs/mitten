@@ -356,14 +356,9 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
     }
 
     private fun skillsTile() {
-        val added = Skills.added(c).size
-        val more = Skills.offered(c).size
-        skillsValue.text = (1 + added).toString()
-        skillsLine.text = when {
-            more > 0 -> "$more more for your apps"
-            added > 0 -> "all added"
-            else -> "android basics"
-        }
+        val on = Skills.on(c).size
+        skillsValue.text = (1 + on).toString()
+        skillsLine.text = if (on > 0) "for your apps" else "android basics"
     }
 
     private fun timeGreeting() = when (LocalTime.now().hour) {

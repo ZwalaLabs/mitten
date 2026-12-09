@@ -4,7 +4,6 @@ description: Chrome. Open a web address, search the web, read a page and handle 
 metadata:
   packages: com.android.chrome
   covers: websites, web search, tabs
-  aliases: chrome, browser, website, web page, open the site, google it, look up, tab, tabs
   rom: any
   verified-on: Pixel emulator, Android 15, Chrome 124
   version: 1

@@ -55,21 +55,27 @@ fun MittenActivity.restrictedSteps(seen: Boolean = false) = column {
             addView(text(Type.text14, s), lp(0, WRAP_CONTENT, 1f))
         }, lp { bottomMargin = dp(Space.s8) })
     }
-    addView(button("open app info", Btn.PRIMARY, small = true) { Checks.openAppInfo(this@restrictedSteps) }, lp(WRAP_CONTENT, WRAP_CONTENT) { bottomMargin = -dp((Size.touch - Size.buttonSmall) / 2f) })
+    addView(button("open app info", Btn.PRIMARY, small = true) { Analytics.Funnel.openedAppInfo(); Checks.openAppInfo(this@restrictedSteps) }, lp(WRAP_CONTENT, WRAP_CONTENT) { bottomMargin = -dp((Size.touch - Size.buttonSmall) / 2f) })
 }
 
 class SettingsScreen(app: MittenActivity) : PageScreen(app) {
     private val summary = c.text(Type.text16, "", Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }
     private val segments = c.row()
+    private val fix = c.column()
     private val rows = c.column()
     private var drawn = ""
     // The Android 13+ guide under the first row, opened by "show me how".
     private var guide = false
+    // What "fix it for me" turned on and left, said while this page stays open.
+    private var report: Pair<Int, Int>? = null
+    // The switches as the run left them; the report goes once any of them changes.
+    private var reportFor = ""
 
     init {
         title("settings")
         body.addView(summary)
         body.addView(segments, lp(h = c.dp(Space.s8)) { topMargin = c.dp(Space.s16); marginStart = c.dp(Space.s4); marginEnd = c.dp(Space.s4) })
+        body.addView(fix)
         body.addView(rows)
     }
 
@@ -82,12 +88,26 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         // The listen switch is left out on purpose, so flipping it doesn't rebuild the page under the user's finger.
         // Home's rule: only what breaks something counts, so exact timing with nothing scheduled is listed quietly below.
         val problems = Checks.problems(c)
-        val key = (need + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|" + problems.joinToString { it.id.name }
+        // Only what the summary calls a problem: a step the user said "not now" to stays off.
+        val fixable = if (SelfSetup.available(c)) SelfSetup.todo(c).filter { id -> problems.any { it.id == id } } else emptyList()
+        val states = (need + nice).joinToString("|") { "${it.id}:${it.state}" }
+        SelfSetup.report?.let {
+            report = it
+            reportFor = states
+            SelfSetup.report = null
+        }
+        if (states != reportFor) report = null
+        val key = (need + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|" + problems.joinToString { it.id.name } + "|$fixable|$report"
         if (key == drawn) return
         drawn = key
 
         val on = need.count { n -> problems.none { it.id == n.id } }
-        summary.text = problems.firstOrNull()?.let { "${it.tag}." } ?: "everything i need is on."
+        summary.text = report?.let { (did, left) -> done(did, left) } ?: problems.firstOrNull()?.let { "${it.tag}." } ?: "everything i need is on."
+        fix.removeAllViews()
+        // The tap is the user's ok for Mitten to turn these on in Android's settings itself.
+        if (fixable.isNotEmpty()) fix.addView(c.button("fix it for me", Btn.PRIMARY) {
+            SelfSetup.start(app, MittenActivity.Page.SETTINGS, fixable)
+        }, lp { topMargin = c.dp(Space.s16) })
         segments.removeAllViews()
         repeat(need.size) { i ->
             segments.addView(View(c).apply { background = c.box(if (i < on) Look.ink else Look.line, Radius.pill(Space.s8)) }, lp(0, MATCH_PARENT, 1f) { if (i > 0) marginStart = c.dp(Space.s4) })
@@ -101,11 +121,12 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         rows.addView(c.section("how i behave"))
         rows.addView(c.group(listOfNotNull(askFirstRow(), listenRow(), if (Features.SPEECH) speakRow() else null, lookRow())))
         rows.addView(c.section("about"))
-        rows.addView(c.group(listOf(
+        rows.addView(c.group(listOfNotNull(
             c.groupRow(null, "what leaves your phone", "", trailing = c.chevron()).apply {
                 setOnClickListener { app.push(MittenActivity.Page.PRIVACY) }
                 pressable()
             },
+            installRow(),
             c.groupRow(null, "version", "", trailing = c.text(Type.text16, version(), Look.soft)),
         )))
         // Debug builds only: walk through first-run setup again without wiping the app's data.
@@ -120,6 +141,29 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
                     pressable()
                 },
             )))
+        }
+    }
+
+    private fun done(did: Int, left: Int) = when {
+        left == 0 -> "done. i turned on ${things(did)}."
+        did == 0 -> "i couldn't turn ${if (left == 1) "that" else "those"} on. each one below has its own button."
+        else -> "i turned on ${things(did)}. ${things(left)} still ${if (left == 1) "needs" else "need"} you, below."
+    }
+
+    private fun things(n: Int) = if (n == 1) "1 thing" else "$n things"
+
+    // What the records of this install are filed under, so someone can quote it when they ask us to delete them.
+    private fun installRow(): View? {
+        val id = Analytics.installId(c).ifEmpty { return null }
+        val shown = c.text(Type.text16, id, Look.soft).apply { typeface = Typeface.MONOSPACE }
+        return c.groupRow(null, "install id", "tap to copy it. send it to us to have your records deleted.", trailing = shown).apply {
+            contentDescription = "install id ${id.toList().joinToString(" ")}, tap to copy"
+            setOnClickListener {
+                c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Mitten install id", id))
+                // Android 13 and later confirm a copy themselves.
+                if (android.os.Build.VERSION.SDK_INT < 33) shown.setText(R.string.copied)
+            }
+            pressable()
         }
     }
 
@@ -326,24 +370,41 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
     }
 }
 
+private const val CONTACT = "hi@askmitten.com"
+// Some of what PostHog's SDK adds to every event; it also sends the device codename, screen density and a user agent, so the list stays open.
+private const val DEVICE = ", along with details about your phone, like its model, Android version, language, time zone, screen size and mobile carrier"
+
 class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
     init {
         title("what leaves your phone")
         val inApp = Prefs.inApp(c)
         val ep = Endpoint.load(c)
         val host = android.net.Uri.parse(ep.base).authority ?: ep.base
+        // With their own key a user's words skip Mitten's server, so no record of their tasks is kept.
+        val ownKey = !inApp || !ep.proxy && ep.base == Endpoint.OPENROUTER
         val route = when {
-            !inApp || !ep.proxy && ep.base == Endpoint.OPENROUTER -> "your words go to the AI model through OpenRouter, with your own key."
-            ep.proxy && ep.base == Endpoint.PROXY -> "your words go to Mitten's server, which passes them to the AI model's provider and doesn't keep them."
-            ep.proxy -> "your words go to the Mitten server at $host, which passes them to the AI model's provider."
+            ownKey -> "your words go to the AI model through OpenRouter, with your own key."
+            ep.proxy && ep.base == Endpoint.PROXY -> "your words go to Mitten's server, which passes them to the AI model through OpenRouter."
+            ep.proxy -> "your words go to the Mitten server at $host, which passes them to the AI model through OpenRouter."
             else -> "your words go to the AI model at $host."
         }
+        val counts = "we count things like setup steps, tasks run, approvals and crashes, with PostHog in the EU$DEVICE, so we can see what " +
+            "breaks and fix it. the counts never include the words of your tasks, messages or screen"
+        val kept = (if (ownKey) "during the closed alpha $counts. "
+        else "during the closed alpha, when you use Mitten's built-in AI, we keep a text record of each step of a task or rule check: what you " +
+            "asked, the screen and notification text i read, the things you asked me to remember, and what i did. it's stored with Langfuse " +
+            "in the EU and deleted within 90 days. before storing it we hide one-time codes, passwords, card numbers and any number of 4 or " +
+            "more digits. that catches the usual forms, not every one, and everything else stays as i saw it. the AI model still sees the " +
+            "real text, so it can do the task. $counts, and they're filed under the same random id as your task records. ") +
+            "you can't switch any of this off during the alpha. " +
+            "email $CONTACT with your install id and we'll delete yours. we never sell it or use it for ads."
         val whenever = (if (Prefs.askFirst(c)) "a matching one goes to the model to act on only after you say yes."
         else "a matching one is sent to the model right away, and i act on it without asking. turn on “ask before acting” to check each one first.") +
             (if (inApp) " a rule with a condition, like “if it's about rent”, first sends each one that matches its app, person and words to the model, masked, for a quick yes or no."
             else " rules with a condition, like “if it's about rent”, don't run with my engine: checking one needs the built-in engine.")
         listOf(
             "when you ask" to "$route while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
+            "what we keep during the alpha" to kept,
             "when you talk" to "your phone's voice typing turns your voice into words. on most phones that is Google's.",
             "“whenever…” rules" to "i read notifications from the app you chose, or from every app if you said any app. $whenever",
             "what stays here" to (if (inApp) "your one-time tasks, routines and rules, and your settings stay on this phone." else "your one-time tasks, routines and rules, your settings and the pairing with my engine stay on this phone.") +

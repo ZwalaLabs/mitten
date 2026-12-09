@@ -1,8 +1,20 @@
-import { MODEL, UsageScanner, holdFor, upstreamBody } from "./chat.ts";
+import { MODEL, TurnRecorder, holdFor, upstreamBody } from "./chat.ts";
 import { DurableObjectMeter, type Hold, type Meter } from "./meter.ts";
 import { idHash, mint, verify } from "./token.ts";
+import {
+	exportTurn,
+	labels,
+	langfuse,
+	keepDays,
+	maxChars,
+	sweep,
+	type Langfuse,
+	type TraceEnv,
+	type TraceLog,
+} from "./trace.ts";
 
 export { MeterObject } from "./meter.ts";
+export { TraceLog } from "./trace.ts";
 
 // A long run can send about 575 KB (30 turns of two 8,000-character tool results), more when the screen text is 3 bytes a
 // character; a 1 MB body holds about $0.35 at the default prices, which settles or expires like any other hold.
@@ -12,6 +24,7 @@ const GLOBAL = "global";
 const SESSION_HARD_CAP = 2;
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
+export type Tracer = { lf: Langfuse; log: DurableObjectNamespace<TraceLog> };
 
 const num = (v: string | undefined, fallback: number) => {
 	const n = Number(v);
@@ -109,8 +122,12 @@ export async function chat(
 	env: Cloudflare.Env,
 	ctx: Ctx,
 	meter: Meter,
+	tracer?: Tracer,
 ): Promise<Response> {
 	const t0 = Date.now();
+	// Only app builds that send their version are traced: older ones still tell the user the server keeps nothing.
+	const said = labels(req.headers);
+	const traced = said.version !== undefined ? tracer : undefined;
 	const auth = req.headers.get("Authorization") ?? "";
 	const id = auth.startsWith("Bearer ")
 		? await verify(env.TOKEN_SECRET, auth.slice(7).trim())
@@ -162,7 +179,13 @@ export async function chat(
 			let status = 0;
 			let whole = false;
 			let error: string | undefined;
-			const scan = new UsageScanner();
+			let code: string | undefined;
+			// Only a call that went to the model is traced; one refused before that has nothing to store.
+			let attempted = false;
+			let generation: string | undefined;
+			// The upstream's error body: stored masked with the trace, never logged.
+			let refused: string | undefined;
+			const scan = new TurnRecorder();
 			// A call still open at the deadline is cut off and settled, before its holds would expire on their own.
 			const deadline = new AbortController();
 			let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -187,16 +210,19 @@ export async function chat(
 				const mine = await meter.allow(id, cap, amount, session);
 				if (!mine.ok) {
 					status = 429;
+					code = "daily_limit";
 					return respond(limit("daily_limit", mine.resetsAt));
 				}
 				holds.push([id, mine.hold]);
 				const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
 				if (!all.ok) {
 					status = 429;
+					code = "global_limit";
 					return respond(limit("global_limit", all.resetsAt));
 				}
 				holds.push([GLOBAL, all.hold]);
 
+				attempted = true;
 				let up: Response;
 				try {
 					up = await fetch(`${env.UPSTREAM_URL}/chat/completions`, {
@@ -215,11 +241,13 @@ export async function chat(
 					// Cut off by the deadline, the request may still be billed.
 					if (deadline.signal.aborted) cost = amount;
 					status = 502;
+					code = "upstream_unreachable";
 					return respond(fail(502, "upstream_unreachable", "Couldn't reach the AI model."));
 				}
 				status = up.status;
 				if (!up.ok || !up.body) {
 					const text = await up.text().catch(() => "");
+					refused = text.slice(0, 500) || undefined;
 					// Our key failing must not look like the client's token failing, or the app would mint a new one.
 					if (up.status === 401 || up.status === 403)
 						return respond(
@@ -252,6 +280,7 @@ export async function chat(
 				});
 				const gen = up.headers.get("x-generation-id");
 				if (gen) headers.set("x-generation-id", gen);
+				generation = gen?.slice(0, 128);
 				respond(new Response(readable, { status: 200, headers }));
 				// From here the call may be billed, so it is charged even if the stream breaks.
 				cost = amount;
@@ -281,6 +310,7 @@ export async function chat(
 			} finally {
 				clearTimeout(timer);
 				if (stuck !== undefined) clearTimeout(stuck);
+				const end = Date.now();
 				const charged = await Promise.all(holds.map(([key, h]) => meter.charge(key, h, cost))).then(
 					() => true,
 					() => false,
@@ -297,6 +327,30 @@ export async function chat(
 					ms: Date.now() - t0,
 					error,
 				});
+				if (traced && attempted)
+					await exportTurn(
+						traced.lf,
+						traced.log,
+						{
+							install: id,
+							who,
+							session:
+								typeof shaped.body.session_id === "string" ? shaped.body.session_id : undefined,
+							labels: said,
+							build: (env as TraceEnv).BUILD ?? "prod",
+							maxChars: maxChars(env as TraceEnv),
+							body: shaped.body,
+							start: t0,
+							end,
+							status,
+							whole,
+							code,
+							error: error ?? refused,
+							generation,
+							rec: scan,
+						},
+						log,
+					);
 			}
 		})(),
 	);
@@ -310,11 +364,24 @@ export default {
 			return req.method === "POST" ? install(req, env) : fail(405, "method", "Use POST.");
 		if (pathname === "/v1/chat/completions") {
 			if (req.method !== "POST") return fail(405, "method", "Use POST.");
-			return chat(req, env, ctx, new DurableObjectMeter(ctx.exports.MeterObject));
+			const lf = langfuse(env as TraceEnv);
+			return chat(
+				req,
+				env,
+				ctx,
+				new DurableObjectMeter(ctx.exports.MeterObject),
+				lf && { lf, log: ctx.exports.TraceLog },
+			);
 		}
 		// The app's warm-up opens a connection here while the Ask sheet is up.
 		if (pathname === "/v1/models" && (req.method === "GET" || req.method === "HEAD"))
 			return Response.json({ data: [{ id: MODEL }] });
 		return fail(404, "not_found", "Not found.");
+	},
+
+	// Daily: deletes traces once they are TRACE_KEEP_DAYS old (trace.ts).
+	async scheduled(controller, env, ctx) {
+		const e = env as TraceEnv;
+		await sweep(langfuse(e), ctx.exports.TraceLog, controller.scheduledTime, keepDays(e), log);
 	},
 } satisfies ExportedHandler<Cloudflare.Env>;

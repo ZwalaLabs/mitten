@@ -4,7 +4,6 @@ description: Google Photos. Find the latest photos and screenshots, open one, sh
 metadata:
   packages: com.google.android.apps.photos
   covers: recent photos, screenshots, share a photo, delete a photo
-  aliases: photos, google photos, my photos, my pictures
   rom: any
   verified-on: Pixel emulator, Android 15, Photos 6.84 signed out
   version: 1

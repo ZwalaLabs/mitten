@@ -222,6 +222,7 @@ object Schedules {
                 .also { save(ctx, load(ctx) + it) }
         }
         Scheduler.plan(ctx)
+        Analytics.capture("saved_task_created", "kind" to if (s.once) "once" else "routine", "from" to "agent", "say" to say)
         return "saved ${Wording.noun(s)} ${s.id}: ${describe(s)}: ${s.task}\n" + Rules.promise(ctx, s.task) + SavedTasks.list(ctx)
     }
 

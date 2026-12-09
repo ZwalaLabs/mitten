@@ -416,7 +416,9 @@ object Agent {
     // source too, since a one-time task is gone once it has run.
     class Retry(val prompt: String, val display: String, val origin: String?, val interactive: Boolean, val source: RunSource? = null)
 
-    private var source = RunSource.USER
+    @Volatile
+    var source = RunSource.USER
+        private set
 
     private val retries = object : LinkedHashMap<String, Retry>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Retry>?) = size > 10
@@ -440,7 +442,7 @@ object Agent {
     @Synchronized
     fun queue(ctx: Context, origin: String, confirmed: Boolean = false): Queued {
         // An answer being read out finishes first; its end starts the queue.
-        if (!running && !Speaker.speaking) return Queued.IDLE
+        if (!running && !SelfSetup.running && !Speaker.speaking) return Queued.IDLE
         if (this.origin == origin || queue.any { it.origin == origin }) return Queued.YES
         if (queue.size >= MAX_QUEUE) return Queued.FULL
         // Only a wait for speech skips the countdown again: a task behind another run counts down afresh, as before.
@@ -451,7 +453,7 @@ object Agent {
     // Starts the next waiting task once nothing runs. Called when a run ends and whenever a waiting schedule is settled without a run.
     @Synchronized
     fun next(ctx: Context) {
-        while (!running) {
+        while (!running && !SelfSetup.running) {
             if (Speaker.speaking && queue.firstOrNull()?.watched == false) return
             val (prompt, display, from, byHand, at, confirmed) = queue.removeFirstOrNull() ?: return
             val watched = byHand && SystemClock.elapsedRealtime() - at < WATCHED_MS
@@ -632,7 +634,7 @@ object Agent {
     @Synchronized
     // watched: the user started it by hand (run now, slide to run it), so a delete in it asks them rather than ending the run.
     fun runOrQueue(ctx: Context, prompt: String, display: String, origin: String? = null, watched: Boolean = false): Boolean {
-        if (running) {
+        if (running || SelfSetup.running) {
             if (queue.size >= MAX_QUEUE || queue.any { if (origin != null) it.origin == origin else it.display == display }) return false
             queue.addLast(Waiting(prompt, display, origin, watched))
             return true
@@ -648,6 +650,8 @@ object Agent {
     fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null, watched: Boolean = interactive, from: RunSource? = null, voice: Boolean = false): String? {
         val ctx = context.applicationContext
         if (running) return "the agent is still working on the last task"
+        // Mitten is tapping through its own setup; its end starts what waited.
+        if (SelfSetup.running) return "Mitten is still setting itself up"
         if (!MittenService.running) return "Mitten is off in Accessibility settings"
         if (origin != null) queue.removeAll { it.origin == origin }
         val id = runId + 1
@@ -715,6 +719,8 @@ object Agent {
         this.source = source
         Runs.open(ctx, "$id-$now", display, source, origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN), now)
         if (source == RunSource.RULE) Rules.firedBy(origin)?.let { Runs.step(ctx, "$id-$now", it) }
+        val session = java.util.UUID.randomUUID().toString()
+        Analytics.runStarted(source, loop, session.takeIf { loop })
         MittenService.keepAwake(unattended())
         MittenService.watchCalls()
         onChange?.invoke()
@@ -722,12 +728,13 @@ object Agent {
         main.postDelayed({
             if (running && runId == id) {
                 kill(ctx, id)
+                Analytics.reason("watchdog")
                 done(ctx, "The agent stopped responding, so I ended the task.", id, failed = true)
             }
         }, WATCHDOG_MS)
         Log.i("mitten", "run $id started by $started")
         // Started last, so its first phone command finds the run, its key and its log entry in place.
-        if (loop) AgentLoop.start(ctx, prompt, id, key)
+        if (loop) AgentLoop.start(ctx, prompt, id, key, session)
         return null
     }
 
@@ -749,6 +756,7 @@ object Agent {
         val retry = !stopped && !resultOk
         val outcome = if (stopped) RunOutcome.STOPPED else if (resultOk) RunOutcome.DONE else RunOutcome.DIDNT_FINISH
         this.outcome = outcome
+        Analytics.runEnded(outcome, declined)
         val again = Retry(prompt, task, origin, interactive, source)
         logId?.let { if (retry) retries[it] = again }
         stopped = false
@@ -795,7 +803,9 @@ object Agent {
     // Ends the current run (or run, when given) as couldn't, from a check outside the agent's loop.
     @Synchronized
     fun endUnwatched(ctx: Context, text: String, run: Int?) {
-        if (running && (run == null || run == runId)) done(ctx, text, runId, failed = true)
+        if (!running || run != null && run != runId) return
+        Analytics.reason("needs_yes")
+        done(ctx, text, runId, failed = true)
     }
 
     // Opens the sheet, which runs the same task again with its own origin and trust; the extras never leave this app.
@@ -950,7 +960,8 @@ object Agent {
 
     fun live(key: String): Int = if (running && key.isNotEmpty() && java.security.MessageDigest.isEqual(key.toByteArray(), runKey.toByteArray())) runId else -1
 
-    fun ask(ctx: Context, asked: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null): String = synchronized(askLock) {
+    // kind names the question for analytics only: ask, call, delete, link, intent, save, change or rule.
+    fun ask(ctx: Context, asked: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null, kind: String = "ask"): String = synchronized(askLock) {
         val question = Memory.maskSeen(asked, HashMap(seenCodes))
         var log: String? = null
         val p = synchronized(this) {
@@ -975,6 +986,7 @@ object Agent {
                 (if (choices.isEmpty()) "No" else "Cancel") to broadcast(ctx, ACTION_ANSWER, "denied", 2, p.id),
             ),
         )
+        val waitFrom = SystemClock.elapsedRealtime()
         val answer = try {
             p.slot.poll(timeoutSeconds, TimeUnit.SECONDS) ?: "no answer within $timeoutSeconds seconds"
         } catch (e: InterruptedException) {
@@ -983,6 +995,7 @@ object Agent {
         } finally {
             settle(ctx, p)
         }
+        Analytics.approval(kind, answer, SystemClock.elapsedRealtime() - waitFrom)
         // A choice (add, update, resume) is an answer, not a no; only a no or no answer is.
         val no = answer == "denied" || answer.startsWith("no answer")
         if (no && synchronized(this) { running && runId == run }) declined = true

@@ -48,6 +48,25 @@ fun speech(default: Boolean): String {
     return v
 }
 
+// PostHog tokens are public (they can only send events) but the owner keeps them in app/local.properties (gitignored); a non-empty Gradle property wins.
+val localProps = Properties().apply { file("local.properties").takeIf { it.isFile }?.reader(Charsets.UTF_8)?.use { load(it) } }
+
+fun setting(name: String): String? =
+    (findProperty(name) as String?)?.trim()?.ifEmpty { null } ?: localProps.getProperty(name)?.trim()?.ifEmpty { null }
+
+// An empty token turns analytics off completely: the SDK is never set up and nothing is sent.
+fun posthogKey(name: String): String {
+    val v = setting(name).orEmpty()
+    if (v.isNotEmpty() && !Regex("^phc_[A-Za-z0-9_-]+$").matches(v)) throw GradleException("$name must be a PostHog project token (phc_…) or empty")
+    return "\"$v\""
+}
+
+fun url(name: String, default: String): String {
+    val v = setting(name)?.trimEnd('/')?.ifEmpty { null } ?: default
+    if (!Regex("^https?://[A-Za-z0-9.:\\[\\]_-]+(/[A-Za-z0-9._~/-]*)?$").matches(v)) throw GradleException("$name must be an http(s) URL")
+    return "\"$v\""
+}
+
 android {
     namespace = "com.askmitten.app"
     compileSdk = 35
@@ -62,6 +81,7 @@ android {
         targetSdk = 34
         versionCode = versionParts[0] * 1_000_000 + versionParts[1] * 1_000 + versionParts[2]
         versionName = mittenVersion
+        buildConfigField("String", "POSTHOG_HOST", url("mitten.posthog.host", "https://eu.i.posthog.com"))
     }
     signingConfigs {
         if (releaseSigning != null) create("release") {
@@ -75,11 +95,16 @@ android {
         buildConfig = true
     }
     buildTypes {
+        // The hosted proxy each build type talks to: debug builds use the dev proxy and its own records.
         debug {
             buildConfigField("boolean", "SPEECH", speech(true))
+            buildConfigField("String", "POSTHOG_KEY", posthogKey("mitten.posthog.dev"))
+            buildConfigField("String", "HOSTED_BASE", "\"https://api-dev.askmitten.com/v1\"")
         }
         release {
             buildConfigField("boolean", "SPEECH", speech(false))
+            buildConfigField("String", "POSTHOG_KEY", posthogKey("mitten.posthog.prod"))
+            buildConfigField("String", "HOSTED_BASE", "\"https://api.askmitten.com/v1\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -101,6 +126,7 @@ if (releaseSigning == null && gradle.startParameter.taskNames.any { it.contains(
 }
 
 dependencies {
+    implementation("com.posthog:posthog-android:4.3.0")
     testImplementation("junit:junit:4.13.2")
     // Android's org.json is a stub in local unit tests; the app itself uses the platform's copy.
     testImplementation("org.json:json:20240303")

@@ -1,9 +1,18 @@
-import { SELF } from "cloudflare:test";
+import { SELF, createScheduledController } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { MODEL, QUANTIZATIONS } from "../src/chat.ts";
+import worker from "../src/index.ts";
+import { CODE, clean, maskJson, maskNumbers, maskStored } from "../src/mask.ts";
 
 let sent: Record<string, any>[] = [];
 let cost = 0.001;
+let reply = "hi";
+// A chunk put before the finish, for streams with tool calls.
+let extra: unknown[] = [];
+// What reached Langfuse, and how the fake Langfuse answers: a status, or "throw" for an unreachable host.
+let traced: { method: string; url: string; headers: Headers; body: any; bytes: number }[] = [];
+let langfuse: number | "throw" = 200;
 
 const sse = (...events: unknown[]) =>
 	events.map((e) => `data: ${typeof e === "string" ? e : JSON.stringify(e)}\n\n`).join("");
@@ -15,8 +24,9 @@ const stream = (c: number) =>
 		{
 			id: "gen-1",
 			provider: "Morph",
-			choices: [{ index: 0, delta: { role: "assistant", content: "hi" } }],
+			choices: [{ index: 0, delta: { role: "assistant", content: reply } }],
 		},
+		...extra,
 		{ id: "gen-1", provider: "Morph", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
 		{
 			id: "gen-1",
@@ -30,10 +40,26 @@ const stream = (c: number) =>
 beforeEach(() => {
 	sent = [];
 	cost = 0.001;
+	reply = "hi";
+	extra = [];
+	traced = [];
+	langfuse = 200;
 	const real = globalThis.fetch;
 	vi.spyOn(globalThis, "fetch").mockImplementation(
 		async (input: RequestInfo | URL, init?: RequestInit) => {
 			const req = new Request(input, init);
+			if (req.url.startsWith("https://langfuse.test/")) {
+				const text = await req.text();
+				traced.push({
+					method: req.method,
+					url: req.url,
+					headers: req.headers,
+					body: text ? JSON.parse(text) : null,
+					bytes: new TextEncoder().encode(text).byteLength,
+				});
+				if (langfuse === "throw") throw new TypeError("fetch failed");
+				return Response.json({}, { status: langfuse });
+			}
 			if (!req.url.startsWith("https://upstream.test/")) return real(input, init);
 			sent.push({ auth: req.headers.get("Authorization"), body: JSON.parse(await req.text()) });
 			return new Response(stream(cost), { headers: { "Content-Type": "text/event-stream" } });
@@ -58,15 +84,20 @@ async function token(): Promise<string> {
 async function ask(
 	t: string | null,
 	body: Record<string, unknown> = { messages: [{ role: "user", content: "hi" }] },
+	headers: Record<string, string> = {},
 ) {
 	const r = await SELF.fetch("https://api.test/v1/chat/completions", {
 		method: "POST",
-		headers: t ? { Authorization: `Bearer ${t}` } : {},
+		headers: t ? { Authorization: `Bearer ${t}`, ...headers } : headers,
 		body: JSON.stringify(body),
 	});
+	const before = traced.length;
 	const text = await r.text();
-	// The charge is settled just after the stream ends.
+	// The charge is settled just after the stream ends, and a traced turn is exported after that.
 	await new Promise((ok) => setTimeout(ok, 50));
+	if (r.status === 200 && headers["X-Mitten-Version"])
+		for (let i = 0; i < 100 && traced.length === before; i++)
+			await new Promise((ok) => setTimeout(ok, 20));
 	return { status: r.status, text, code: () => JSON.parse(text).error?.code };
 }
 
@@ -147,7 +178,11 @@ it("passes the stream through byte for byte", async () => {
 it("refuses a new task once the install is at its cap, but lets a started task finish", async () => {
 	const t = await token();
 	const turn = (session: string) =>
-		ask(t, { messages: [{ role: "user", content: "hi" }], session_id: session });
+		ask(
+			t,
+			{ messages: [{ role: "user", content: "hi" }], session_id: session },
+			{ "X-Mitten-Version": "0.9.0" },
+		);
 	// $0.50 a day. Task A starts under the cap and its first two turns take the day to $0.80.
 	cost = 0.4;
 	expect((await turn("A")).status).toBe(200);
@@ -161,4 +196,442 @@ it("refuses a new task once the install is at its cap, but lets a started task f
 	// Not past twice the cap, though: at $1.20 even task A stops.
 	expect((await turn("A")).status).toBe(429);
 	expect(sent).toHaveLength(3);
+	// Only the calls that went to the model are traced, so a refused one leaves nothing to delete.
+	expect(traced).toHaveLength(3);
 });
+
+// The app's own cases for Memory.maskNumbers (GateTest.notificationSecretsAreMaskedForTheModel), so the port can't drift.
+it("masks codes and long numbers the way the app does", () => {
+	for (const t of [
+		"Your PIN code is 482913",
+		"Use 482 913 to continue",
+		"Doğrulama şifreniz 48-29-13",
+		"验证码482913，请勿泄露",
+		"رمز التحقق ٤٨٢٩١٣",
+		"Code 𝟒𝟖𝟐𝟗𝟏𝟑",
+		"code 482​913",
+		"48·29·13",
+		"(482) 913",
+		"[4][8][2][9][1][3]",
+		"48 291 3",
+		"Your code is 482",
+		"Your PIN is 123",
+		"OTP123 for login",
+		"WhatsApp code 123-456",
+		"Your OTP 482 913",
+		"PIN 48 29",
+		"code: 12 / 3",
+		'code 482"913',
+		"my cvv is 123",
+		"CVV 123, card 4111 1111 1111 1111, exp 12/27",
+	])
+		expect(maskNumbers(t), t).not.toMatch(/\p{Nd}/u);
+	for (const t of [
+		"password is hunter2",
+		"Your temporary password is Xk4tRq9z",
+		"WiFi password: sunflower42",
+		"Your Steam Guard code is R7KXQ",
+		"Your code: G7K-2PQ",
+		"Your code is 4F8A2C",
+	])
+		expect(maskNumbers(t).endsWith(CODE), t).toBe(true);
+	expect(maskNumbers("how much for 2400 units? 2 colours")).toBe(
+		"how much for [number] units? 2 colours",
+	);
+	expect(maskNumbers("Order 58213 is out for delivery")).toBe("Order [number] is out for delivery");
+});
+
+// Strings of code words, separators, quotes, brackets and digits in several scripts and cases, from a fixed seed.
+function soups(n: number, seed: number): string[] {
+	const parts = [
+		..."code Code CODE CÓDIGO código codeſ pin PIN otp OTP cvv cvv2 tan pass password Passwort pwd passcode verification clave codice kod is es est lautet är è to".split(
+			" ",
+		),
+		"\u212Aod",
+		"mot de passe",
+		"sign-in code",
+		..." : = -> - , ; . ! … · / * ` \" ' “ ” « » ( ) [ ] { } < >".split(" "),
+		" ",
+		" - ",
+		"  ",
+		"\n",
+		"\t",
+		"\u200B",
+		"\u00A0",
+		..."482 913 29 4 1 12-34 4F8A2C R7KXQ G7K-2PQ hunter2 Xk4tRq9z sunflower 𝟒𝟖𝟐 ٤٨٢ ４８２ ²³ ① Abc the your formal 验证码 密码 x y1 4️⃣ [1]".split(
+			" ",
+		),
+	];
+	const out: string[] = [];
+	for (let i = 0; i < n; i++) {
+		let s = "";
+		for (let j = 2 + ((Math.imul(seed, i + 1) >>> 7) % 10); j > 0; j--) {
+			seed = (Math.imul(seed ^ (seed >>> 15), 2_654_435_761) + 1_013_904_223) | 0;
+			s += parts[(seed >>> 0) % parts.length];
+		}
+		out.push(s);
+	}
+	return out;
+}
+
+it("hides in the stored copy everything the app's masking hides", () => {
+	const digits = (s: string) => s.match(/\p{Nd}/gu)?.length ?? 0;
+	const kept: string[] = [];
+	// The app masks cleaned text (NotifReader), as the stored copy is of cleaned text.
+	for (const s of soups(20_000, 7))
+		if (digits(maskStored(s)) > digits(maskNumbers(clean(s)))) kept.push(s);
+	const words =
+		"code Code password Password PIN OTP passcode verification CÓDIGO Código CONTRASEÑA pwd pass cvv";
+	const seps = [": ", " is ", " ", "=", " = ", ":", " - ", " -> ", ":\n"];
+	const wraps = ["", '""', "''", "“”", "()", "[]", "<>", "**", "``", "«»"];
+	const values = "R7KXQ G7K-2PQ hunter2 Xk4tRq9z sunflower42 4F8A2C Tr0ub4dor&3 482 12-34-56".split(
+		" ",
+	);
+	for (const k of words.split(" "))
+		for (const sep of seps)
+			for (const w of wraps)
+				for (const v of values) {
+					const s = `Hi, your ${k}${sep}${w.slice(0, w.length / 2)}${v}${w.slice(w.length / 2)}. Do not share it.`;
+					if (!maskNumbers(s).includes(v) && maskStored(s).includes(v)) kept.push(s);
+				}
+	expect(kept).toEqual([]);
+}, 120_000);
+
+it("hides secrets by their keys, in JSON, broken JSON and headers, and leaves other text alone", () => {
+	for (const [text, stored] of [
+		[
+			'{"cvv2":"123","newPassword":"hunter2","APIKey":"abcdefghij"}',
+			'{"cvv2":"[code]","newPassword":"[code]","APIKey":"[code]"}',
+		],
+		[
+			'{"backup_codes":["abcd-efgh","ijkl-mnop"],"refreshToken":"abcdefghij"}',
+			'{"backup_codes":["[code]","[code]"],"refreshToken":"[code]"}',
+		],
+		['[{"key":"pin","value":"482"}]', '[{"key":"pin","value":"[code]"}]'],
+		[
+			'{"error":{"code":"ERR_NETWORK"},"max_tokens":12,"zip_code":"N1","keyCode":"Enter","card":{"title":"Weather","exp":"12/27"}}',
+			'{"error":{"code":"ERR_NETWORK"},"max_tokens":12,"zip_code":"N1","keyCode":"Enter","card":{"title":"Weather","exp":"[code]"}}',
+		],
+		['Result: {"password":"hunter2","otp":"482"}', 'Result: {"password":"[code]","otp":"[code]"}'],
+		['{"password":"hunter2","note":"cut he', '{"password":"[code]","note":"cut he'],
+		["{'password': 'hunter2'}", "{'password': '[code]'}"],
+		[
+			"X-Api-Key: abcdefghijklmnop\nCookie: sid=abcdefgh; other=1",
+			"X-Api-Key: [code]\nCookie: [code]",
+		],
+		["export API_KEY=abcdefghijklmnop", "export API_KEY=[code]"],
+		['{"a":1,"secret":"' + "x".repeat(300) + '","cut":"he', '{"a":1,"secret":"[code]","cut":"he'],
+		["Authorization: Custom " + "ab ".repeat(400) + "\nok", "Authorization: [code]\nok"],
+		[
+			'"new password": "hunter2", "Wi-Fi password": "sunflower"',
+			'"new password": "[code]", "Wi-Fi password": "[code]"',
+		],
+		['phone type "Passwort" "hunter2"', 'phone type "Passwort" "[code]"'],
+		[
+			'[5] text "Password: [Tap to view"\n[6] text "Recipe for dal"',
+			'[5] text "Password: [code]\n[6] text "Recipe for dal"',
+		],
+		['"backup_codes": [\n  "abcd-efgh",\n  "ijkl-mnop"', '"backup_codes": [code]'],
+		["CÓDIGO: R7KXQ", "CÓDIGO: [code]"],
+		["Your code:\nR7KX2", "Your code:\n[code]"],
+		["点击链接https://x.test/reset?token=ab12cd34ef56", "点击链接(link hidden)"],
+		["密钥AKIAIOSFODNN7EXAMPLE", "密钥[token]"],
+		["key sk-or-v1-abcdef0123456789 invalid", "key [token] invalid"],
+	])
+		expect(maskStored(text), text).toBe(stored);
+	expect(maskStored("pin%3D482")).not.toContain("482");
+	for (const text of [
+		"明天下午3点提醒我去B2停车场取车，然后给妈妈发消息说我今晚8点到家",
+		"今日はiPhone15を買いましたとても使いやすいのでおすすめです",
+		"กรุณาเปิดแอปLINEแล้วส่งข้อความหาแม่ว่าจะถึงบ้าน2ทุ่ม",
+		"कल दोपहर 3 बजे B2 पार्किंग से गाड़ी लेने की याद दिलाना",
+		"ذكرني غدا الساعة 3 بأخذ السيارة من موقف B2",
+		"오늘 오후 3시에 B2 회의실 예약해줘",
+		"Use WhatsApp to sign in. Your password must be 8 characters.",
+		"open com.whatsapp/com.whatsapp.HomeActivity",
+		"skateboarding-is-fun and skip_permission_check, 2 left",
+		"Cookie: chocolate chip, 2 packs",
+		'phone type "Email" "bob@example.com"',
+		'phone type "Passenger name" "Ann Lee"',
+	])
+		expect(maskStored(text)).toBe(text);
+	const typed = '{"command":"phone do \'tap 5\' \'type \\"hunter2\\"\'"}';
+	expect(maskJson(typed)).toContain("hunter2");
+	expect(maskJson(typed, true)).not.toContain("hunter2");
+	const ask = '{"command":"phone ask \\"What type of pizza?\\""}';
+	expect(maskJson(ask, true)).toBe(ask);
+});
+
+const attrs = (body: any) => {
+	const span = body.resourceSpans[0].scopeSpans[0].spans[0];
+	const a: Record<string, unknown> = {};
+	for (const { key, value } of span.attributes)
+		a[key] =
+			value.stringValue ??
+			value.intValue ??
+			value.doubleValue ??
+			value.boolValue ??
+			value.arrayValue?.values.map((v: any) => v.stringValue);
+	return { span, a };
+};
+
+it("traces each turn of a run, masked, without changing the stream, and only for app builds that send their version", async () => {
+	const t = await token();
+	const run = "6f1c2a9e-4b7d-4e21-9a3c-0d5e8f7b2a10";
+	const app = { "X-Mitten-Version": "0.9.0", "X-Mitten-Source": "user" };
+	const notif = "HDFC Bank: 482913 is your OTP for card 4111 1111 1111 1111. Do not share.";
+	const call = {
+		id: "call_1",
+		type: "function",
+		function: { name: "phone", arguments: '{"command":"phone notifications"}' },
+	};
+	const turn1 = [
+		{ role: "system", content: "You are Mitten." },
+		{ role: "user", content: "what's the code my bank sent?" },
+	];
+	const turn2 = [
+		...turn1,
+		{ role: "assistant", content: null, tool_calls: [call] },
+		{ role: "tool", tool_call_id: "call_1", content: notif },
+	];
+	reply = "Your code is 482913.";
+	expect((await ask(t, { messages: turn1, session_id: run })).text).toBe(stream(0.001));
+	expect(traced).toHaveLength(0);
+	for (const [n, messages] of [turn1, turn2].entries()) {
+		const r = await ask(t, { messages, session_id: run }, { ...app, "X-Mitten-Turn": `${n + 1}` });
+		expect(r.text).toBe(stream(0.001));
+	}
+	expect(traced).toHaveLength(2);
+	const [one, two] = traced.map((x) => attrs(x.body));
+	expect(traced[0].url).toBe("https://langfuse.test/api/public/otel/v1/traces");
+	expect(traced[0].headers.get("Authorization")).toBe(`Basic ${btoa("pk-lf-test:sk-lf-test")}`);
+	expect(traced[0].headers.get("x-langfuse-ingestion-version")).toBe("4");
+	expect(one.span.traceId).toMatch(/^[0-9a-f]{32}$/);
+	expect(two.span.traceId).toBe(one.span.traceId);
+	expect([one.span.name, two.span.name]).toEqual(["turn-1", "turn-2"]);
+	expect(two.a).toMatchObject({
+		"langfuse.observation.type": "generation",
+		"langfuse.trace.name": "run",
+		"langfuse.session.id": run,
+		"langfuse.environment": "prod",
+		"langfuse.trace.tags": ["source:user", "version:0.9.0", "build:prod"],
+		"langfuse.observation.model.name": MODEL,
+		"langfuse.observation.metadata.provider": "Morph",
+		"langfuse.observation.cost_details": JSON.stringify({ total: 0.001 }),
+		"langfuse.observation.usage_details": JSON.stringify({ input: 4000, output: 3 }),
+		"langfuse.observation.level": "DEFAULT",
+	});
+	expect(two.a["langfuse.user.id"]).toMatch(/^[0-9a-f]{12}$/);
+	const input = JSON.parse(two.a["langfuse.observation.input"] as string);
+	expect(input.messages[3].content).toBe(
+		"HDFC Bank: [code] is your OTP for card [number]. Do not share.",
+	);
+	expect(input.messages[2].tool_calls[0].function.name).toBe("phone");
+	// Client-chosen ids are replaced by hashes that still pair a call with its result.
+	expect(input.messages[2].tool_calls[0].id).toMatch(/^id-[0-9a-f]{8}$/);
+	expect(input.messages[3].tool_call_id).toBe(input.messages[2].tool_calls[0].id);
+	expect(JSON.parse(two.a["langfuse.observation.output"] as string)).toEqual({
+		role: "assistant",
+		content: "Your code is [code].",
+	});
+
+	// A Langfuse that fails or can't be reached changes nothing for the app.
+	for (const failure of [500, "throw"] as const) {
+		langfuse = failure;
+		const r = await ask(t, { messages: turn1, session_id: run }, { ...app, "X-Mitten-Turn": "1" });
+		expect(r.status).toBe(200);
+		expect(r.text).toBe(stream(0.001));
+	}
+	expect(traced).toHaveLength(4);
+
+	// Another install sending the same session id gets a trace of its own.
+	langfuse = 200;
+	await ask(await token(), { messages: turn1, session_id: run }, app);
+	expect(attrs(traced[4].body).span.traceId).not.toBe(one.span.traceId);
+
+	// A tool-call chunk the recorder can't place changes nothing for the app, and the turn is still charged and traced.
+	extra = [
+		{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0.5, function: { name: "x" } }] } }] },
+		{ choices: [{ index: 0, delta: { tool_calls: [{ index: 1e9, id: "c" }] } }] },
+	];
+	const odd = await ask(t, { messages: turn1, session_id: run }, app);
+	expect(odd.text).toBe(stream(0.001));
+	expect(attrs(traced[5].body).a["langfuse.observation.cost_details"]).toBe(
+		JSON.stringify({ total: 0.001 }),
+	);
+	extra = [];
+
+	// At 89 days the daily sweep deletes the traces by id, once.
+	const ids = new Set(traced.map((x) => attrs(x.body).span.traceId as string));
+	expect(ids.size).toBe(2);
+	traced = [];
+	const later = Date.now() + 89 * 86_400_000;
+	// The handler only needs ctx.exports.
+	const sweep = (at: number) =>
+		worker.scheduled(createScheduledController({ scheduledTime: at, cron: "17 3 * * *" }), env, {
+			exports,
+		} as unknown as ExecutionContext);
+	await sweep(later - 86_400_000);
+	expect(traced).toHaveLength(0);
+	// A 404 (a wrong host or path) deletes nothing, so the ids are kept for the next sweep.
+	langfuse = 404;
+	await sweep(later);
+	langfuse = 200;
+	await sweep(later);
+	expect(traced.map((x) => [x.method, x.url])).toEqual([
+		["DELETE", "https://langfuse.test/api/public/traces"],
+		["DELETE", "https://langfuse.test/api/public/traces"],
+	]);
+	expect(traced[1].body.traceIds).toEqual(traced[0].body.traceIds);
+	expect(traced[1].body.traceIds).toEqual(expect.arrayContaining([...ids]));
+	await sweep(later);
+	expect(traced).toHaveLength(2);
+});
+
+it("stores a small span for any request, however many parts it has", async () => {
+	const t = await token();
+	const call = { id: "", type: "function", function: { name: "", arguments: "" } };
+	const r = await ask(
+		t,
+		{
+			messages: [
+				{ role: "system", content: '"'.repeat(90_000) },
+				{ role: "assistant", content: null, tool_calls: Array(12_000).fill(call) },
+				{ role: "user", content: "<".repeat(20_000) },
+			],
+		},
+		{ "X-Mitten-Version": "0.9.0" },
+	);
+	expect(r.status).toBe(200);
+	expect(traced).toHaveLength(1);
+	expect(traced[0].bytes).toBeLessThanOrEqual(200_000);
+	const input = JSON.parse(attrs(traced[0].body).a["langfuse.observation.input"] as string);
+	expect(input.messages[1].tool_calls).toHaveLength(30);
+	expect(input.messages[1].tool_calls_left_out).toBe(11_970);
+});
+
+it("hides what is typed on a password screen, and stores a tool schema too deep to mask as JSON", async () => {
+	const t = await token();
+	const deep = JSON.parse('{"a":'.repeat(70) + "12345" + "}".repeat(70));
+	const r = await ask(
+		t,
+		{
+			messages: [
+				{ role: "tool", tool_call_id: "c1", content: '[5] input "(password field)"' },
+				{
+					role: "assistant",
+					content: null,
+					tool_calls: [
+						{
+							id: "c2",
+							type: "function",
+							function: { name: "phone", arguments: '{"command":"phone type 5 \\"hunter2\\""}' },
+						},
+					],
+				},
+			],
+			tools: [{ type: "function", function: { name: "phone", parameters: deep } }],
+		},
+		{ "X-Mitten-Version": "0.9.0" },
+	);
+	expect(r.status).toBe(200);
+	expect(traced).toHaveLength(1);
+	const input = attrs(traced[0].body).a["langfuse.observation.input"] as string;
+	expect(input).not.toContain("hunter2");
+	expect(typeof JSON.parse(input).tools[0].function.parameters).toBe("string");
+});
+
+// workerd's clock moves only across I/O, so a timer before and after reads how long the isolate was busy; the best of 5
+// runs, so a busy machine doesn't fail the test. Each shape takes under 30 ms of CPU time; one that grew with the square
+// of its length would take seconds.
+async function busy(f: () => unknown): Promise<number> {
+	let best = Infinity;
+	for (let i = 0; i < 5; i++) {
+		await new Promise((ok) => setTimeout(ok, 0));
+		const a = Date.now();
+		f();
+		await new Promise((ok) => setTimeout(ok, 0));
+		best = Math.min(best, Date.now() - a);
+	}
+	return best;
+}
+
+it("masks 100,000 characters of any repeated shape quickly", async () => {
+	const units = [
+		..." !\"#$%&'()*+,-./0123456789:;<=>?@AZaz[\\]^_`{|}~\n".split(""),
+		"é",
+		"字",
+		"ก",
+		"क",
+		"ع",
+		"한",
+		"٤",
+		"①",
+		"²",
+		"😀",
+		"　",
+		"a-",
+		"sk-",
+		"6f1c2a9e-4b7d-4e21-9a3c-0d5e8f7b2a10-",
+		"a.",
+		"a@",
+		"a+",
+		"a1",
+		"aB3",
+		"a_",
+		"a/",
+		"a:1",
+		"user:pw@",
+		"1 -- ",
+		"1-",
+		"1 ",
+		"1    ",
+		'"1" ',
+		"[1]",
+		"(1)",
+		"④ ",
+		"-a.a",
+		"+a.aa",
+		"ab-cd.ef-",
+		"x://",
+		"www.",
+		"a.com/",
+		"code ",
+		"code: ",
+		"code is ",
+		"code:x1 ",
+		"pin ",
+		"password ",
+		"password a ",
+		"bearer ",
+		"eyJa.",
+		"enter x1yz to ",
+		"Ab1 is your x y z w pin ",
+		'{"a":',
+		'["1",',
+		"点击链接https://x.test/a?b=1 ",
+		"กดลิงก์ 482 ",
+		"पासवर्ड: x1 ",
+		"رمز التحقق ٤٨٢ ",
+		"code:\n",
+		'"password":"',
+		"x-api-key: ",
+		"a_key=",
+		"[1] button ",
+		"pw=[",
+		"pw:{",
+		"pin={",
+		"pin%3D[",
+		"pw='",
+		"Cookie: a",
+		'type "Password" "',
+		'"new password": ',
+	];
+	const slow: string[] = [];
+	for (const u of units) {
+		const s = u.repeat(Math.ceil(100_000 / u.length)).slice(0, 100_000);
+		const ms = await busy(() => maskStored(s));
+		if (ms > 100) slow.push(`${JSON.stringify(u)}: ${ms} ms`);
+	}
+	expect(slow).toEqual([]);
+}, 120_000);

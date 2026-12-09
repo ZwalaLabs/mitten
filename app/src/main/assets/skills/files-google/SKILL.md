@@ -5,7 +5,6 @@ metadata:
   packages: com.google.android.documentsui
   unless-installed: com.google.android.apps.nbu.files
   covers: files, downloads, folders, find a file
-  aliases: files, file, downloads, download, folder, document, pdf
   rom: stock
   verified-on: Pixel emulator, Android 15, Files (documentsui)
   version: 1

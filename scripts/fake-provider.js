@@ -47,7 +47,9 @@ http.createServer((req, res) => {
     }
     let body = {};
     try { body = JSON.parse(raw); } catch {}
-    log({ path: req.url, body });
+    // The X-Mitten-* headers the app sends its own endpoint, so a check can see what the proxy would record.
+    const mitten = Object.fromEntries(Object.entries(req.headers).filter(([k]) => k.startsWith('x-mitten-')));
+    log({ path: req.url, mitten, body });
     const turn = reply(body);
     const model = body.model || 'fake';
     const tc = calls(body, turn);

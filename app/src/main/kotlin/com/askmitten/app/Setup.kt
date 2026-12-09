@@ -36,6 +36,10 @@ object Setup {
 
     private const val DONE = "setup_done"
     private const val AT = "setup_at"
+    // How the steps after screen access go: "self" once Mitten was asked to do them, "hand" once the user chose to.
+    private const val WAY = "setup_way"
+    const val SELF = "self"
+    const val HAND = "hand"
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("mitten", Context.MODE_PRIVATE)
 
@@ -69,7 +73,11 @@ object Setup {
 
     fun finish(ctx: Context) = prefs(ctx).edit().putBoolean(DONE, true).remove(AT).apply()
 
-    fun reset(ctx: Context) = prefs(ctx).edit().putBoolean(DONE, false).remove(AT).apply()
+    fun reset(ctx: Context) = prefs(ctx).edit().putBoolean(DONE, false).remove(AT).remove(WAY).apply()
+
+    fun way(ctx: Context): String? = prefs(ctx).getString(WAY, null)
+
+    fun choose(ctx: Context, way: String) = prefs(ctx).edit().putString(WAY, way).apply()
 
     fun state(ctx: Context, s: Step) = Checks.one(ctx, s.id)?.state ?: Checks.State.UNKNOWN
 
@@ -120,6 +128,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
     private var block: View? = null
     // The old block is fading out; a second quick tap on it must not skip another step.
     private var swapping = false
+    private var counted = false
     // The step the user came back from with its switch still off.
     private var blocked: Checks.Id? = null
     private var stuck = false
@@ -145,7 +154,11 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         }
         val step = Setup.STEPS.getOrNull(at)
         val state = step?.let { Setup.state(c, it) }
+        // After the step reached is restored above, so resumed_at is the step really shown.
+        if (!counted) Analytics.Funnel.started(at).also { counted = true }
+        Analytics.Funnel.seen(c, at, step, state)
         if (step != null && state == Checks.State.ON && (wasOff || step.skipWhenOn)) return go(at + 1)
+        if (self(step)) return
         if (back != null && back == step?.id && state == Checks.State.OFF) blocked = back
         if (state == Checks.State.ON) blocked = null
         val lockable = step?.id == Checks.Id.SCREEN || step?.id == Checks.Id.READ_NOTIFS
@@ -161,6 +174,116 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         swap(next, animate = !first && block?.tag != next.tag)
     }
 
+    // Once screen access is on, Mitten offers to do the rest itself, works through it, then lists what is on and what is left.
+    private fun self(step: Setup.Step?): Boolean {
+        val way = Setup.way(c)
+        val offer = way == null && at >= 1 && step != null && MittenService.running && SelfSetup.todo(c).isNotEmpty()
+        if (!SelfSetup.running && !offer && way != Setup.SELF) return false
+        val stage = when {
+            SelfSetup.running -> "working"
+            offer -> "offer"
+            else -> "summary"
+        }
+        val left = Checks.all(c).filter { it.id != Checks.Id.ENGINE && it.state != Checks.State.ON }
+        val waiting = SelfSetup.waiting
+        val key = "self|$stage|$waiting|" + left.joinToString { "${it.id}:${it.state}" }
+        if (key == drawn) return true
+        val first = drawn.isEmpty()
+        drawn = key
+        paintProgress(null)
+        segments.visibility = View.GONE
+        val (title, next) = when (stage) {
+            "working" -> working(waiting)
+            "offer" -> offerView()
+            else -> summary(left)
+        }
+        swap(next, animate = !first && block?.tag != next.tag, title)
+        return true
+    }
+
+    private fun working(waiting: Checks.Id?): Pair<String, View> {
+        val (title, line) = when (waiting) {
+            Checks.Id.MIC -> "let me hear you." to "tap “While using the app” on android's prompt."
+            Checks.Id.READ_NOTIFS -> "let me read notifications." to "turn on the switch on android's page, then tap “Allow”. i'll come back here after."
+            else -> "setting things up." to "i'm turning things on in android's settings. i'll come back here when i'm done."
+        }
+        return title to c.column {
+            tag = "working"
+            addView(head(if (waiting != null) PebbleView.Mood.ASKING else PebbleView.Mood.WORKING, title, line))
+        }
+    }
+
+    private fun offerView(): Pair<String, View> {
+        val todo = SelfSetup.todo(c)
+        val names = todo.mapNotNull { Checks.one(c, it)?.title }
+        val yours = todo.count(SelfSetup::yours)
+        val title = "i can do the rest."
+        return title to c.column {
+            tag = "offer"
+            addView(head(PebbleView.Mood.HAPPY, title, "now that i can tap, i'll go through android's settings for you and come back here." +
+                when (yours) {
+                    0 -> ""
+                    1 -> " android wants your own tap for one of these; i'll show you where."
+                    else -> " android wants your own tap for $yours of these; i'll show you where."
+                }))
+            addView(c.card().apply {
+                setPadding(c.dp(Space.s16), c.dp(Space.s12), c.dp(Space.s16), c.dp(Space.s12))
+                names.forEach { addView(c.row {
+                    minimumHeight = c.dp(Size.touch)
+                    addView(c.glyph(R.drawable.ic_check, Look.soft), lp(c.dp(Size.iconSmall), c.dp(Size.iconSmall)) { marginEnd = c.dp(Space.s12) })
+                    addView(c.text(Type.text16, it, Look.ink))
+                }) }
+            }, lp { topMargin = c.dp(Space.s24) })
+            addView(c.note("tapping the button is your ok for these. i only change my own settings."))
+            addView(c.column {
+                addView(c.button("let mitten set up the rest", Btn.PRIMARY) {
+                    Setup.choose(c, Setup.SELF)
+                    SelfSetup.start(app, MittenActivity.Page.SETUP)
+                    drawn = ""
+                    refresh()
+                })
+                addView(c.button("i'll do it myself", Btn.LINE) {
+                    Setup.choose(c, Setup.HAND)
+                    drawn = ""
+                    refresh()
+                }, lp { topMargin = c.dp(Space.s12) })
+            }, lp { topMargin = c.dp(Space.s32) })
+        }
+    }
+
+    private fun summary(left: List<Checks.Check>): Pair<String, View> {
+        val on = Checks.all(c).filter { it.id != Checks.Id.ENGINE && it.state == Checks.State.ON }
+        val ask = if (Checks.one(c, Checks.Id.POWER)?.state == Checks.State.ON) "hold the power button and ask me anything." else "tap the bar at the bottom of home and ask me anything."
+        val title = if (left.isEmpty()) "all set." else "nearly there."
+        return title to c.column {
+            tag = "summary"
+            addView(head(if (left.isEmpty()) PebbleView.Mood.HAPPY else PebbleView.Mood.ASKING, title,
+                if (left.isEmpty()) ask else "these still need you. each has its own button below, or you can do them later in settings."))
+            if (left.isNotEmpty()) addView(c.group(left.map { k ->
+                c.groupRow(null, k.title, k.line, Look.soft, k.button?.let { b -> c.button(b, Btn.QUIET, small = true) {
+                    if (k.state != Checks.State.UNKNOWN) Setup.leaving(k.id)
+                    k.fix?.invoke(app)
+                } })
+            }), lp { topMargin = c.dp(Space.s24) })
+            if (left.isNotEmpty()) addView(c.note(ask))
+            val again = SelfSetup.available(c)
+            if (again) addView(c.button("let mitten try again", Btn.PRIMARY) {
+                SelfSetup.start(app, MittenActivity.Page.SETUP)
+                drawn = ""
+                refresh()
+            }, lp { topMargin = c.dp(Space.s32) })
+            addView(c.button("done", if (again) Btn.LINE else Btn.PRIMARY) {
+                Analytics.Funnel.done(c)
+                Setup.finish(c)
+                app.back()
+            }, lp { topMargin = c.dp(if (again) Space.s12 else Space.s32) })
+            if (on.isNotEmpty()) {
+                addView(c.section("on"), lp { topMargin = c.dp(Space.s16) })
+                addView(c.group(on.map { k -> c.groupRow(null, k.title, "", Look.soft, c.glyph(R.drawable.ic_check, Look.good)) }))
+            }
+        }
+    }
+
     private fun go(i: Int) {
         if (swapping) return
         at = i.coerceIn(0, Setup.STEPS.size)
@@ -172,6 +295,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
     }
 
     private fun paintProgress(step: Setup.Step?) {
+        segments.visibility = View.VISIBLE
         segments.removeAllViews()
         // A step that skips itself when on counts only once the steps before it are done (the battery step usually turns it
         // on), so the total never promises a step and then drops it.
@@ -216,11 +340,12 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
             addView(c.column {
                 if (on) addView(c.button("next", Btn.PRIMARY) { go(at + 1) })
                 else check?.button?.let { label -> addView(c.button(label, Btn.PRIMARY) {
+                    Analytics.Funnel.tried()
                     // A power button that can't be read may already be set, so no grant is waited for.
                     if (state != Checks.State.UNKNOWN) Setup.leaving(step.id)
                     check.fix?.invoke(app)
                 }) }
-                if (!on && step.notNow) addView(c.button("not now", Btn.LINE) { go(at + 1) }, lp { topMargin = c.dp(Space.s12) })
+                if (!on && step.notNow) addView(c.button("not now", Btn.LINE) { Analytics.Funnel.skipped(); go(at + 1) }, lp { topMargin = c.dp(Space.s12) })
             }, lp { topMargin = c.dp(Space.s32) })
             if (!on && (step.id == Checks.Id.SCREEN || step.id == Checks.Id.READ_NOTIFS)) {
                 addView(c.button("stuck?", Btn.QUIET, small = true) {
@@ -254,6 +379,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
 
     private fun done(): View {
         Setup.finish(c)
+        Analytics.Funnel.done(c)
         val power = Checks.one(c, Checks.Id.POWER)?.state == Checks.State.ON
         return c.column {
             tag = "done"
@@ -265,11 +391,11 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
     }
 
     // The block below the progress cross-fades: the old one out quickly, the new one in rising 12 dp.
-    private fun swap(next: View, animate: Boolean) {
+    private fun swap(next: View, animate: Boolean, title: String? = null) {
         val old = block
         block = next
         // TalkBack reads the new step's title as it arrives.
-        if (Build.VERSION.SDK_INT >= 28) view.accessibilityPaneTitle = Setup.STEPS.getOrNull(at)?.title ?: "all set."
+        if (Build.VERSION.SDK_INT >= 28) view.accessibilityPaneTitle = title ?: Setup.STEPS.getOrNull(at)?.title ?: "all set."
         // A block that was never attached (replaced while the one before it faded) has nothing to fade: swap at once.
         if (old == null || old.parent == null || !animate || !ValueAnimator.areAnimatorsEnabled()) {
             holder.getChildAt(0)?.animate()?.cancel()

@@ -64,7 +64,7 @@ const verdicts = [
             </div>
             <div class="said">
               <span class="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
-              <span>“text Arjun i'm downstairs”</span>
+              <span>“text Arjun i’m downstairs”</span>
             </div>
           </div>
           <p class="tt f-text"><strong>keep your hands where they are.</strong> hold the power button and say it.</p>
@@ -94,8 +94,8 @@ const verdicts = [
         <article class="tile f f-memory">
           <div class="art" aria-hidden="true">
             <div class="mini-sheet remember">
-              <div class="mini-head"><Mitten mood="asking" size={44} /><span><b>remember this?</b><span>“i'm vegetarian”</span></span></div>
-              <div class="mini-btns"><span class="no">don't save</span><span class="yes">save</span></div>
+              <div class="mini-head"><Mitten mood="asking" size={44} /><span><b>remember this?</b><span>“i’m vegetarian”</span></span></div>
+              <div class="mini-btns"><span class="no">don’t save</span><span class="yes">save</span></div>
             </div>
           </div>
           <p class="tt f-text"><strong>tell it once.</strong> it remembers for next time, and you can delete anything it keeps.</p>
@@ -176,7 +176,7 @@ const verdicts = [
           <li class="safe-row">
             <div class="safe-words">
               <h3>you keep your lock.</h3>
-              <p>Mitten can't unlock your phone. when something's due, it waits for you.</p>
+              <p>Mitten can’t unlock your phone. when something’s due, it waits for you.</p>
             </div>
             <div class="safe-pic" aria-hidden="true">
               <div class="lockscreen">
@@ -197,14 +197,14 @@ const verdicts = [
             </div>
           </li>
         </ul>
-        <p class="safe-note">Mitten sends what you ask and what's on your screen to an AI model in the cloud, which picks each step. it's an early test, so it can make mistakes.</p>
+        <p class="safe-note">Mitten sends what you ask and what’s on your screen to an AI model in the cloud, which picks each step. it’s an early test, so it can make mistakes.</p>
       </div>
     </section>
 
     <section class="tray close" aria-labelledby="close-title">
       <div class="tile close-tile" data-reveal>
         <Mitten mood="happy" size="var(--close-face)" />
-        <h2 id="close-title" class="tt close-title"><strong>we're inviting a few people to try it.</strong> want in?</h2>
+        <h2 id="close-title" class="tt close-title"><strong>we’re inviting a few people to try it.</strong> want in?</h2>
         <div class="close-cta">
           <Waitlist id="join-close" source="close" />
         </div>
@@ -271,11 +271,7 @@ const verdicts = [
     padding: var(--s48) var(--pad) 0;
     margin-bottom: var(--gap);
     border-radius: var(--r-tile);
-    background:
-      radial-gradient(ellipse 56% 48% at 50% 22%, #fffdf9 0%, rgb(255 253 249 / 0) 100%),
-      radial-gradient(ellipse 56% 64% at 0% 0%, rgb(201 179 239 / 0.36) 0%, rgb(201 179 239 / 0) 100%),
-      radial-gradient(ellipse 48% 64% at 100% 16%, rgb(242 167 180 / 0.2) 0%, rgb(242 167 180 / 0) 100%),
-      linear-gradient(180deg, var(--paper) 0%, #fbeee6 56%, var(--peach) 100%);
+    background: var(--sky-soft);
   }
 
   .intro { display: flex; flex-direction: column; align-items: center; gap: var(--s32); width: 100%; }
@@ -380,7 +376,7 @@ const verdicts = [
   .f-memory .f-text { flex: 1; font-size: var(--text-24); line-height: var(--lh-snug); }
   .f-memory .tt { color: #6b4a3d; }
   .f-memory .tt strong { color: var(--ink); }
-  .f-hands { background: var(--sky-dawn); }
+  .f-hands { background: var(--wash), var(--sky-dawn); }
   .f-hands .tt { color: #3b3631; }
 
   .art-voice { grid-template-columns: auto auto; gap: var(--s48); justify-content: center; align-items: center; width: 100%; padding: var(--s8) 0; }
@@ -482,7 +478,7 @@ const verdicts = [
     background: var(--ink); color: var(--page); font-size: var(--text-16); font-weight: var(--w-strong);
   }
   .a-time { grid-column: 1 / 6; background: var(--paper); box-shadow: inset 0 0 0 1px var(--line); }
-  .a-rules { grid-column: 6 / 13; background: linear-gradient(0deg, #b4b5f2 0%, #c9b3ef 30%, #f2a7b4 68%, #ff8a5c 100%); }
+  .a-rules { grid-column: 6 / 13; background: var(--wash), linear-gradient(0deg, #b4b5f2 0%, #c9b3ef 30%, #f2a7b4 68%, #ff8a5c 100%); }
   .a-rules .tt { color: #3b3631; }
 
   .routine {
@@ -586,7 +582,7 @@ const verdicts = [
   .close-tile {
     --close-face: var(--s96);
     display: grid; grid-template-columns: auto 1fr minmax(0, 384px); align-items: center; gap: var(--s48);
-    background: var(--sky-day);
+    background: var(--wash), var(--sky-day);
     padding: var(--pad);
   }
   .close-title { font-size: var(--text-36); line-height: var(--lh-tight); letter-spacing: var(--track-head); font-weight: var(--w-strong); color: rgb(30 28 25 / 0.64); text-wrap: balance; max-width: 24ch; }

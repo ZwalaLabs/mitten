@@ -30,7 +30,7 @@ phone intent android.intent.action.SEND type=text/plain 'android.intent.extra.TE
 - Silent or mute means the ringer, not Do Not Disturb: the ring volume slider at 0, or a "Silent mode" switch. Undo: ring volume about 60%. Do Not Disturb only when named or to block calls.
 - Battery level and whether it is charging: `phone intent android.intent.action.POWER_USAGE_SUMMARY`; the Battery page shows both.
 - New contact: `phone intent android.intent.action.INSERT type=vnd.android.cursor.dir/contact 'name=Priya Shah' phone=5550199`, then `phone tap "Save"`; the contact's page that opens next is the confirmation, so don't search for it again.
-- Screenshot: `phone do 'recents' 'tap "Screenshot"'` saves the app shown first in Recents to Photos. Nothing confirms it: tap once, never again, and say it is saved.
+- Screenshot: `phone do 'recents' 'tap "Screenshot"'` saves the app shown first in Recents to Photos. The tap is the confirmation: tap once, never again, and say it is saved.
 - Calendar `INSERT` opens a new event with the title filled in: set the start date and time, tap Save, then check the event shows on that day. If Calendar or mail asks to sign in or add an account, stop and tell the user.
 - `SENDTO` (`smsto:`, or `'data=mailto:a@example.com?subject=Hi&body=See you'` for email) and `SEND` only fill in the compose screen; nothing is sent until you tap send. `SEND` opens a Share list: tap the app, then "Just once".
 

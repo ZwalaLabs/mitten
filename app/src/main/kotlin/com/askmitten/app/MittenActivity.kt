@@ -122,6 +122,7 @@ class MittenActivity : Activity() {
     override fun onStart() {
         super.onStart()
         shown = WeakReference(this)
+        Analytics.checks(this)
     }
 
     override fun onResume() {
@@ -130,6 +131,7 @@ class MittenActivity : Activity() {
         // Insets that changed while another window was on top are only sent again on request.
         root.requestApplyInsets()
         Agent.onChange = changed
+        SelfSetup.onChange = changed
         // The guard refuses the agent on these pages; stepping aside first saves it a wasted turn on a run started from here.
         Agent.sheet = sheet
         current?.refresh()
@@ -138,11 +140,14 @@ class MittenActivity : Activity() {
     override fun onPause() {
         super.onPause()
         if (Agent.onChange === changed) Agent.onChange = null
+        if (SelfSetup.onChange === changed) SelfSetup.onChange = null
         if (Agent.sheet === sheet) Agent.sheet = null
     }
 
     override fun onStop() {
         super.onStop()
+        // Self setup has Android's pages open on top of setup; that isn't leaving it.
+        if (current is SetupScreen && !isChangingConfigurations && !SelfSetup.running) Analytics.Funnel.left("background")
         if (shown?.get() === this) shown = null
     }
 
@@ -157,6 +162,7 @@ class MittenActivity : Activity() {
             o != null -> o.dismiss()
             stack.size <= 1 -> moveTaskToBack(true)
             else -> {
+                if (current is SetupScreen) Analytics.Funnel.left("back")
                 stack.removeAt(stack.lastIndex)
                 show(-1)
             }
@@ -165,15 +171,27 @@ class MittenActivity : Activity() {
 
     fun ask(permission: String, otherwise: () -> Unit = { Checks.openAppInfo(this) }) {
         if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return current?.refresh() ?: Unit
+        if (!prompt(permission)) otherwise()
+    }
+
+    // Shows Android's prompt, unless it won't show any more.
+    fun prompt(permission: String): Boolean {
         val asked = getSharedPreferences("mitten", MODE_PRIVATE)
         // Asked before and no rationale means Android won't show its prompt again; App info is the only place left to allow it.
-        if (asked.getBoolean("asked:$permission", false) && !shouldShowRequestPermissionRationale(permission)) return otherwise()
-        asked.edit().putBoolean("asked:$permission", true).apply()
+        if (asked.getBoolean("asked:$permission", false) && !shouldShowRequestPermissionRationale(permission)) return false
+        request(permission)
+        return true
+    }
+
+    // Asks whether or not Android will show its prompt; self setup watches for it instead of guessing.
+    fun request(permission: String) {
+        getSharedPreferences("mitten", MODE_PRIVATE).edit().putBoolean("asked:$permission", true).apply()
         requestPermissions(arrayOf(permission), REQ_PERMISSION)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         if (requestCode != REQ_PERMISSION) return
+        SelfSetup.answered()
         if (permissions.firstOrNull() == Agent.RUN_PERMISSION) Engine.probe(this)
         current?.refresh()
     }
@@ -213,6 +231,7 @@ class MittenActivity : Activity() {
         val old = current?.view
         val next = build(stack.last())
         current = next
+        Analytics.screen(stack.last().page.name.lowercase())
         bars(next)
         next.inset(barTop, below(next))
         host.addView(next.view)

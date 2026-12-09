@@ -4,7 +4,6 @@ description: Google Clock. List, switch, edit or delete alarms; timers and the s
 metadata:
   packages: com.google.android.deskclock
   covers: alarms, timers, stopwatch
-  aliases: clock, alarm, alarms, timer, timers, stopwatch, wake me
   rom: any
   verified-on: Pixel emulator, Android 15, Clock 7.5
   version: 1
@@ -31,7 +30,7 @@ phone intent android.intent.action.SHOW_TIMERS
 - Label: tap "Add label" or the label, `type "Gym"`, tap "OK".
 - New time: tap "7:30 AM", tap "Switch to text input mode for the time input.", `type "07"`, tap the minutes, type them, tap "AM" or "PM", tap "OK".
 - Days: a new alarm takes `DAYS:ints` (android-basics). The boxes show only letters and start on Clock's "Start week on" day: count from the "M" box (next is Tue; Sun is just before M, or last) and tap by number from the latest screen.
-- Change or delete only alarms the task named, else ask; never edit one into a new alarm. Delete: open it, tap "Delete".
+- Delete: open it, tap "Delete".
 - Stopwatch tab: "Start", "Lap", "Pause", "Reset".
 
 ## Gotchas

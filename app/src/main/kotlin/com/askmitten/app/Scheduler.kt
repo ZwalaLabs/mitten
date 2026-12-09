@@ -240,7 +240,7 @@ object Scheduler {
         if (error != null) {
             if (byHand) byUser += id
             if (handAt != null) byHandAt[id] = handAt
-            if (Agent.running) start(ctx, id) else settle(ctx, id, "Missed", "Couldn't start: $error")
+            if (Agent.running || SelfSetup.running) start(ctx, id) else settle(ctx, id, "Missed", "Couldn't start: $error")
         }
     }
 
@@ -289,10 +289,11 @@ object Scheduler {
         "\n\nThe user's ${Wording.noun(s)} \"${Schedules.describe(s)}\" started this task; the user saved it and may not be watching. " +
         (if (askFirst) "Sending the exact message this task spells out, to the person it names, is already approved: do not ask. " +
             "Anything else needs an approved phone ask first: placing any order (cash on delivery too), paying, " +
-            "sending anything whose words the task does not give, or deleting (phone ask delete). "
-        else "Do what it asks without phone ask, and nothing beyond it, except that deleting many things at once or for good " +
-            "still needs phone ask delete first. It may place an order paid cash on delivery; " +
-            "if the order needs card, UPI or wallet payment, stop and tell the user. ") +
+            "sending anything whose words the task does not give, deleting (phone ask delete) or a call (phone ask call). " +
+            "Card, UPI or wallet payment is the user's to finish: stop and tell them. "
+        else "Do what it asks without phone ask, and nothing beyond it, except that a call still needs phone ask call and deleting " +
+            "files, photos, several items or anything for good still needs phone ask delete first. It may place an order paid " +
+            "cash on delivery, but paying needs an approved phone ask; if an order or payment needs card, UPI or wallet, stop and tell the user. ") +
         "Do not save or cancel one-time tasks, routines or rules."
 
     @Synchronized

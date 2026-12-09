@@ -4,7 +4,6 @@ description: Google Messages (SMS). Read a conversation, find one, start a new o
 metadata:
   packages: com.google.android.apps.messaging
   covers: sms, read messages, new message
-  aliases: messages, message, sms, text, texts, otp, texted
   rom: any
   verified-on: Pixel emulator, Android 15, Messages
   version: 1

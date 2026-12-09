@@ -57,7 +57,7 @@ const flows: Flow[] = [
     ask: '“when Kenji asks where i am on telegram, reply ‘on my way’”',
     time: '7:02',
     steps: ['opening Telegram', 'tapping “Kenji”', 'typing', 'tapping “Send”'],
-    result: "told Kenji you're on your way.",
+    result: "told Kenji you’re on your way.",
     apps: 'in Telegram',
     got: [{ t: 'Kenji told', d: '“on my way”', k: 'end' }],
     start: 'a Telegram notification from Kenji, his client: “here! where are you?”, tagged from Kenji · asking where you are. the rule: when Kenji asks where i am on telegram, reply “on my way”.',
@@ -66,9 +66,9 @@ const flows: Flow[] = [
     key: 'forgot',
     label: 'text Binti at 3:30',
     name: 'Ngozi',
-    role: "shift nurse and Binti's mum, Lagos",
+    role: "shift nurse and Binti’s mum, Lagos",
     kind: 'one-time task · 3:30',
-    ask: "“at 3:30, text Binti to message me when she's home”",
+    ask: "“at 3:30, text Binti to message me when she’s home”",
     time: '3:31',
     steps: ['opening Messages', 'tapping “Binti”', 'typing', 'tapping “Send”'],
     result: 'sent to Binti at 3:31.',
@@ -199,14 +199,14 @@ const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8"
                   <>
                     <div class="fl-card fl-after fl-echo">
                       <p class="fl-when"><Fragment set:html={clock} />one-time task · 3:30</p>
-                      <p class="fl-quote">“at 3:30, text Binti to message me when she's home”</p>
+                      <p class="fl-quote">“at 3:30, text Binti to message me when she’s home”</p>
                     </div>
                     <div class="fl-lock">
                       <p class="fl-lock-time">3:30</p>
                       <div class="fl-card fl-note fl-lock-note" data-k="a">
                         <p class="fl-nh"><Mitten mood="idle" size="1.35em" />Mitten · now</p>
                         <p class="fl-nt">Unlock to run your one-time task</p>
-                        <p class="fl-nb fl-echo">at 3:30, text Binti to message me when she's home</p>
+                        <p class="fl-nb fl-echo">at 3:30, text Binti to message me when she’s home</p>
                         <p class="fl-acts"><span class="fl-press">Run now<span class="fl-ripple" data-k="tap"></span></span><span>Skip</span></p>
                       </div>
                       <div class="fl-fp" data-k="u">
