@@ -341,7 +341,9 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
         else listOf("next" to value(nextText(s)).also { next = it }, "last time" to value(last)) + aloud + on)
         bottom(
             (if (s.once) "i'll do this once, then take it off the list. " else "") +
-                (if (Prefs.askFirst(c)) "orders, messages and payments wait for your ok." else "it can order cash on delivery; card, upi and wallet payments wait for you.") +
+                (if (Prefs.askFirst(c)) "orders, messages and payments wait for your ok."
+                else if (s.once) "orders wait for your ok; card, upi and wallet payments wait for you."
+                else "its first order waits for your ok; after that it can order cash on delivery. card, upi and wallet payments wait for you.") +
                 " if your phone is locked, i'll ask you to unlock first.",
         )
         val log = recent(s)

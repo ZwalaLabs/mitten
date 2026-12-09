@@ -119,11 +119,7 @@ class SkillScreen(app: MittenActivity, private val name: String) : PageScreen(ap
             skill.covers.forEach { addView(c.tag(it), lp(WRAP_CONTENT, WRAP_CONTENT) { marginEnd = c.dp(Space.s8) }) }
         }.let { tags -> android.widget.HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(tags) } }, lp { topMargin = c.dp(Space.s16) })
 
-        val mine = Skills.colorOsVersion()
-        val checked = Skills.checkedVersion(skill)
-        if (skill.meta["rom"] == "coloros" && mine != null && checked != null && mine != checked) {
-            body.addView(c.banner("checked on ColorOS $checked. yours is $mine, so some steps may not match."), lp { topMargin = c.dp(Space.s16) })
-        } else if (skill.verifiedOn.isNotEmpty()) {
+        if (skill.verifiedOn.isNotEmpty()) {
             body.addView(c.text(Type.text14, "checked on ${skill.verifiedOn}", Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s12), c.dp(Space.s4), 0) })
         }
 

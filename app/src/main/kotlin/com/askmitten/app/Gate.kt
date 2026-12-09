@@ -294,10 +294,23 @@ object Gate {
     private val PAY_METHOD = Regex(
         "\\b(?:cards?|debit|visa|master ?card|rupay|amex|american express|maestro|upi|bhim|wallet|net ?banking|" +
             "internet banking|bank transfer|pay later|paytm|phonepe|mobikwik|g ?pay|google pay|apple pay|amazon pay|paypal|klarna|" +
-            "m[- ]?pesa|mobile money|airtel money|mtn momo)\\b|कार्ड|यूपीआई|वॉलेट",
+            "m[- ]?pesa|mobile money|airtel money|mtn momo|cash ?app|zepto cash)\\b|कार्ड|यूपीआई|वॉलेट",
         RegexOption.IGNORE_CASE,
     )
-    private val ON_DELIVERY = Regex("\\bcash\\b|on delivery|\\bcod\\b|नकद|कैश", RegexOption.IGNORE_CASE)
+    // Cash or delivery anywhere in a label: enough to keep "Pay on delivery · UPI / Card accepted" or "Card on delivery" from
+    // reading as an online card payment, never enough to let an order through. A wallet named "… Cash" is still a wallet.
+    private val ON_DELIVERY = Regex("(?<!paytm |zepto )\\bcash\\b(?! ?app)|on delivery|\\bcod\\b|नकद|कैश", RegexOption.IGNORE_CASE)
+    // Words that mean paying cash on delivery, for the one check that lets a routine order without a yes.
+    private val COD = Regex(
+        "cash on delivery|pay(?:ment)? on delivery|\\bcod\\b|pay (?:in|by|with) cash|(?:कैश|नकद) ऑन डिलीवरी|डिलीवरी पर (?:भुगतान|नकद|कैश)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CASH_ONLY = Regex("(?:pay (?:in|by|with) )?cash", RegexOption.IGNORE_CASE)
+    private val UNAVAILABLE = Regex("not available|unavailable|उपलब्ध नहीं", RegexOption.IGNORE_CASE)
+    // A banner or offer about cash on delivery ("COD available on this order!"), not a choice of it.
+    private val OFFER = Regex("available|eligible|उपलब्ध", RegexOption.IGNORE_CASE)
+
+    private fun onDelivery(s: String) = ON_DELIVERY.containsMatchIn(s) && !UNAVAILABLE.containsMatchIn(s)
     private val ORDER_START = Regex(
         "^(?:order\\b|place (?:the |my |your |this )?order\\b|buy\\b|purchase\\b|pay\\b|check ?out\\b|ऑर्डर|खरीद|मंगव|mangwa|" +
             "(?:shall|can|should|may) i (?:go ahead and )?(?:order|buy|place (?:the |your |this )?order)\\b|" +
@@ -341,10 +354,19 @@ object Gate {
             .replace(Regex("[^\\p{L}\\p{M}\\s]"), " ").replace(Regex("\\s+"), " ").trim()
     }
 
-    fun payMethod(label: String) = PAY_METHOD.containsMatchIn(label) && !ON_DELIVERY.containsMatchIn(label)
+    fun payMethod(label: String) = PAY_METHOD.containsMatchIn(label) && !onDelivery(label)
 
     // A chosen option's texts name card, UPI or a wallet, and none says cash or delivery.
-    fun paidBy(texts: List<String>) = texts.none { ON_DELIVERY.containsMatchIn(it) } && texts.any { PAY_METHOD.containsMatchIn(it) }
+    fun paidBy(texts: List<String>) = texts.none(::onDelivery) && texts.any { PAY_METHOD.containsMatchIn(it) }
+
+    // A chosen option's texts say paying cash on delivery ("Cash on delivery", "COD", "कैश ऑन डिलीवरी", or just "Cash"), and
+    // none offers it ("COD available") or says it's unavailable.
+    fun cashOnDelivery(texts: List<String>) =
+        texts.any { COD.containsMatchIn(it) || CASH_ONLY.matches(it.trim()) } && texts.none { OFFER.containsMatchIn(it) }
+
+    // The site a browser's address bar shows ("10.0.2.2:8088/shop/" gives "10.0.2.2:8088"), or null.
+    fun site(address: String?): String? = address?.trim()?.lowercase()?.replace(Regex("^[a-z][a-z0-9+.-]*://"), "")
+        ?.substringBefore('/')?.substringBefore('?')?.substringBefore('#')?.substringAfter('@')?.removePrefix("www.")?.takeIf { it.isNotBlank() && ' ' !in it }
 
     // A yes allows the order tap only when the question was about an order: it starts as one ("Order 1 prawn biryani…",
     // "Shall I order…") or names a price and an order word ("Get 2 pizzas from Domino's for ₹598, cash on delivery?").

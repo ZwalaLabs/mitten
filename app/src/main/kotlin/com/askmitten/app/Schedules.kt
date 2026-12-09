@@ -32,6 +32,9 @@ object Schedules {
         val handled: String? = null,
         // Saved from a request to read its answer aloud.
         val say: Boolean = false,
+        // The shop app (and site, in a browser) and task a yes to this routine's order was given for (orderKey): later runs may
+        // order there without one.
+        val orderOk: String? = null,
     ) {
         // A one-time task, which the user sees apart from a routine; the spec is the only place that says which.
         val once get() = parse(spec) is When.Once
@@ -163,6 +166,7 @@ object Schedules {
                     o.optJSONObject("last")?.let { Last(it.getLong("at"), it.getString("title"), it.getString("text")) },
                     o.optString("handled").ifEmpty { null },
                     o.optBoolean("say"),
+                    o.optString("orderOk").ifEmpty { null },
                 )
             }
         }.getOrElse { emptyList() }
@@ -179,7 +183,8 @@ object Schedules {
                     .apply { s.anchor?.let { put("anchor", it) } }
                     .apply { s.last?.let { put("last", JSONObject().put("at", it.at).put("title", it.title).put("text", it.text)) } }
                     .apply { s.handled?.let { put("handled", it) } }
-                    .apply { if (s.say) put("say", true) },
+                    .apply { if (s.say) put("say", true) }
+                    .apply { s.orderOk?.let { put("orderOk", it) } },
             )
         }
         val f = file(ctx)
@@ -212,6 +217,23 @@ object Schedules {
         save(ctx, load(ctx).map { if (it.id == id) it.copy(handled = due.toString()) else it })
     }
 
+    // where is the shop app, or app/site in a browser. Keyed by the task too, so a routine whose task changes asks again
+    // before its next order.
+    private fun orderKey(s: Schedule, where: String) = where + " " + Integer.toHexString(s.task.hashCode())
+
+    // Where this routine's order was approved, while its task is unchanged; null otherwise.
+    fun orderedAt(s: Schedule): String? =
+        s.orderOk?.takeIf { !s.once }?.substringBeforeLast(' ')?.takeIf { s.orderOk == orderKey(s, it) }
+
+    fun orderApproved(ctx: Context, id: String, where: String) = load(ctx).firstOrNull { it.id == id }?.let { !it.once && it.orderOk == orderKey(it, where) } == true
+
+    @Synchronized
+    fun approveOrder(ctx: Context, id: String, where: String) {
+        val list = load(ctx)
+        val s = list.firstOrNull { it.id == id }?.takeIf { !it.once && it.orderOk != orderKey(it, where) } ?: return
+        save(ctx, list.map { if (it.id == id) it.copy(orderOk = orderKey(s, where)) else it })
+    }
+
     fun describe(s: Schedule) = parse(s.spec)?.let(::sentence) ?: s.spec
 
     // Scheduler.plan is always called after this object's lock is released: the scheduler holds its own lock while it reads schedules.
@@ -223,7 +245,7 @@ object Schedules {
         }
         Scheduler.plan(ctx)
         Analytics.capture("saved_task_created", "kind" to if (s.once) "once" else "routine", "from" to "agent", "say" to say)
-        return "saved ${Wording.noun(s)} ${s.id}: ${describe(s)}: ${s.task}\n" + Rules.promise(ctx, s.task) + SavedTasks.list(ctx)
+        return "saved ${Wording.noun(s)} ${s.id}: ${describe(s)}: ${s.task}\n" + Rules.promise(ctx, s.task, routine = !s.once) + SavedTasks.list(ctx)
     }
 
     fun remove(ctx: Context, id: String): String {

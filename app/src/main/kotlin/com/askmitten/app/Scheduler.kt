@@ -236,7 +236,7 @@ object Scheduler {
         if (!byHand && Endpoint.offline(ctx)) return awaitNetwork(ctx, id)
         val handAt = byHandAt.remove(id)
         val watched = handAt != null && SystemClock.elapsedRealtime() - handAt < Agent.WATCHED_MS
-        val error = Agent.run(ctx, prompt(s, Prefs.askFirst(ctx)), s.task, interactive = false, origin = ORIGIN + id, watched = watched)
+        val error = Agent.run(ctx, prompt(s, Prefs.askFirst(ctx), orderedIn(ctx, s)), s.task, interactive = false, origin = ORIGIN + id, watched = watched)
         if (error != null) {
             if (byHand) byUser += id
             if (handAt != null) byHandAt[id] = handAt
@@ -285,15 +285,26 @@ object Scheduler {
         plan(ctx)
     }
 
-    fun prompt(s: Schedules.Schedule, askFirst: Boolean) = s.task +
+    // The site, or the app's name, where this routine's order was approved.
+    private fun orderedIn(ctx: Context, s: Schedules.Schedule): String? {
+        val at = Schedules.orderedAt(s) ?: return null
+        if ('/' in at) return at.substringAfter('/')
+        return runCatching { ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(at, 0)).toString() }.getOrDefault(at)
+    }
+
+    fun prompt(s: Schedules.Schedule, askFirst: Boolean, orderedIn: String? = null) = s.task +
         "\n\nThe user's ${Wording.noun(s)} \"${Schedules.describe(s)}\" started this task; the user saved it and may not be watching. " +
         (if (askFirst) "Sending the exact message this task spells out, to the person it names, is already approved: do not ask. " +
             "Anything else needs an approved phone ask first: placing any order (cash on delivery too), paying, " +
             "sending anything whose words the task does not give, deleting (phone ask delete) or a call (phone ask call). " +
             "Card, UPI or wallet payment is the user's to finish: stop and tell them. "
         else "Do what it asks without phone ask, and nothing beyond it, except that a call still needs phone ask call and deleting " +
-            "files, photos, several items or anything for good still needs phone ask delete first. It may place an order paid " +
-            "cash on delivery, but paying needs an approved phone ask; if an order or payment needs card, UPI or wallet, stop and tell the user. ") +
+            "files, photos, several items or anything for good still needs phone ask delete first. " +
+            (if (orderedIn != null) "The user said yes to this routine's order before, in $orderedIn, so it may place an order there with cash " +
+                "on delivery selected on the page without asking; any other order or payment needs an approved phone ask"
+            else "Placing an order (cash on delivery too) or paying needs an approved phone ask first" +
+                if (s.once) "" else ": the user has not said yes to this routine's order yet") +
+            "; if an order or payment needs card, UPI or wallet, stop and tell the user. ") +
         "Do not save or cancel one-time tasks, routines or rules."
 
     @Synchronized

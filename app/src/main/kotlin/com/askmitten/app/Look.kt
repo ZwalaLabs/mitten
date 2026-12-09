@@ -62,8 +62,9 @@ object Look {
     val drop = hex("#7CC8FF")
     const val white = 0xFFFFFFFF.toInt()
 
-    // The landing page's gradient stopped a step early at pale peach, so Mitten stays the only full Tangerine on Home.
-    val skyDay = intArrayOf(hex("#9EA8F4"), hex("#C9B3EF"), hex("#F2A7B4"), hex("#FFD3B5"))
+    // The landing page's day sky under its half-strength cream wash (--wash over --sky-day), stopped a step early at pale
+    // peach so Mitten stays the only full Tangerine on Home.
+    val skyDay = intArrayOf(hex("#CDD1F5"), hex("#E3D7F3"), hex("#F7D1D5"), hex("#FEE7D6"))
     val skyDayStops = floatArrayOf(0f, 0.42f, 0.76f, 1f)
     val skyNight = intArrayOf(hex("#0B1B3A"), hex("#1E2F5C"), hex("#3A3F73"))
     val skyNightStops = floatArrayOf(0f, 0.5f, 1f)

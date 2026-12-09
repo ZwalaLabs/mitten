@@ -5,6 +5,7 @@ import com.askmitten.app.Gate.Verdict.REFUSE
 import com.askmitten.app.Gate.Verdict.RUN
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -413,6 +414,24 @@ class GateTest {
         assertFalse(Gate.paidBy(listOf("Pay on delivery", "UPI / Card accepted at doorstep")))
         assertFalse(Gate.paidBy(listOf("Cash on delivery")))
         assertFalse(Gate.paidBy(emptyList()))
+        for (t in listOf(listOf("Cash on delivery"), listOf("COD"), listOf("Pay on delivery", "UPI / Card accepted at doorstep"), listOf("कैश ऑन डिलीवरी"))) {
+            assertTrue(t.toString(), Gate.cashOnDelivery(t))
+        }
+        for (t in listOf(
+            listOf("Card"), listOf("UPI"), listOf("Home"), listOf("Cashback offers"), emptyList(), listOf("Cash App Pay"), listOf("Use Zepto Cash (₹120)"),
+            listOf("Paytm Cash"), listOf("Notify me on delivery"), listOf("Leave at door on delivery"), listOf("Tip rider in cash"),
+            listOf("Cash on Delivery not available"), listOf("कैशबैक का उपयोग करें"),
+        )) assertFalse(t.toString(), Gate.cashOnDelivery(t))
+        for (t in listOf(listOf("Cash App Pay"), listOf("Use Zepto Cash (₹120)"), listOf("Paytm Cash"), listOf("Cash on Delivery not available", "Card"))) {
+            assertTrue(t.toString(), Gate.paidBy(t))
+        }
+        for (l in listOf("Cash/Card on Delivery", "Cash or card on delivery", "Cash / UPI on delivery", "Card on delivery", "UPI on delivery", "M-Pesa on delivery")) {
+            assertFalse(l, Gate.paidBy(listOf(l)))
+            assertFalse(l, Gate.payMethod(l))
+        }
+        for (t in listOf(listOf("Cash"), listOf("Pay with cash"))) assertTrue(t.toString(), Gate.cashOnDelivery(t))
+        assertFalse(Gate.cashOnDelivery(listOf("COD available on this order!")))
+        assertFalse(Gate.cashOnDelivery(listOf("Eligible for cash on delivery")))
     }
 
     @Test
@@ -646,6 +665,11 @@ class GateTest {
         assertFalse(Gate.messagingApp("com.android.chrome", sms = "com.android.mms"))
         assertTrue(Gate.webmail("https://mail.google.com/mail/u/0/#inbox"))
         assertFalse(Gate.webmail("https://example.com/mail.google.com"))
+        assertEquals("evil.com", Gate.site("https://a.com@evil.com/shop"))
+        assertEquals("10.0.2.2:8088", Gate.site("10.0.2.2:8088/shop/checkout.html"))
+        assertEquals("shop.example:8443", Gate.site("https://www.shop.example:8443/cart?x=1"))
+        assertNull(Gate.site("file:///sdcard/Download/checkout.html"))
+        assertNull(Gate.site("Search or type URL"))
     }
 
     // A rule's condition check and a run nobody watches never see a code, a password or a number of 4 or more digits,

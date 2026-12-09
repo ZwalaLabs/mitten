@@ -1,0 +1,93 @@
+---
+import Base from '../layouts/Base.astro';
+import Mitten from '../components/Mitten.astro';
+---
+
+<Base title="Mitten: terms" description="The short terms for the Mitten alpha: it’s AI, it can make mistakes, and it has rough edges.">
+  <main id="main" class="terms">
+    <article class="card">
+      <header class="head">
+        <Mitten mood="idle" size={72} />
+        <h1>terms.</h1>
+        <p class="lede">Mitten is an AI, and it can make mistakes. it’s an alpha with a lot of rough edges. by installing or using it, you agree to these terms.</p>
+        <a class="btn btn-quiet" href="/" data-cta="back_home">back to the home page</a>
+      </header>
+
+      <div class="body">
+        <section>
+          <h2>it’s an alpha.</h2>
+          <p>thank you for trying Mitten this early. it’s a test version, free for a small group, and we are still learning. it can be slow, it sometimes breaks, and it won’t finish every task yet. we share it as it is, so we can’t promise it will always work or fit what you need.</p>
+        </section>
+
+        <section>
+          <h2>it’s AI, and it can be wrong.</h2>
+          <p>Mitten uses an AI model to read your screen and decide what to tap. like any AI, it can misread a screen, pick the wrong contact, type the wrong thing or press the wrong button, and sound sure while doing it. please keep an eye on it, especially before anything you can’t undo.</p>
+        </section>
+
+        <section>
+          <h2>you’re in charge.</h2>
+          <p>Mitten only acts in your apps and accounts because you asked it to, so what it does counts as done by you, as if you’d tapped it yourself: payments, messages, calls, posts, bookings, deletions and changed settings, including from routines and rules you set to run on their own. please don’t use it where a mistake could really hurt you or someone else, or for anything against the law.</p>
+        </section>
+
+        <section>
+          <h2>you can stop it any time.</h2>
+          <p>nothing is locked in. stop a task with its stop button, delete a routine or rule from its page, turn off Mitten’s screen access, or uninstall the app.</p>
+        </section>
+
+        <section>
+          <h2>our responsibility.</h2>
+          <p>Mitten is free while we build it, and it won’t always get things right. so, as far as the law allows, we aren’t liable for any loss or damage from using it, including from actions it took for you. this doesn’t take away any rights the law gives you.</p>
+        </section>
+
+        <section>
+          <h2>things will change.</h2>
+          <p>Mitten will change a lot as we learn from you. we may update it, its daily limit or these terms. because it’s an early alpha, we may also pause or end it, or your access to it, at any time, though we’ll try to give you a heads-up first. if we change these terms in a way that matters, we’ll update this page and let you know by email if we have yours. if you keep using Mitten after that, the new terms apply.</p>
+        </section>
+
+        <section>
+          <h2>feedback.</h2>
+          <p>you’re among the first people to use Mitten, and what you tell us shapes what it becomes. if something breaks, confuses you or delights you, please tell us at <a href="mailto:hi@askmitten.com">hi@askmitten.com</a>. every note helps us make Mitten better for you, and we’re grateful for each one. we may use your ideas to improve Mitten.</p>
+        </section>
+
+        <section>
+          <h2>who it’s for.</h2>
+          <p>Mitten is meant for people 18 and over. if you’re under 18, please use it only with a parent’s or guardian’s permission.</p>
+          <p>what Mitten keeps about you is on the <a href="/privacy/">privacy</a> page.</p>
+        </section>
+
+        <section>
+          <h2>questions and grievances.</h2>
+          <p>Mitten is made by Vyags Technologies, a sole proprietorship. if anything about Mitten or your data worries you, or you just have a question, email <a href="mailto:hi@askmitten.com">hi@askmitten.com</a>. we acknowledge within 12 hours and reply within 24 hours.</p>
+        </section>
+      </div>
+    </article>
+  </main>
+</Base>
+
+<style>
+  .terms { min-height: 100svh; display: grid; justify-items: center; align-items: start; padding: var(--s12); background: var(--sky-soft); }
+  .card {
+    width: min(1120px, 100%); display: grid; gap: var(--s48);
+    padding: var(--s32) var(--s24); border-radius: var(--r-tile); background: var(--page);
+    box-shadow: var(--shadow-3);
+  }
+  .head { display: grid; justify-items: start; gap: var(--s24); align-content: start; }
+  h1 { font-size: var(--text-48); line-height: var(--lh-display); letter-spacing: var(--track-display); font-weight: var(--w-strong); color: var(--ink); }
+  .lede { font-size: var(--text-18); line-height: var(--lh-text); color: var(--ink-2); max-width: 34ch; }
+  .body { display: grid; gap: var(--s32); }
+  section { display: grid; gap: var(--s12); padding-top: var(--s32); border-top: 1px solid var(--line); }
+  section:first-child { padding-top: 0; border-top: 0; }
+  h2 { font-size: var(--text-20); line-height: var(--lh-snug); letter-spacing: var(--track-head); font-weight: var(--w-strong); color: var(--ink); }
+  section p { font-size: var(--text-16); line-height: var(--lh-text); color: var(--ink-2); max-width: 64ch; }
+  section a { color: var(--ink); text-underline-offset: 0.2em; }
+
+  @media (min-width: 960px) {
+    .terms { padding: var(--s48) var(--s24); }
+    .card { grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: var(--s96); padding: var(--s64); }
+    .head { position: sticky; top: var(--s64); align-self: start; }
+    .body { gap: var(--s48); }
+    section { padding-top: var(--s48); gap: var(--s16); }
+    h2 { font-size: var(--text-24); }
+    section p { font-size: var(--text-18); }
+  }
+</style>

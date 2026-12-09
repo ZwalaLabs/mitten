@@ -143,7 +143,14 @@ export function upstreamBody(
 				max_tokens: Math.min(Math.floor(asked ?? maxTokens), maxTokens),
 				reasoning: { effort: "none" },
 				// max_price keeps every routed host within the prices the hold assumes, so a hold is a real upper bound.
-				provider: { require_parameters: true, quantizations: QUANTIZATIONS, max_price: maxPrice },
+				// zdr and data_collection hold even if the OpenRouter account's privacy settings change: hosts see screen text.
+				provider: {
+					require_parameters: true,
+					quantizations: QUANTIZATIONS,
+					max_price: maxPrice,
+					zdr: true,
+					data_collection: "deny",
+				},
 			},
 		};
 	} catch (e) {

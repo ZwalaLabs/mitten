@@ -115,6 +115,12 @@ class MittenService : AccessibilityService() {
             "`phone ask \"Order <items> from <shop> for <total>, <payment>?\"`, then tap it again only if that prints approved"
         private const val NO_PAY_TAP = "error: not tapped: this pays by card, UPI or a wallet, which you must never do, even with the user's yes. " +
             "Stop and tell the user they must finish the payment themselves"
+        // AccessibilityNodeInfo.getSupplementalDescription (API 36) as AndroidX carries it on older SDKs: where Chrome puts a
+        // web radio's or checkbox's <label>, which it leaves out of the text.
+        private const val SUPPLEMENTAL = "androidx.view.accessibility.AccessibilityNodeInfoCompat.SUPPLEMENTAL_DESCRIPTION_KEY"
+        private const val NO_PAY_KEY = "error: not pressed: this may submit an order paid by card, UPI or a wallet, which you must never do, even with " +
+            "the user's yes; tap the field's own button instead, and if that would place the order, stop and tell the user to finish the payment themselves"
+        private const val MAX_CHOICE = 60
         private const val NO_ORDER_KEY = "error: not pressed: this may submit an order form; tap the field's own button instead, or get the order yes first"
         private const val SENT_NOTE = "; that sent the message. Don't send it again: read the conversation with phone screen to see it"
         private const val LINK_YES = "I need your yes to open a link. Tap Try again and I'll ask you first."
@@ -1562,10 +1568,18 @@ class MittenService : AccessibilityService() {
 
     private fun label(n: AccessibilityNodeInfo, max: Int = MAX_LABEL): String {
         if (n.isPassword) return "(password field)"
-        val raw = n.text?.takeIf { it.isNotEmpty() } ?: n.contentDescription ?: return ""
+        val raw = n.text?.takeIf { it.isNotEmpty() } ?: n.contentDescription ?: supplemental(n) ?: return ""
         val s = clip(raw.toString().replace(Regex("\\s+"), " ").trim(), max)
         return if (n.isEditable && n.isShowingHintText) "(hint) $s" else s
     }
+
+    // On Android 16 (API 36) AndroidX writes it to the platform's own field, which this compileSdk can't name, so it's read by reflection.
+    private fun supplemental(n: AccessibilityNodeInfo): String? {
+        val platform = if (Build.VERSION.SDK_INT >= 36) runCatching { supplementalGetter?.invoke(n) as CharSequence? }.getOrNull() else null
+        return (platform ?: n.extras?.getCharSequence(SUPPLEMENTAL))?.toString()?.takeIf { it.isNotBlank() }
+    }
+
+    private val supplementalGetter by lazy { runCatching { AccessibilityNodeInfo::class.java.getMethod("getSupplementalDescription") }.getOrNull() }
 
     private fun clip(s: String, max: Int = MAX_LABEL): String = if (s.length > max) s.substring(0, max) + "…" else s
 
@@ -1580,7 +1594,10 @@ class MittenService : AccessibilityService() {
         while (t != null) {
             if (t.isClickable) {
                 injected()
-                if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "tapped [$id]" + sent(send)
+                if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    tapped()
+                    return "tapped [$id]" + sent(send)
+                }
                 break
             }
             t = t.parent
@@ -1599,6 +1616,7 @@ class MittenService : AccessibilityService() {
             if (key?.startsWith("error") == true) return key!!
         }
         val out = gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 60, done, "error: tap failed")
+        if (out == done) tapped()
         return if (out == done) out + sent(key) else out
     }
 
@@ -1733,7 +1751,10 @@ class MittenService : AccessibilityService() {
         return null
     }
 
-    private fun tapGuard(n: AccessibilityNodeInfo?): String? = callGuard(n) ?: deleteGuard(n) ?: orderGuard(n)
+    private fun tapGuard(n: AccessibilityNodeInfo?): String? {
+        orderTap = null
+        return callGuard(n) ?: deleteGuard(n) ?: orderGuard(n)
+    }
 
     // The clickable a tap on n lands on, and its own short label: never a row's text or a field's contents.
     private fun tapLabels(n: AccessibilityNodeInfo): Pair<AccessibilityNodeInfo, List<String>> {
@@ -1757,9 +1778,9 @@ class MittenService : AccessibilityService() {
     }
 
     // The model placed orders and said "paid by card" without asking, so the final order or payment step needs a yes to a
-    // `phone ask` about the order in a task the user started; a one-time task, routine or rule may place a cash-on-delivery
-    // order unless the user turned on "ask before acting", but never pays without a yes. Card, UPI or a wallet is the user's
-    // to pay, yes or not.
+    // `phone ask` about the order. A routine whose order the user said yes to once may place it again in that app (and on
+    // that site, in a browser) without one, only with cash on delivery chosen on the page and "ask before acting" off (#214:
+    // "Place order" can charge a saved card). Card, UPI or a wallet is the user's to pay, yes or not.
     private fun orderGuard(tapped: AccessibilityNodeInfo?, name: String? = null): String? {
         val n = tapped ?: return null
         if (!Agent.running || n.isEditable) return null
@@ -1773,35 +1794,93 @@ class MittenService : AccessibilityService() {
         return orderRule(clicked, label)
     }
 
+    // A routine's approved order waiting for its tap to go through: the routine and the key its later runs may order under.
+    @Volatile
+    private var orderTap: Pair<String, String>? = null
+
     // label is all the control's text, so a pay step or a card beside "Place order" counts too.
     private fun orderRule(at: AccessibilityNodeInfo, label: String): String? {
         if (Gate.paysByMethod(label) || payMethodChosen(at)) {
             Log.i("mitten", "refused a card, UPI or wallet payment in ${at.packageName}")
             return NO_PAY_TAP
         }
-        if (orderAllowed(label)) return null
-        Log.i("mitten", "refused an order in ${at.packageName} without a yes")
+        val routine = routineRun()
+        if (Agent.orderApproved()) {
+            if (routine != null && !Prefs.askFirst(this) && Gate.placesOrder(label) && codChosen(at)) orderKeyOf(at)?.let { orderTap = routine to it }
+            return null
+        }
+        if (orderAllowed(label, at)) return null
+        Log.i("mitten", "refused an order in ${at.packageName} without a yes" + if (routine != null) " (routine $routine)" else "")
         return NO_ORDER_TAP
     }
 
-    private fun orderAllowed(label: String) = Agent.orderApproved() || (Agent.unattended() && !Prefs.askFirst(this) && Gate.placesOrder(label))
+    // Called once a tap went through, so a yes the tap then failed to act on is not remembered.
+    private fun tapped() {
+        orderTap?.let { (id, key) -> Schedules.approveOrder(this, id, key) }
+        orderTap = null
+    }
 
-    // A checked or selected choice in the control's window, off-screen too, that names card, UPI or a wallet and not cash
-    // or delivery ("Pay on delivery · UPI / Card accepted at doorstep" is cash). A web page's radio has no text of its own;
-    // its label is the text beside it.
-    private fun payMethodChosen(n: AccessibilityNodeInfo): Boolean {
+    private fun orderAllowed(label: String, at: AccessibilityNodeInfo): Boolean {
+        if (Agent.orderApproved()) return true
+        val id = routineRun() ?: return false
+        val key = orderKeyOf(at) ?: return false
+        return !Prefs.askFirst(this) && Gate.placesOrder(label) && Schedules.orderApproved(this, id, key) && codChosen(at)
+    }
+
+    // The app, and in a browser the site its address bar shows, so a yes on one shop's page isn't one for every site.
+    private fun orderKeyOf(at: AccessibilityNodeInfo): String? {
+        val pkg = at.packageName?.toString() ?: return null
+        if (pkg !in browsers()) return pkg
+        return Gate.site(browserBar(at, pkg))?.let { "$pkg/$it" }
+    }
+
+    // The address in the browser's own bar: a view of its own package, never a page's field (which could claim any site).
+    private fun browserBar(n: AccessibilityNodeInfo, pkg: String): String? {
+        val queue = ArrayDeque(listOfNotNull(windowRoot(n)))
+        var seen = 0
+        while (queue.isNotEmpty() && seen++ < 300) {
+            val x = queue.removeFirst()
+            if (x.className?.toString() == "android.webkit.WebView") continue
+            val id = x.viewIdResourceName
+            if (id != null && id.startsWith("$pkg:id/") && id.substringAfter(":id/").let { it in URL_BAR_IDS || URL_BAR_ID.containsMatchIn(it) }) {
+                x.text?.toString()?.takeIf { it.isNotBlank() && !x.isShowingHintText }?.let { return it }
+            }
+            for (i in 0 until x.childCount) x.getChild(i)?.let { queue.addLast(it) }
+        }
+        return null
+    }
+
+    // The id of the routine (a repeating schedule) this run is, or null for a task the user started, a one-time task or a rule.
+    private fun routineRun(): String? {
+        val id = Agent.origin?.takeIf { Agent.unattended() && it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN) ?: return null
+        return id.takeIf { Schedules.load(this).any { it.id == id && !it.once } }
+    }
+
+    // A checked or selected choice that names card, UPI or a wallet and isn't cash on delivery ("Pay on delivery · UPI / Card
+    // accepted at doorstep" is cash). Any checked or selected node counts here, since this only ever refuses.
+    private fun payMethodChosen(n: AccessibilityNodeInfo) = choices(n, strict = false).any(Gate::paidBy)
+
+    // Cash on delivery chosen: only a checked option or a selected control with a short label, never a selected banner or a
+    // text inside one, since this lets an order through.
+    private fun codChosen(n: AccessibilityNodeInfo) = choices(n, strict = true).any(Gate::cashOnDelivery)
+
+    // The words of each checked or selected choice in the control's window, off-screen too. A web page's radio has no text
+    // of its own: Chrome puts its <label> in the supplemental description, other pages leave it as the text beside it.
+    private fun choices(n: AccessibilityNodeInfo, strict: Boolean): List<List<String>> {
+        val out = ArrayList<List<String>>()
         val todo = ArrayDeque(listOfNotNull(windowRoot(n)))
         var seen = 0
         while (todo.isNotEmpty() && seen++ < 3000) {
             val x = todo.removeFirst()
-            if (x.isChecked || x.isSelected) {
-                val own = listOfNotNull(x.text?.toString(), x.contentDescription?.toString()).filter { it.isNotBlank() }
+            val chosen = if (strict) (x.isCheckable && x.isChecked) || (x.isSelected && x.isClickable) else x.isChecked || x.isSelected
+            if (chosen) {
+                val own = listOfNotNull(x.text?.toString(), x.contentDescription?.toString(), supplemental(x)).filter { it.isNotBlank() }
                 val words = own.ifEmpty { ArrayList<String>().also { collect(x, it, 0) } }.ifEmpty { listOfNotNull(beside(x)) }
-                if (Gate.paidBy(words)) return true
+                if (!strict || words.joinToString(" ").length <= MAX_CHOICE) out += words
             }
             for (i in 0 until x.childCount) x.getChild(i)?.let { todo.addLast(it) }
         }
-        return false
+        return out
     }
 
     // A radio's label sits after it when its row starts with a radio, before it otherwise.
@@ -1815,21 +1894,28 @@ class MittenService : AccessibilityService() {
     }
 
     // Enter in a form's field can submit the order its page shows, whichever key word ran it; a search box or a chat's
-    // message box can't.
+    // message box can't. Card, UPI or a wallet chosen beside an order step is refused even after a yes, as a tap would be.
     private fun orderKey(field: AccessibilityNodeInfo): String? {
-        if (!Agent.running || Agent.orderApproved()) return null
+        if (!Agent.running) return null
         val pkg = field.packageName?.toString()
         if (Gate.messagingApp(pkg, smsApp())) return null
         val hints = listOfNotNull(field.hintText?.toString(), field.viewIdResourceName, field.contentDescription?.toString())
         if (hints.any { it.contains("search", ignoreCase = true) }) return null
         val todo = ArrayDeque(listOfNotNull(windowRoot(field)))
         var seen = 0
+        var paid: Boolean? = null
         while (todo.isNotEmpty() && seen++ < 3000) {
             val x = todo.removeFirst()
             val label = if (x.isVisibleToUser && x.isClickable && !x.isEditable) listOfNotNull(x.text, x.contentDescription).joinToString(" · ") else ""
-            if (Gate.orderStep(label) != null && !orderAllowed(label)) {
-                Log.i("mitten", "refused a key in a field beside an order step in $pkg without a yes")
-                return NO_ORDER_KEY
+            if (Gate.orderStep(label) != null) {
+                if (Gate.paysByMethod(label) || (paid ?: payMethodChosen(x).also { paid = it })) {
+                    Log.i("mitten", "refused a key in a field beside a card, UPI or wallet payment in $pkg")
+                    return NO_PAY_KEY
+                }
+                if (!orderAllowed(label, x)) {
+                    Log.i("mitten", "refused a key in a field beside an order step in $pkg without a yes")
+                    return NO_ORDER_KEY
+                }
             }
             for (i in 0 until x.childCount) x.getChild(i)?.let { todo.addLast(it) }
         }

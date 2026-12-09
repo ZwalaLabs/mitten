@@ -1,3 +1,5 @@
+import { EARLY_CAP, EARLY_PAGES, type EarlyPage } from '../src/lib/early';
+
 type Statement = {
   bind(...values: unknown[]): Statement;
   run(): Promise<{ meta: { changes: number } }>;
@@ -14,7 +16,6 @@ interface Env {
   TURNSTILE_SECRET?: string;
 }
 
-const HN_CAP = 50;
 const HN_LINK_HOURS = 24;
 const HN_MAX_DOWNLOADS = 10;
 // Countries where Play Protect's enhanced fraud protection can block a sideloaded app that uses screen access.
@@ -125,7 +126,7 @@ function randomToken() {
 
 async function hnLeft(env: Env) {
   const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM hn_grants').first<{ n: number }>();
-  return Math.max(0, HN_CAP - (row?.n ?? 0));
+  return Math.max(0, EARLY_CAP - (row?.n ?? 0));
 }
 
 const profileLink = (value: unknown) => {
@@ -151,15 +152,16 @@ async function hnJoin(request: Request, env: Env) {
   const use = text(body.use, 400);
   const phone = text(body.phone, 80);
   const link = profileLink(body.link);
+  const from: EarlyPage = typeof body.from === 'string' && body.from in EARLY_PAGES ? (body.from as EarlyPage) : 'hn';
   if (!(await human(request, env, body.turnstile))) return json({ error: 'bot_check' }, 403);
 
   const country = (request as Request & { cf?: { country?: string } }).cf?.country ?? null;
   // An address already on the list keeps its details: knowing an address must not let anyone rewrite them.
   await env.DB.prepare(
     `INSERT INTO signups (email, edit_hash, country, source, link, phone, use_case, details_at)
-     VALUES (?, ?, ?, 'hn', ?, ?, ?, CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END) ON CONFLICT(email) DO NOTHING`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END) ON CONFLICT(email) DO NOTHING`,
   )
-    .bind(email, await sha256(crypto.randomUUID()), country, link, phone, use, use || phone || link ? 1 : 0)
+    .bind(email, await sha256(crypto.randomUUID()), country, from, link, phone, use, use || phone || link ? 1 : 0)
     .run();
 
   // An address that already has a link never gets a new one: knowing an address must not mint links or kill its owner's.
@@ -175,9 +177,9 @@ async function hnJoin(request: Request, env: Env) {
   const expires = new Date(Date.now() + HN_LINK_HOURS * 3_600_000).toISOString();
   // One statement, so D1's single writer makes the count check and the insert atomic: the cap can't be overshot.
   const granted = await env.DB.prepare(
-    'INSERT INTO hn_grants (email, token_hash, expires_at) SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM hn_grants) < ? ON CONFLICT(email) DO NOTHING',
+    'INSERT INTO hn_grants (email, token_hash, expires_at, source) SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM hn_grants) < ? ON CONFLICT(email) DO NOTHING',
   )
-    .bind(email, hash, expires, HN_CAP)
+    .bind(email, hash, expires, from, EARLY_CAP)
     .run();
   if (granted.meta.changes === 0) {
     const raced = await existing();
@@ -187,10 +189,15 @@ async function hnJoin(request: Request, env: Env) {
 }
 
 async function download(request: Request, env: Env, token: string) {
-  const expired = () => Response.redirect(new URL('/hn/?link=expired', request.url).toString(), 302);
-  if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) return expired();
+  if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) return Response.redirect(new URL('/hn/?link=expired', request.url).toString(), 302);
   const now = new Date().toISOString();
   const hash = await sha256(token);
+  // Send an expired link back to the page it came from.
+  const expired = async () => {
+    const grant = await env.DB.prepare('SELECT source FROM hn_grants WHERE token_hash = ?').bind(hash).first<{ source: string }>();
+    const page = grant && grant.source in EARLY_PAGES ? grant.source : 'hn';
+    return Response.redirect(new URL(`/${page}/?link=expired`, request.url).toString(), 302);
+  };
   const valid =
     request.method === 'HEAD'
       ? await env.DB.prepare('SELECT 1 AS ok FROM hn_grants WHERE token_hash = ? AND expires_at > ? AND downloads < ?')
@@ -264,7 +271,7 @@ export default {
       if (pathname === '/api/hn' && reading) {
         const country = (request as Request & { cf?: { country?: string } }).cf?.country;
         const pilot = country ? PLAY_PROTECT_PILOT.has(country) : null;
-        return json({ left: await hnLeft(env), cap: HN_CAP, version: env.APK_VERSION, pilot });
+        return json({ left: await hnLeft(env), cap: EARLY_CAP, version: env.APK_VERSION, pilot });
       }
       if (pathname === '/api/where' && reading) {
         // Country only, for site analytics: the project discards IPs, so PostHog can't look it up itself.

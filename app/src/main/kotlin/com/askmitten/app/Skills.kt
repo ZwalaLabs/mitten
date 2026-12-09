@@ -8,7 +8,7 @@ object Skills {
     const val BASICS = "android-basics"
     const val NOT_ON = "no skill by that name is on; use a name or package from the More skills list"
 
-    // AGENTS.md, the engine note and android-basics take 12.2k chars, 12.6k with "ask before acting" (2026-12-09); the index line
+    // AGENTS.md, the engine note and android-basics take 12.25k chars, 12.6k with "ask before acting" (2026-12-09); the index line
     // for each of the 12 catalogue skills adds 1.7k, so the brief peaks at about 14.3k. CAP keeps the 19.7k that held one full card
     // before the index-only brief, so about 37 more skills (~145 chars a line) fit before index lines start to drop.
     // Memories have their own budget outside CAP, so the whole brief stays under CAP + Memory.BUDGET.
@@ -79,11 +79,9 @@ object Skills {
 
     fun romFits(s: Skill) = romFits(s.meta["rom"], Build.MANUFACTURER, ::prop)
 
-    private val COLOROS = setOf("oppo", "realme", "oneplus")
-
     // `stock` cards describe the Pixel UI, so phones whose maker ships its own Settings and Messages never get them.
-    private val SKINNED = COLOROS + setOf(
-        "samsung", "xiaomi", "redmi", "poco", "vivo", "iqoo", "huawei", "honor", "meizu",
+    private val SKINNED = setOf(
+        "oppo", "realme", "oneplus", "samsung", "xiaomi", "redmi", "poco", "vivo", "iqoo", "huawei", "honor", "meizu",
         "tecno", "infinix", "itel", "transsion", "zte", "nubia", "lge", "lg", "lenovo",
     )
 
@@ -95,24 +93,14 @@ object Skills {
     // Makers report names such as "INFINIX MOBILITY LIMITED", so only the first word counts.
     private fun makerWord(maker: String) = maker.lowercase(Locale.ROOT).split(Regex("[^a-z0-9]+")).firstOrNull { it.isNotEmpty() }.orEmpty()
 
-    fun isColorOs(maker: String, prop: (String) -> String) =
-        makerWord(maker) in COLOROS || prop("ro.build.version.opporom").isNotEmpty() || prop("ro.build.version.oplusrom").isNotEmpty()
-
     fun romFits(rom: String?, maker: String, prop: (String) -> String = { "" }): Boolean = when (rom) {
-        "coloros" -> isColorOs(maker, prop)
         "stock" -> makerWord(maker) !in SKINNED && SKIN_PROPS.none { prop(it).isNotEmpty() }
         else -> true
     }
 
-    fun isColorOs() = isColorOs(Build.MANUFACTURER, ::prop)
-
     private fun prop(key: String): String = runCatching {
         Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, key) as String
     }.getOrDefault("")
-
-    fun colorOsVersion(): String? = if (!isColorOs()) null else prop("ro.build.version.opporom").removePrefix("V").ifEmpty { null }
-
-    fun checkedVersion(s: Skill): String? = Regex("ColorOS ([0-9.]+)").find(s.verifiedOn)?.groupValues?.get(1)
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 

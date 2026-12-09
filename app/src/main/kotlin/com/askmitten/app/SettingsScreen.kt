@@ -126,6 +126,8 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
                 setOnClickListener { app.push(MittenActivity.Page.PRIVACY) }
                 pressable()
             },
+            linkRow("privacy policy", "https://askmitten.com/privacy/"),
+            linkRow("terms", "https://askmitten.com/terms/"),
             installRow(),
             c.groupRow(null, "version", "", trailing = c.text(Type.text16, version(), Look.soft)),
         )))
@@ -165,6 +167,11 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             }
             pressable()
         }
+    }
+
+    private fun linkRow(title: String, url: String): View = c.groupRow(null, title, "askmitten.com", trailing = c.chevron()).apply {
+        setOnClickListener { runCatching { c.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } }
+        pressable()
     }
 
     private fun version() = runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull().orEmpty()

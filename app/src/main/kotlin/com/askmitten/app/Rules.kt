@@ -144,16 +144,17 @@ object Rules {
             "(Mitten's settings, \"read notifications\"); your reply must say that.\n"
 
     // "Its task starts by itself" read as "without your approval" once (evals sales-04), but a run nobody started still asks
-    // before a call and before paying, so saving a rule, routine or one-time task hands the reply the truth to repeat. Only a
-    // hint: "tell me to call the dentist" mentions a call without making one, and only the model can tell.
-    fun promise(ctx: Context, task: String): String {
+    // before a call, before paying and before ordering (a routine only until the user says yes to its order once), so saving
+    // a rule, routine or one-time task hands the reply the truth to repeat. Only a hint: "tell me to call the dentist" mentions
+    // a call without making one, and only the model can tell.
+    fun promise(ctx: Context, task: String, routine: Boolean = false): String {
         val ask = Prefs.askFirst(ctx)
         return listOfNotNull(
             if (CALLS.containsMatchIn(task)) "calls someone" to "I'll ask you before calling" else null,
             if (PAYS.containsMatchIn(task)) "pays or sends money" to "I'll ask you before paying; card, UPI and wallet payments are yours to finish" else null,
             // A delete nobody can answer ends the run, and Try again asks the user then.
             if (DELETES.containsMatchIn(task)) "deletes something" to (if (ask) "I'll check with you before deleting" else "I'll check with you before deleting files, photos or several things") else null,
-            if (ORDERS.containsMatchIn(task)) "orders or buys something" to (if (ask) "I'll ask you before ordering" else "I'll only order cash on delivery, without asking") else null,
+            if (ORDERS.containsMatchIn(task)) "orders or buys something" to (if (ask || !routine) "I'll ask you before ordering" else "I'll ask you the first time it orders; after your yes, I'll order there again cash on delivery without asking") else null,
         ).joinToString("") { (does, line) -> "if this task itself $does, your reply must say: $line.\n" }
     }
 

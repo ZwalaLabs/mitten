@@ -144,6 +144,8 @@ it("rebuilds the request with the pinned model and routing, and refuses OpenRout
 			require_parameters: true,
 			quantizations: QUANTIZATIONS,
 			max_price: { prompt: 1, completion: 4 },
+			zdr: true,
+			data_collection: "deny",
 		},
 	});
 	const user = { role: "user", content: "hi" };

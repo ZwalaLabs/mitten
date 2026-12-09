@@ -1,0 +1,1 @@
+ALTER TABLE hn_grants ADD COLUMN source TEXT NOT NULL DEFAULT 'hn';
