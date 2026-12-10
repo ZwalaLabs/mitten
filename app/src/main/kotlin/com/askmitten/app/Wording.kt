@@ -15,6 +15,9 @@ import java.util.Locale
 
 // Words for one-time tasks, routines and rules, and the clock and day words the screens share.
 object Wording {
+    // The label Android's settings lists show for this build (app_name); with both installed, "Mitten" alone points at the other one.
+    val APP = if (BuildConfig.DEBUG) "Mitten Dev" else "Mitten"
+
     enum class Tone { PLAIN, GOOD, EMBER }
 
     private val WEEKDAYS = setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY)
@@ -83,7 +86,7 @@ object Wording {
 
     fun tone(title: String) = when (title) {
         "Done" -> Tone.GOOD
-        "Didn't finish" -> Tone.EMBER
+        "Didn't finish", Agent.TURN -> Tone.EMBER
         else -> Tone.PLAIN
     }
 
@@ -96,6 +99,7 @@ object Wording {
         return when (last.title) {
             "Done" -> listOfNotNull("done today", next).joinToString(" · ") to Tone.GOOD
             "Didn't finish" -> "couldn't do it today" to Tone.EMBER
+            Agent.TURN -> "your turn today" to Tone.EMBER
             "Stopped" -> listOfNotNull("stopped today", next).joinToString(" · ") to Tone.PLAIN
             "Skipped" -> listOfNotNull("skipped today", next).joinToString(" · ") to Tone.PLAIN
             else -> listOfNotNull("missed today", next).joinToString(" · ") to Tone.PLAIN

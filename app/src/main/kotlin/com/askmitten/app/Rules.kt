@@ -93,10 +93,12 @@ object Rules {
     // Rules bind to a package, not a label: any app can call itself "WhatsApp", but it cannot take WhatsApp's package name.
     private fun resolve(ctx: Context, app: String): Pair<String, String>? {
         if (app.equals("any", true)) return "any" to "*"
-        if ('.' in app && ' ' !in app && runCatching { ctx.packageManager.getPackageInfo(app, 0) }.isSuccess) return app to app
+        // NotifReader never reads either Mitten's notifications, so a rule on one could never fire.
+        if ('.' in app && ' ' !in app && runCatching { ctx.packageManager.getPackageInfo(app, 0) }.isSuccess) return if (Gate.mitten(app)) null else app to app
         val pm = ctx.packageManager
         val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
             .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+            .filter { !Gate.mitten(it.second) }
         return apps.filter { it.first.equals(app, true) }.singleOrNull()
             ?: apps.filter { it.first.contains(app, true) }.singleOrNull()
     }
@@ -317,6 +319,8 @@ object Rules {
     // notification, whose title then names the sender. In a group chat the title is the group, so the sender decides.
     @Synchronized
     fun check(ctx: Context, pkg: String, app: String, title: String, text: String, sender: String? = null) {
+        // A condition check sends the notification to the model, which needs the same consent as a task.
+        if (!Setup.consented(ctx)) return
         val now = System.currentTimeMillis()
         val name = clean(app)
         val who = sender ?: title
@@ -522,8 +526,8 @@ object Rules {
             main.postDelayed({ synchronized(this) { if (pending[o]?.token == token) start(ctx, o) } }, HALT_RETRY_MS)
             return keepAwake(ctx)
         }
-        // An answer being read out finishes first; its end calls ended() as a run's end does.
-        if (Agent.running || SelfSetup.running || Speaker.speaking) {
+        // An answer being read out, or a hand-back's hold, finishes first; its end calls ended() as a run's end does.
+        if (Agent.running || SelfSetup.running || Speaker.speaking || Agent.held()) {
             p.state = State.IDLE
             return keepAwake(ctx)
         }
@@ -580,8 +584,8 @@ object Rules {
         }
         Agent.woke(o)
         val r = byOrigin(ctx, o) ?: return drop(ctx, o)
-        // An answer being read out finishes first; its end calls ended() as a run's end does.
-        if (Agent.running || SelfSetup.running || Speaker.speaking) {
+        // An answer being read out, or a hand-back's hold, finishes first; its end calls ended() as a run's end does.
+        if (Agent.running || SelfSetup.running || Speaker.speaking || Agent.held()) {
             p.state = State.IDLE
             return keepAwake(ctx)
         }

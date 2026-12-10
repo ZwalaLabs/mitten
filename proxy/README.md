@@ -57,10 +57,10 @@ To point a debug build on the emulator at it, without touching `files/model-key`
 ```sh
 export ANDROID_SERIAL=emulator-5554
 adb reverse tcp:8787 tcp:8787
-echo 'http://127.0.0.1:8787/v1' | adb shell "run-as com.askmitten.app sh -c 'cat > files/proxy-base-url'"
+echo 'http://127.0.0.1:8787/v1' | adb shell "run-as com.askmitten.app.dev sh -c 'cat > files/proxy-base-url'"
 echo '[{"text":"hello via the proxy","cost":0.1}]' > /tmp/fake/plan.json
 # ask something in the sheet; the second $0.10 answer is the last before "You've used today's free allowance" (dev cap: $0.20)
-adb shell run-as com.askmitten.app rm -f files/proxy-base-url files/install-token
+adb shell run-as com.askmitten.app.dev rm -f files/proxy-base-url files/install-token
 adb reverse --remove tcp:8787
 ```
 

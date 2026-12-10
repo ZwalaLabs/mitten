@@ -4,6 +4,8 @@ import java.net.URLDecoder
 
 object Gate {
     const val OWN = "com.askmitten.app"
+    // Both the release app and Mitten Dev (OWN.dev) are Mitten, whichever of them is running.
+    fun mitten(pkg: String?) = pkg != null && (pkg == OWN || pkg.startsWith("$OWN."))
     private const val TERMUX = "com.termux"
     const val OFF_LIMITS = "error: Mitten's own screens are off limits; use phone home or phone open <app>, and leave Mitten's own settings to the user"
     const val TERMUX_OFF = "error: Termux is off limits; use phone home or phone open to continue"
@@ -359,6 +361,117 @@ object Gate {
     // A chosen option's texts name card, UPI or a wallet, and none says cash or delivery.
     fun paidBy(texts: List<String>) = texts.none(::onDelivery) && texts.any { PAY_METHOD.containsMatchIn(it) }
 
+    // UPI, wallet and bank apps, where a pay, send or transfer step moves the user's own money.
+    private val MONEY_APPS = setOf(
+        "com.google.android.apps.nbu.paisa.user", "com.phonepe.app", "net.one97.paytm", "in.org.npci.upiapp", "com.mobikwik_new",
+        "com.freecharge.android", "com.dreamplug.androidapp", "money.super.payments", "com.snapwork.hdfc", "com.sbi.lotusintouch",
+        "com.axis.mobile", "com.paypal.android.p2pmobile", "com.venmo", "com.squareup.cash", "com.revolut.revolut",
+        "com.transferwise.android", "com.safaricom.mpesa.lifestyle", "com.samsung.android.spay", "com.chase.sig.android",
+        "com.zellepay.zelle", "com.infonow.bofa", "com.wf.wellsfargomobile", "co.uk.getmondo", "com.nu.production",
+        "com.mercadopago.wallet", "com.eg.android.AlipayGphone",
+    )
+    // "pay" only ends a part (zellepay, gpay, samsungpay); as a start it would catch payday or paysage games.
+    private val MONEY_PART = Regex("bank|wallet|^upi|upiapp|mpesa|^momo$|paytm|phonepe|pay$")
+
+    fun moneyApp(pkg: String?) = pkg != null && (pkg in MONEY_APPS || pkg.lowercase().split('.').any { MONEY_PART.containsMatchIn(it) })
+
+    // In a money app its send or transfer button counts too: "Send", "Send ₹500", "Transfer now", PayPal's "Send Payment
+    // Now". A bare "Transfer" or "Send money" tile only opens that flow.
+    private val MONEY_STEP = Regex("^(?:send(?: now)?|send (?:payment|money) now|transfer now|confirm (?:and )?(?:send|transfer)|proceed (?:to (?:send|transfer)|securely)|pay securely)$")
+    private val MONEY_SEND = Regex("^(?:send|transfer)(?: money)?$")
+
+    fun moneyStep(label: String) = parts(label).any { p ->
+        val w = stepWords(p)
+        w.isNotEmpty() && w.length <= MAX_BUTTON && (ORDER_TAP.matches(w) || MONEY_STEP.matches(w) || MONEY_SEND.matches(w) && PRICE.containsMatchIn(p))
+    }
+
+    private val SHOWN_PRICE = Regex(
+        "[₹₦\$€£]\\s*\\d[\\d,]*(?:\\.\\d+)?|\\b(?:rs\\.?|inr|ksh\\.?|kes|ugx|tzs|ngn|zar|usd|eur|gbp)\\s*\\d[\\d,]*(?:\\.\\d+)?",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TOTAL = Regex("\\b(?:total|to pay|amount payable|payable)\\b", RegexOption.IGNORE_CASE)
+    private val PART_TOTAL = Regex("\\b(?:items?|cart|bag)\\s+total|\\btotal\\s+(?:mrp|savings?|saved|discounts?|items?|tax(?:es)?)\\b", RegexOption.IGNORE_CASE)
+
+    // The order's total from a window's texts: "Total: KSh 8,050", or "To pay" with "₹349" as the next text. A bill lists
+    // "Item Total" or "Total MRP" above it.
+    fun total(texts: List<String>): String? {
+        for ((i, t) in texts.withIndex()) {
+            if (!TOTAL.containsMatchIn(t) || PART_TOTAL.containsMatchIn(t)) continue
+            (SHOWN_PRICE.find(t) ?: texts.getOrNull(i + 1)?.let { SHOWN_PRICE.find(it) })?.let { return it.value.trim() }
+        }
+        return null
+    }
+
+    // The card, UPI or wallet a text names, whole when it is only that ("Visa •••• 4242", "Debit card"), else the word ("UPI").
+    private fun methodName(s: String): String? {
+        if (onDelivery(s)) return null
+        val m = PAY_METHOD.find(s) ?: return null
+        val whole = s.trim().replace(Regex("\\s+"), " ")
+        return if (whole.length <= MAX_BUTTON && onlyPayMethod(whole) && !isStep(whole)) whole else m.value
+    }
+
+    // What the user has left to do when a run stops at a payment step: label is the step's text, chosen the texts of a
+    // chosen payment option, total the order's total for a step that doesn't show one.
+    fun payTurn(label: String, chosen: List<String>, total: String?, app: String): String {
+        val amount = SHOWN_PRICE.find(label)?.value?.trim() ?: total
+        val method = (parts(label) + chosen).firstNotNullOfOrNull(::methodName)
+        val what = if (amount == null && method == null) "finish the payment"
+            else "pay" + (amount?.let { " $it" } ?: "") + (method?.let { " by $it" } ?: "")
+        return turn(what, app)
+    }
+
+    fun turn(what: String, app: String) = "Your turn: $what in $app."
+
+    // A field only the user fills, by its hint, id or description, or a password-type PIN field. A postal "PIN
+    // code" isn't a PIN, nor is a passport's expiry or an Aadhaar, PAN or loyalty card's number a payment card's. One-time
+    // codes and a bare "security code" count only in a money app, since elsewhere the user's task may allow one.
+    private val CARD_FIELD = Regex("\\bcvv|\\bcvc|\\bcard ?(?:number|no\\b)|\\bcard (?:security|verification) code|(?<!/ ?)(?<!\\w)mm ?/ ?yy(?!yy)|valid (?:thru|till)|\\bcard.*expir|expir.*\\bcard", RegexOption.IGNORE_CASE)
+    private val OTHER_CARD = Regex("\\b(?:aadhaa?r|pan|library|member(?:ship)?|gift|loyalty|rewards?|ration|voter|id|nectar|club|student|metro|health|insurance)\\s*card\\b", RegexOption.IGNORE_CASE)
+    private val PIN_FIELD = Regex("\\b(?:upi ?|m-?|t-?)?pin\\b(?!\\s*-?\\s*code)|passcode", RegexOption.IGNORE_CASE)
+    private val CODE_FIELD = Regex("\\botp\\b|one[- ]time (?:password|code)|verification code", RegexOption.IGNORE_CASE)
+
+    fun secretField(hints: List<String>, id: String?, money: Boolean, password: Boolean): String? {
+        val shown = hints.joinToString(" · ") { it.replace('_', ' ') }
+        val all = listOfNotNull(shown, id?.replace('_', ' ')).joinToString(" · ")
+        if (!OTHER_CARD.containsMatchIn(all) && (CARD_FIELD.containsMatchIn(all) || money && all.contains("security code", ignoreCase = true))) return "your card details"
+        // Elsewhere a meeting passcode, a pin_code id or a Pinterest pin is no secret unless the field hides what's typed.
+        val pin = PIN_FIELD.find(if (money) all else shown)?.let { secretName(it.value) }
+        if (pin != null && (money || password || pin == "your UPI PIN")) return pin
+        return if (money && CODE_FIELD.containsMatchIn(all)) "the one-time code" else null
+    }
+
+    // A screen asking for what only the user knows: "ENTER 6-DIGIT UPI PIN", "Enter your Cash PIN", "Enter MPIN", "Enter OTP".
+    // Only a short text that isn't a warning ("Never enter your UPI PIN to receive money") or a postal "PIN code" counts.
+    // Outside a money app only a UPI PIN does (WhatsApp Pay), since a PIN pad's digits are buttons no field check sees.
+    private val SECRET_PROMPT = Regex(
+        "\\b(?:enter|confirm|re-?enter|type)\\s+(?:your\\s+|the\\s+)?(?:\\d[- ]digit\\s+)?(?:[\\w-]+\\s+){0,2}?" +
+            "(upi ?pin|m-?pin|t-?pin|pin(?!\\s*-?\\s*code)|passcode|password|otp|one[- ]time password)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val NOT_ASKED = Regex("\\b(?:never|don['’]?t|do not|doesn['’]?t|only|no need)\\b", RegexOption.IGNORE_CASE)
+    private const val MAX_PROMPT = 60
+    private val PROMPT_END = Regex("[\\s.:!]*")
+
+    // Outside a money app the prompt must be the whole text, so a chat bubble or page sentence mentioning a UPI PIN isn't one.
+    fun secretPrompt(texts: List<String>, money: Boolean): String? = texts.flatMap { it.split(" · ") }.firstNotNullOfOrNull { t ->
+        val m = SECRET_PROMPT.find(t)?.takeIf {
+            t.length <= MAX_PROMPT && !NOT_ASKED.containsMatchIn(t) &&
+                (money || t.substring(0, it.range.first).isBlank() && PROMPT_END.matches(t.substring(it.range.last + 1)))
+        }
+        val w = m?.groupValues?.get(1)?.lowercase() ?: return@firstNotNullOfOrNull null
+        secretName(w).takeIf { money || it == "your UPI PIN" }
+    }
+
+    private fun secretName(raw: String): String {
+        val w = raw.lowercase().replace(Regex("[\\s-]"), "")
+        return when {
+            w == "password" || w == "passcode" -> "your $w"
+            w == "otp" || w.startsWith("onetime") -> "the one-time code"
+            w == "upipin" -> "your UPI PIN"
+            else -> "your ${w.uppercase()}"
+        }
+    }
+
     // A chosen option's texts say paying cash on delivery ("Cash on delivery", "COD", "कैश ऑन डिलीवरी", or just "Cash"), and
     // none offers it ("COD available") or says it's unavailable.
     fun cashOnDelivery(texts: List<String>) =
@@ -476,7 +589,7 @@ object Gate {
         "com.sec.android.app.camera", "com.huawei.camera", OWN,
     )
 
-    fun safeScreen(pkg: String?) = pkg != null && pkg in SAFE_SCREENS
+    fun safeScreen(pkg: String?) = pkg != null && (pkg in SAFE_SCREENS || mitten(pkg))
 
     fun messagingApp(pkg: String?, sms: String? = null) = pkg != null && (pkg in MESSAGING || pkg == sms)
 
@@ -729,7 +842,7 @@ object Gate {
     fun offLimits(pkg: String?): String? = when {
         pkg == null -> null
         // The slide stops a stray tap, not an injected swipe: this check is what keeps the agent from approving its own question.
-        pkg == OWN -> OFF_LIMITS
+        mitten(pkg) -> OFF_LIMITS
         pkg == TERMUX || pkg.startsWith("$TERMUX.") -> TERMUX_OFF
         else -> null
     }

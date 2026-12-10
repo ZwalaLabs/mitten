@@ -73,6 +73,7 @@ class MittenActivity : Activity() {
             // A new install opens on setup, and so does each fresh start until it is finished, at the step left off.
             if (asked != null) stack.add(asked) else if (Setup.unfinished(this)) stack.add(Entry(Page.SETUP))
         }
+        askConsent()
         show(0)
     }
 
@@ -113,11 +114,19 @@ class MittenActivity : Activity() {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        val entry = trusted(intent) ?: return
-        stack.clear()
-        stack.add(Entry(Page.HOME))
-        if (entry.page != Page.HOME) stack.add(entry)
+        val entry = trusted(intent)
+        if (entry != null) {
+            stack.clear()
+            stack.add(Entry(Page.HOME))
+            if (entry.page != Page.HOME) stack.add(entry)
+        } else if (Setup.consented(this) || stack.last().page == Page.SETUP) return
+        askConsent()
         show(0)
+    }
+
+    // Whatever page was asked for, the consent screen sits on top of it until the user agrees.
+    private fun askConsent() {
+        if (!Setup.consented(this) && stack.last().page != Page.SETUP) stack.add(Entry(Page.SETUP))
     }
 
     override fun onStart() {

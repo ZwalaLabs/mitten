@@ -15,7 +15,7 @@ TERMUX_TAG="v0.118.3"
 TERMUX_APK="termux-app_${TERMUX_TAG}+github-debug_arm64-v8a.apk"
 TERMUX_SUMS="termux-app_${TERMUX_TAG}+github-debug_sha256sums"
 PI_VERSION="1.8.0"
-PKG=com.askmitten.app
+PKG=com.askmitten.app.dev
 
 case "$SERIAL" in emulator-[0-9]*) ;; *) echo "refusing: EMU_SERIAL=$SERIAL is not an emulator serial" >&2; exit 1 ;; esac
 export ANDROID_SERIAL="$SERIAL"
@@ -153,14 +153,14 @@ EOF
 }
 
 grant_services() {
-  local acc="$PKG/$PKG.MittenService" cur
+  local acc="$PKG/com.askmitten.app.MittenService" cur
   cur=$(a shell settings get secure enabled_accessibility_services | tr -d '\r')
   case ":$cur:" in *":$acc:"*) ;; *)
     if [ -z "$cur" ] || [ "$cur" = null ]; then cur="$acc"; else cur="$cur:$acc"; fi
     a shell settings put secure enabled_accessibility_services "$cur" ;;
   esac
   a shell settings put secure accessibility_enabled 1
-  a shell cmd notification allow_listener "$PKG/$PKG.NotifReader"
+  a shell cmd notification allow_listener "$PKG/com.askmitten.app.NotifReader"
   a shell cmd role add-role-holder android.app.role.ASSISTANT "$PKG"
   # Long-press power opens the default assistant (5 = LONG_PRESS_POWER_ASSISTANT) instead of the power menu.
   a shell settings put global power_button_long_press 5

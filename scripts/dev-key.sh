@@ -6,7 +6,7 @@
 set -euo pipefail
 set +x
 : "${ANDROID_SERIAL:?set ANDROID_SERIAL to the target device (see adb devices)}"
-PKG=com.askmitten.app
+PKG=com.askmitten.app.dev
 as_app() { adb -s "$ANDROID_SERIAL" shell "run-as $PKG sh -c '$1'"; }
 
 adb -s "$ANDROID_SERIAL" get-state >/dev/null || { echo "$ANDROID_SERIAL is not connected" >&2; exit 1; }

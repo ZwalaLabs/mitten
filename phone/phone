@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Reads and drives the phone's screen through the Mitten accessibility service.
+# Reads and drives the phone's screen through Mitten Dev's accessibility service; only debug builds run the Termux engine, on port 8766.
 TOKEN=$(cat "$HOME/.phone_token" 2>/dev/null)
-call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -H "X-Phone: 5" -G "http://127.0.0.1:8765/$1" "${@:2}" || echo "error: Mitten is not reachable; is Mitten on in Accessibility settings?"; }
+call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -H "X-Phone: 5" -G "http://127.0.0.1:8766/$1" "${@:2}" || echo "error: Mitten Dev is not reachable; is Mitten Dev on in Accessibility settings?"; }
 case "${1:-}" in
   screen|apps|brief|ping) call "$1" ;;
   skill) call skill --data-urlencode "name=${2:-}" ;;

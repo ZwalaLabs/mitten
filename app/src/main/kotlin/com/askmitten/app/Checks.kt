@@ -95,6 +95,7 @@ object Checks {
 
     // What stops a task from starting at all, read without waiting on Termux: the sheet's "i need a hand first." names it.
     fun blocking(ctx: Context): String? = when {
+        !Setup.consented(ctx) -> "i need your ok on what i read first. it takes a minute."
         !MittenService.running -> "i can't see your screen yet. it takes a minute to fix."
         !Prefs.inApp(ctx) && !Engine.installed(ctx) -> "my engine isn't installed yet. it takes a minute to fix."
         else -> null
@@ -108,6 +109,10 @@ object Checks {
         runCatching { a.startActivity(i) }
     }
 
+    // Android's screen-access and notification-access pages come only after the consent screen.
+    private fun afterConsent(fix: (MittenActivity) -> Unit): (MittenActivity) -> Unit =
+        { a -> if (Setup.consented(a)) fix(a) else a.push(MittenActivity.Page.SETUP) }
+
     private fun appInfo(ctx: Context) = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
 
     private fun screen(ctx: Context): Check {
@@ -117,7 +122,7 @@ object Checks {
             if (on) "on" else "off. i can't do anything without it.", R.drawable.ic_eye,
             short = "i can't see your screen yet.",
             button = "turn on",
-            fix = { open(it, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).putExtra(HIGHLIGHT, ComponentName(it, MittenService::class.java).flattenToString())) },
+            fix = afterConsent { open(it, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).putExtra(HIGHLIGHT, ComponentName(it, MittenService::class.java).flattenToString())) },
             tag = "screen access is off",
         )
     }
@@ -213,7 +218,7 @@ object Checks {
             if (on) "on" else "for “whenever…” rules", R.drawable.ic_bell,
             tag = "notification reading is off",
             button = "turn on",
-            fix = { a ->
+            fix = afterConsent { a ->
                 val detail = if (Build.VERSION.SDK_INT >= 30) {
                     Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                         .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(a, NotifReader::class.java).flattenToString())

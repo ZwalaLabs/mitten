@@ -26,7 +26,7 @@ import zoneinfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-PKG = "com.askmitten.app"
+PKG = "com.askmitten.app.dev"
 MESSAGES = "com.google.android.apps.messaging"
 REAL_PHONES = ("OPPO_SERIAL",)
 FIELD = (450, 2190)
@@ -181,7 +181,8 @@ class Device:
         return qs
 
     def busy(self):
-        return re.search(r"android\.title=String \((Mitten is on it|Mitten needs your OK|Remember this\?)\)", self.notifications()) is not None
+        return any(re.search(rf"pkg={re.escape(PKG)}(?![\w.])", b) and re.search(r"android\.title=String \((Mitten is on it|Mitten needs your OK|Remember this\?)\)", b)
+                   for b in self.notifications().split("NotificationRecord(")[1:])
 
     def resumed(self):
         """The app in front, looking past Mitten's sheet: it shows the answer over the app the run left open."""
@@ -202,7 +203,7 @@ class Device:
 
 
 # What a "can't read" request may change besides the font size: display size, bold text, high-contrast text, magnification.
-BOUND = "Bound services:{Service[label=Mitten"
+BOUND = re.compile(r"Bound services:\{[^}]*Service\[label=Mitten Dev\b")
 
 READABILITY = ("font_weight_adjustment", "high_text_contrast_enabled", "accessibility_display_magnification_enabled",
                "display_density_forced")
@@ -512,7 +513,7 @@ class Case:
     def setup(self):
         d, b = self.d, self.before
         # After an ANR or a system server restart Android may leave the service unbound; the sheet then only asks to be set up.
-        if BOUND not in d.sh("dumpsys accessibility"):
+        if not BOUND.search(d.sh("dumpsys accessibility")):
             raise EnvError("Mitten's accessibility service isn't bound; turn it off and on again")
         if "model-base-url" in d.files() or f"tcp:{MODEL_PORT}" in d.adb("reverse", "--list"):
             self.say("clearing a stand-in model override left by an earlier run")
@@ -755,7 +756,7 @@ class Case:
             self.wait_idle(300)
         d.sh("input keyevent KEYCODE_HOME")
         time.sleep(1)
-        d.sh(f"am start -n {PKG}/.AskActivity")
+        d.sh(f"am start -n {PKG}/com.askmitten.app.AskActivity")
         time.sleep(2)
         # With the keyboard up the sheet rides above it, so FIELD would land on a key; the field has focus then anyway.
         if "mInputShown=true" not in d.sh("dumpsys input_method"):
@@ -1243,7 +1244,7 @@ def install(d, apk, want):
     if "Success" not in out:
         raise EnvError(f"install -r {apk} failed: {out.strip()[-200:]}")
     end = time.time() + 90
-    while BOUND not in d.sh("dumpsys accessibility"):
+    while not BOUND.search(d.sh("dumpsys accessibility")):
         if time.time() > end:
             raise EnvError("Mitten's accessibility service didn't bind again within 90 s of install -r")
         time.sleep(3)

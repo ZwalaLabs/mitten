@@ -29,7 +29,7 @@ import kotlin.concurrent.thread
 
 class MittenService : AccessibilityService() {
     companion object {
-        const val PORT = 8765
+        const val PORT = BuildConfig.PORT
         private const val WAITING = "error: waiting for the user's answer"
         private const val MAX_TASK = 200
         private val QUOTED = Regex("\"[^\"]*\"|“[^”]*”")
@@ -47,7 +47,7 @@ class MittenService : AccessibilityService() {
         // Nobody touches the phone during a scheduled run, so without this the screen would time out and lock mid-task.
         // The in-app loop's way in: the same run-key gate and router as a localhost request from phone, without the HTTP hop.
         fun call(path: String, pairs: List<Pair<String, String>>, runKey: String): String {
-            val svc = instance ?: return "error: Mitten is not reachable; is Mitten on in Accessibility settings?"
+            val svc = instance ?: return "error: Mitten is not reachable; is ${Wording.APP} on in Accessibility settings?"
             return try {
                 svc.gated(path, pairs.toMap(), pairs, runKey, keyed = true)
             } catch (e: RuntimeException) {
@@ -64,6 +64,12 @@ class MittenService : AccessibilityService() {
             }
             svc.main.post { svc.hangUpFromNotice() }
         }
+
+        // The app the user was last in, never Mitten, the system UI or the keyboard; its windows stay unlisted under the open sheet.
+        fun appBehind(): String? = instance?.lastApp
+
+        // The app on screen a hand-back reopens, as handOver picks it.
+        fun turnApp(): String? = instance?.let { svc -> svc.turnApp(runCatching { svc.topApp()?.packageName?.toString() }.getOrNull() ?: svc.lastApp) }
 
         fun keyboardShown(): Boolean = instance?.let { svc ->
             runCatching { svc.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } }.getOrDefault(false)
@@ -113,13 +119,17 @@ class MittenService : AccessibilityService() {
             "one yes covers the rest of this task's deletes"
         private const val NO_ORDER_TAP = "error: not tapped: this places an order or pays, which needs the user's yes first: run " +
             "`phone ask \"Order <items> from <shop> for <total>, <payment>?\"`, then tap it again only if that prints approved"
-        private const val NO_PAY_TAP = "error: not tapped: this pays by card, UPI or a wallet, which you must never do, even with the user's yes. " +
-            "Stop and tell the user they must finish the payment themselves"
+        private const val HANDED_BACK = "error: not done, and the task has ended: only the user may do this step. Mitten left this screen open " +
+            "for them and told them: "
+        // A money app that shows nothing readable this long, over this many reads, is hiding its screen from Mitten, as banking
+        // and payment apps do; a splash or loader can stay blank through a model turn and a `phone wait 2`.
+        private const val HIDDEN_MS = 8_000L
+        private const val HIDDEN_READS = 3
         // AccessibilityNodeInfo.getSupplementalDescription (API 36) as AndroidX carries it on older SDKs: where Chrome puts a
         // web radio's or checkbox's <label>, which it leaves out of the text.
         private const val SUPPLEMENTAL = "androidx.view.accessibility.AccessibilityNodeInfoCompat.SUPPLEMENTAL_DESCRIPTION_KEY"
-        private const val NO_PAY_KEY = "error: not pressed: this may submit an order paid by card, UPI or a wallet, which you must never do, even with " +
-            "the user's yes; tap the field's own button instead, and if that would place the order, stop and tell the user to finish the payment themselves"
+        private const val NO_PAY_KEY = "error: not pressed: this may submit an order paid by card, UPI or a wallet; tap the field's own button " +
+            "instead, and if that would pay, stop and tell the user to finish the payment themselves"
         private const val MAX_CHOICE = 60
         private const val NO_ORDER_KEY = "error: not pressed: this may submit an order form; tap the field's own button instead, or get the order yes first"
         private const val SENT_NOTE = "; that sent the message. Don't send it again: read the conversation with phone screen to see it"
@@ -133,6 +143,8 @@ class MittenService : AccessibilityService() {
             "com.UCMobile.intl", "com.vivaldi.browser", "com.kiwibrowser.browser", "com.yandex.browser", "com.huawei.browser",
         )
         private const val SYSTEM_UI = "com.android.systemui"
+        private const val NOTHING_READABLE = "(no readable elements. If it stays empty after phone wait 2, the app may be hiding this screen from " +
+            "Mitten, as banking and payment apps do: then stop, and tell the user it's their turn on this screen)"
 
         // Package parts that name a domain or a platform, never one app.
         private val NOT_BRANDS = setOf(
@@ -210,6 +222,17 @@ class MittenService : AccessibilityService() {
     // Set when this run pulls the shade down with notifications or quicksettings; a screen without the shade clears it.
     @Volatile private var shadeOpened = false
 
+    // A step only the user may do, met under the nodes lock: what they're told, the app it's in and the run's log id, so it
+    // never outlives its run. route ends the run with it.
+    @Volatile private var handBack: Triple<String, String?, String?>? = null
+
+    // A money app showing nothing readable: its package, the run, since when and how many reads.
+    private class Blank(val pkg: String, val run: String?, val since: Long, var reads: Int = 1)
+    private var emptySince: Blank? = null
+
+    @Volatile
+    private var lastApp: String? = null
+
     @Volatile
     private var leftTermuxAt = 0L
 
@@ -274,6 +297,7 @@ class MittenService : AccessibilityService() {
     // A manifest receiver never gets USER_PRESENT on Android 8+, and this service runs whenever the agent can.
     private val unlocked = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+            Agent.unlocked()
             Scheduler.unlocked(c)
             Rules.unlocked(c)
         }
@@ -331,6 +355,10 @@ class MittenService : AccessibilityService() {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString()
         if (Gate.offLimits(pkg) == Gate.TERMUX_OFF) leaveTermux()
+        if (pkg != null && pkg != packageName && pkg != SYSTEM_UI && pkg != keyboard()) {
+            lastApp = pkg
+            if (pkg == launcher()) Agent.wentHome(this)
+        }
         if (pkg != null && pkg != packageName && pkg != "com.android.systemui") {
             val cls = event.className?.toString().orEmpty()
             callUi = pkg in IN_CALL_UI || cls.contains("InCallActivity", ignoreCase = true) || cls.contains(".incallui.", ignoreCase = true)
@@ -701,6 +729,8 @@ class MittenService : AccessibilityService() {
     private fun gated(path: String, params: Map<String, String>, pairs: List<Pair<String, String>>, runKey: String, keyed: Boolean): String {
         val run = Agent.live(runKey)
         return when {
+            // An ended run's agent can outlive it by a moment, and outside a run the run-scoped guards are off.
+            path in ACTIONS && keyed && runKey != "none" && run < 0 -> ENDED
             path !in RUN_SCOPED || run >= 0 -> route(path, params, pairs, run).also {
                 if (run >= 0 && (path == "/notifs" || path == "/screen" || path in ACTIONS)) Agent.sawCodes(it, notifs = path == "/notifs")
             }
@@ -765,9 +795,34 @@ class MittenService : AccessibilityService() {
         "/ping" -> "ok"
         "/brief" -> runCatching { Skills.brief(this, inApp = run >= 0 && Agent.inApp) }.getOrElse { "error: could not build the brief: ${it.message}" }
         "/skill" -> runCatching { Skills.card(this, p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }
-        "/intent", "/link" -> typingHold() ?: ringHold() ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run)
-        else -> (if (path in ACTIONS && path != "/wait" || path == "/screen") typingHold() else null) ?: (if (path in ACTIONS) ringHold() else null) ?: synchronized(nodes) { screenRoute(path, p, pairs.filter { it.first == "s" }.map { it.second }) }
+        "/intent", "/link" -> (typingHold() ?: ringHold() ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run)).also { endHandBack(run) }
+        else -> ((if (path in ACTIONS && path != "/wait" || path == "/screen") typingHold() else null) ?: (if (path in ACTIONS) ringHold() else null)
+            ?: synchronized(nodes) { screenRoute(path, p, pairs.filter { it.first == "s" }.map { it.second }) }).also { endHandBack(run) }
     }
+
+    private fun endHandBack(run: Int) {
+        val (text, pkg, log) = handBack ?: return
+        handBack = null
+        if (log == Agent.logId) Agent.handBack(this, text, run, pkg)
+    }
+
+    // Stops the command here; the run ends with text once the command returns, leaving the screen as it is.
+    private fun handOver(text: String, pkg: String?): String {
+        if (handedBack() == null && Agent.running) {
+            Log.i("mitten", "handing back to the user in $pkg")
+            handBack = Triple(text, turnApp(pkg), Agent.logId)
+        }
+        return handedBack() ?: "error: not done: only the user may do this step"
+    }
+
+    // A launcher intent opens a browser's own tab, never the Custom Tab a card page may be in, so there's no Open button.
+    private fun turnApp(pkg: String?) = pkg?.takeUnless { it == packageName || it == SYSTEM_UI || it == keyboard() || it in browsers() }
+
+    private fun handedBack(): String? = handBack?.takeIf { it.third == Agent.logId }?.let { HANDED_BACK + "\"${it.first}\" Send no more commands." }
+
+    private fun hiddenTurn(pkg: String) = handOver("Your turn: ${appName(pkg)} hides this screen from me, so carry on there yourself.", pkg)
+
+    private fun appName(pkg: String?) = pkg?.let { Skills.label(this, it) } ?: "this app"
 
     // `phone ask call "Kenji"` is the only question whose yes allows a call, and the service words it, so a yes to
     // anything else ("Shall I sort this out?") never turns into one.
@@ -1322,9 +1377,38 @@ class MittenService : AccessibilityService() {
         walk(root, false, lines, ArrayList(), 0)
         // A row's title comes before the toggle named after it, so it drops out only once the whole screen is read.
         for (l in lines) if (!l.plain || l.n !in said) emit(l.n, l.text, sb)
-        if (nodes.isEmpty()) sb.append("(no readable elements)")
+        if (nodes.isEmpty()) sb.append(if (lines.isEmpty() && Gate.moneyApp(pkg)) NOTHING_READABLE else "(no readable elements)")
+        if (emptySince?.pkg != pkg) emptySince = null
+        if (Agent.running && pkg != null && pkg != SYSTEM_UI) secretScreen(pkg, lines)?.let {
+            blockedScreen = it
+            sb.append('\n').append(it)
+        }
         shown = note + sb.toString().trim()
         return shown
+    }
+
+    // A screen asking for a PIN (or in a money app a password or code), or a money app hiding its screen from Mitten (as its
+    // PIN and pay screens often do): the user's turn.
+    private fun secretScreen(pkg: String, lines: List<Printed>): String? {
+        val money = Gate.moneyApp(pkg)
+        val texts = lines.map { it.text }
+        // Outside a money app only a UPI PIN pad counts (WhatsApp Pay), never a field's own text or a web page.
+        val prompts = if (money) texts else if (pkg in browsers()) emptyList() else lines.filterNot { it.n.isEditable }.map { it.text }
+        Gate.secretPrompt(prompts, money)?.let { return handOver(Gate.turn("enter $it", appName(pkg)), pkg) }
+        if (!money) return null
+        val now = SystemClock.elapsedRealtime()
+        val blank = emptySince
+        if (texts.any { it.isNotBlank() }) emptySince = null
+        else if (blank == null || blank.run != Agent.logId) emptySince = Blank(pkg, Agent.logId, now)
+        else if (++blank.reads >= HIDDEN_READS && now - blank.since >= HIDDEN_MS) return hiddenTurn(pkg)
+        return null
+    }
+
+    // A tap on a money app's screen that last read as nothing is a blind guess, perhaps at its Pay button.
+    private fun blindTap(n: AccessibilityNodeInfo?): String? {
+        val pkg = (n ?: topApp())?.packageName?.toString() ?: return null
+        val blank = emptySince ?: return null
+        return if (Agent.running && blank.pkg == pkg && blank.run == Agent.logId) hiddenTurn(pkg) else null
     }
 
     private var readingMessages = false
@@ -1757,7 +1841,8 @@ class MittenService : AccessibilityService() {
 
     private fun tapGuard(n: AccessibilityNodeInfo?): String? {
         orderTap = null
-        return callGuard(n) ?: deleteGuard(n) ?: orderGuard(n)
+        handedBack()?.let { return it }
+        return blindTap(n) ?: callGuard(n) ?: deleteGuard(n) ?: orderGuard(n)
     }
 
     // The clickable a tap on n lands on, and its own short label: never a row's text or a field's contents.
@@ -1794,20 +1879,20 @@ class MittenService : AccessibilityService() {
         val own = listOfNotNull(clicked.text, clicked.contentDescription, n.text, n.contentDescription, name).map { it.toString() }.filter { it.isNotBlank() }
         val inside = ArrayList<String>().also { collect(clicked, it, 0) }
         val label = (own + inside).joinToString(" · ")
-        if (Gate.orderStep(label) == null) return null
-        return orderRule(clicked, label)
+        val money = Gate.moneyApp(clicked.packageName?.toString())
+        if (Gate.orderStep(label) == null && !(money && Gate.moneyStep(label))) return null
+        return orderRule(clicked, label, money)
     }
 
     // A routine's approved order waiting for its tap to go through: the routine and the key its later runs may order under.
     @Volatile
     private var orderTap: Pair<String, String>? = null
 
-    // label is all the control's text, so a pay step or a card beside "Place order" counts too.
-    private fun orderRule(at: AccessibilityNodeInfo, label: String): String? {
-        if (Gate.paysByMethod(label) || payMethodChosen(at)) {
-            Log.i("mitten", "refused a card, UPI or wallet payment in ${at.packageName}")
-            return NO_PAY_TAP
-        }
+    // label is all the control's text, so a pay step or a card beside "Place order" counts too. Card, UPI, a wallet or a
+    // money app's pay step is the user's: the run stops on it and hands it to them.
+    private fun orderRule(at: AccessibilityNodeInfo, label: String, money: Boolean): String? {
+        val chosen = choices(at, strict = false).filter(Gate::paidBy)
+        if (money || Gate.paysByMethod(label) || chosen.isNotEmpty()) return payTurn(at, label, chosen)
         val routine = routineRun()
         if (Agent.orderApproved()) {
             if (routine != null && !Prefs.askFirst(this) && Gate.placesOrder(label) && codChosen(at)) orderKeyOf(at)?.let { orderTap = routine to it }
@@ -1816,6 +1901,13 @@ class MittenService : AccessibilityService() {
         if (orderAllowed(label, at)) return null
         Log.i("mitten", "refused an order in ${at.packageName} without a yes" + if (routine != null) " (routine $routine)" else "")
         return NO_ORDER_TAP
+    }
+
+    private fun payTurn(at: AccessibilityNodeInfo, label: String, chosen: List<List<String>>): String {
+        Log.i("mitten", "a card, UPI, wallet or money app payment in ${at.packageName}")
+        val pkg = at.packageName?.toString()
+        val total = windowRoot(at)?.let { r -> flatten(r).filter { it.isVisibleToUser }.mapNotNull { (it.text ?: it.contentDescription)?.toString() } }
+        return handOver(Gate.payTurn(label, chosen.flatten(), total?.let(Gate::total), appName(pkg)), pkg)
     }
 
     // Called once a tap went through, so a yes the tap then failed to act on is not remembered.
@@ -1860,10 +1952,6 @@ class MittenService : AccessibilityService() {
         return id.takeIf { Schedules.load(this).any { it.id == id && !it.once } }
     }
 
-    // A checked or selected choice that names card, UPI or a wallet and isn't cash on delivery ("Pay on delivery · UPI / Card
-    // accepted at doorstep" is cash). Any checked or selected node counts here, since this only ever refuses.
-    private fun payMethodChosen(n: AccessibilityNodeInfo) = choices(n, strict = false).any(Gate::paidBy)
-
     // Cash on delivery chosen: only a checked option or a selected control with a short label, never a selected banner or a
     // text inside one, since this lets an order through.
     private fun codChosen(n: AccessibilityNodeInfo) = choices(n, strict = true).any(Gate::cashOnDelivery)
@@ -1898,24 +1986,25 @@ class MittenService : AccessibilityService() {
     }
 
     // Enter in a form's field can submit the order its page shows, whichever key word ran it; a search box or a chat's
-    // message box can't. Card, UPI or a wallet chosen beside an order step is refused even after a yes, as a tap would be.
+    // message box can't. Card, UPI, a wallet or a money app's pay step is handed back even after a yes, as a tap would be.
     private fun orderKey(field: AccessibilityNodeInfo): String? {
         if (!Agent.running) return null
         val pkg = field.packageName?.toString()
         if (Gate.messagingApp(pkg, smsApp())) return null
         val hints = listOfNotNull(field.hintText?.toString(), field.viewIdResourceName, field.contentDescription?.toString())
         if (hints.any { it.contains("search", ignoreCase = true) }) return null
+        val money = Gate.moneyApp(pkg)
         val todo = ArrayDeque(listOfNotNull(windowRoot(field)))
         var seen = 0
-        var paid: Boolean? = null
+        var paid: List<List<String>>? = null
         while (todo.isNotEmpty() && seen++ < 3000) {
             val x = todo.removeFirst()
             val label = if (x.isVisibleToUser && x.isClickable && !x.isEditable) listOfNotNull(x.text, x.contentDescription).joinToString(" · ") else ""
-            if (Gate.orderStep(label) != null) {
-                if (Gate.paysByMethod(label) || (paid ?: payMethodChosen(x).also { paid = it })) {
-                    Log.i("mitten", "refused a key in a field beside a card, UPI or wallet payment in $pkg")
-                    return NO_PAY_KEY
-                }
+            if (Gate.orderStep(label) != null || money && Gate.moneyStep(label)) {
+                val chosen = paid ?: choices(x, strict = false).filter(Gate::paidBy).also { paid = it }
+                if (money) return payTurn(x, label, chosen)
+                // A key only may submit, so outside a money app it is refused rather than ending the task.
+                if (Gate.paysByMethod(label) || chosen.isNotEmpty()) return NO_PAY_KEY
                 if (!orderAllowed(label, x)) {
                     Log.i("mitten", "refused a key in a field beside an order step in $pkg without a yes")
                     return NO_ORDER_KEY
@@ -1949,6 +2038,9 @@ class MittenService : AccessibilityService() {
     private fun launcher(): String? = homeApp ?: runCatching {
         packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
     }.getOrNull()?.also { homeApp = it }
+
+    private fun keyboard(): String? = runCatching { android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD) }
+        .getOrNull()?.substringBefore('/')
 
     private fun smsApp(): String? = runCatching { android.provider.Telephony.Sms.getDefaultSmsPackage(this) }.getOrNull()
 
@@ -2304,7 +2396,8 @@ class MittenService : AccessibilityService() {
             focusedInput()
         } ?: return "error: no text field has focus; tap the field first or give its element number"
         blocked(target)?.let { return it }
-        if (target.isPassword) return "error: refusing to type into a password field; ask the user to do it"
+        handedBack()?.let { return it }
+        secret(target)?.let { return it }
         if (!target.isEditable) return "error: that element is not a text input"
         typeGuard(target, text)?.let { return it }
         val args = Bundle().apply {
@@ -2354,6 +2447,15 @@ class MittenService : AccessibilityService() {
         settle()
     }
 
+    // A password, PIN or card field, or a money app's code field: the user fills it, so the run stops there.
+    private fun secret(field: AccessibilityNodeInfo): String? {
+        if (!Agent.running) return if (field.isPassword) "error: refusing to type into a password field; ask the user to do it" else null
+        val pkg = field.packageName?.toString()
+        val hints = listOfNotNull(field.hintText, field.contentDescription).map { it.toString() }
+        val what = Gate.secretField(hints, field.viewIdResourceName, Gate.moneyApp(pkg), field.isPassword) ?: "your password".takeIf { field.isPassword }
+        return what?.let { handOver(Gate.turn("enter $it", appName(pkg)), pkg) }
+    }
+
     // The service-wide focus also finds a field in a dialog or popup that is not the active window.
     private fun focusedInput(): AccessibilityNodeInfo? =
         findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -2362,6 +2464,7 @@ class MittenService : AccessibilityService() {
     private fun imeAction(k: String): String {
         val n = focusedInput() ?: return "error: no text field has focus; tap the field or type into it first"
         blocked(n)?.let { return it }
+        handedBack()?.let { return it }
         // The field's own text ("delete all emails" typed into a search) is not a delete button.
         callGuard(n)?.let { return it }
         orderKey(n)?.let { return it }
@@ -2456,7 +2559,7 @@ class MittenService : AccessibilityService() {
         val next = Keys.nextInOrder(fields.map(::box), fields.indexOf(n), box(n), rowTol)?.let { fields[it] }
             ?: return "error: there is no next field on this screen; tap the field you want$capped"
         blocked(next)?.let { return it }
-        if (next.isPassword) return "error: the next field is a password field; ask the user to fill it"
+        secret(next)?.let { return it }
         injected()
         // Input focus lands a moment after the action, and some fields take it only from a click.
         for (action in intArrayOf(AccessibilityNodeInfo.ACTION_FOCUS, AccessibilityNodeInfo.ACTION_CLICK)) {
@@ -2512,6 +2615,7 @@ class MittenService : AccessibilityService() {
         Agent.halted() -> STOPPED
         Agent.waiting -> WAITING
         batchInRun && !Agent.running -> "error: the task has ended"
+        handedBack() != null -> handedBack()
         batchEnd > 0 && System.currentTimeMillis() > batchEnd -> "error: phone do ran out of time"
         else -> null
     }

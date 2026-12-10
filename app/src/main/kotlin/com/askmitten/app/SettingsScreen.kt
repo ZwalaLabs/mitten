@@ -42,7 +42,7 @@ private fun MittenActivity.facts(rows: List<Pair<String, String>>) = card().appl
 // "allow restricted settings" only shows in App info after Android's message was seen; setup can't be sure it was.
 fun MittenActivity.restrictedSteps(seen: Boolean = false) = column {
     listOf(
-        if (seen) "if android didn't say so yet, tap “turn on”, then the grey Mitten once and “ok”." else "tap “turn on”, then tap the greyed-out Mitten once and tap “ok” on android's message.",
+        if (seen) "if android didn't say so yet, tap “turn on”, then the grey ${Wording.APP} once and “ok”." else "tap “turn on”, then tap the greyed-out ${Wording.APP} once and tap “ok” on android's message.",
         "tap “open app info” below, then ⋮ at the top right, then “allow restricted settings”.",
         "come back here and tap “turn on” again.",
     ).forEachIndexed { i, s ->

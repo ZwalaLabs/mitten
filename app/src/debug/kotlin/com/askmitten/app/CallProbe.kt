@@ -11,7 +11,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.os.Build
 
-// Debug only. `am broadcast -n com.askmitten.app/.CallProbe --es do ring|ringout|live|end` posts a call notification that reads as
+// Debug only. `am broadcast -n com.askmitten.app.dev/com.askmitten.app.CallProbe --es do ring|ringout|live|end` posts a call notification that reads as
 // ringing, then switches the audio and the notification to a live VoIP call with a Hang up action, as an app placing an
 // outgoing call might.
 class CallProbe : BroadcastReceiver() {

@@ -17,16 +17,21 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 object Setup {
     class Step(val id: Checks.Id, val optional: Boolean, val title: String, val line: String, val hint: String? = null, val skipWhenOn: Boolean = false, val notNow: Boolean = optional)
 
+    // Play's disclosure for notification access, shown wherever setup offers to open Android's page; the consent screen covers the rest.
+    const val READS_NOTIFS = "when a rule starts, or a task needs your notifications, i send their text to Mitten's server and the AI model. " +
+        "a rule with a condition, like “if it's about rent”, first sends each notification that fits its app, person and words, for a yes or no. " +
+        "we keep a masked text record of each task and each yes-or-no check for up to 90 days."
+
     val STEPS = listOfNotNull(
         Step(Checks.Id.SCREEN, false, "let me see and tap the screen.", "i read what's on screen and tap for you, so i can use your apps the way you do.",
-            "open Mitten in the list and turn it on. android will warn that i get full control: that's what lets me tap for you."),
+            "open ${Wording.APP} in the list and turn it on. android will warn that i get full control: that's what lets me tap for you."),
         Step(Checks.Id.POWER, true, "open me with the power button.", "make me your assistant app, then hold the power button whenever you want to ask.",
-            "tap the row for the assistant app, then pick Mitten."),
+            "tap the row for the assistant app, then pick ${Wording.APP}."),
         Step(Checks.Id.MIC, true, "let me hear you.", "turn on the microphone so you can talk to me instead of typing."),
         // Before Android 13 notifications are on unless turned off, so the step would only say "it's on."
         if (Build.VERSION.SDK_INT >= 33) Step(Checks.Id.NOTIFS, true, "let me send you notifications.", "then you see stop and my questions while i work, and hear from me when i'm done.") else null,
         Step(Checks.Id.READ_NOTIFS, true, "let me read notifications.", "then a rule like “when Kenji texts, read it to me” can start on its own.",
-            "turn on notification access for Mitten. android then shows the warning it shows for every app like me."),
+            "$READS_NOTIFS tapping “turn on” is your ok for that. then turn on notification access for ${Wording.APP}; android shows the warning it shows for every app like me."),
         Step(Checks.Id.BACKGROUND, true, "let me work in the background.", "then battery saver won't hold back things i do at a set time."),
         // Android 12+ only: before that, exact timing needs no permission. Running in the background allows it too, so after
         // the step before, it is usually on already and not shown.
@@ -35,6 +40,9 @@ object Setup {
     )
 
     private const val DONE = "setup_done"
+    // When the user agreed to what Mitten reads and sends to the model; asked before screen access, and no task runs without it.
+    private const val CONSENT = "consent_at"
+    private const val NAGGED = "consent_asked"
     private const val AT = "setup_at"
     // How the steps after screen access go: "self" once Mitten was asked to do them, "hand" once the user chose to.
     private const val WAY = "setup_way"
@@ -43,24 +51,39 @@ object Setup {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("mitten", Context.MODE_PRIVATE)
 
+    // Done-ness is read before consent, so an install set up before the consent screen only agrees, then goes back.
+    fun unfinished(ctx: Context) = !wasDone(ctx) || !consented(ctx)
+
     // An install from before setup existed already has screen access on: it is treated as set up rather than walked through again.
     // Android's list of enabled services is read too, since the service can still be reconnecting just after a restart.
-    fun unfinished(ctx: Context): Boolean {
+    fun wasDone(ctx: Context): Boolean {
         val p = prefs(ctx)
-        if (p.contains(DONE)) return !p.getBoolean(DONE, false)
+        if (p.contains(DONE)) return p.getBoolean(DONE, false)
         if (MittenService.running || screenEnabled(ctx)) {
             p.edit().putBoolean(DONE, true).apply()
-            return false
+            return true
         }
-        return true
+        return false
     }
 
     private fun screenEnabled(ctx: Context) =
         Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':')
             .any { ComponentName.unflattenFromString(it)?.packageName == ctx.packageName }
 
+    fun consented(ctx: Context) = prefs(ctx).getLong(CONSENT, 0L) > 0L
+
+    fun consent(ctx: Context) = prefs(ctx).edit().putLong(CONSENT, System.currentTimeMillis()).apply()
+
+    // True the first time only, so a held task tells the user once rather than at every alarm.
+    fun nagOnce(ctx: Context): Boolean {
+        val p = prefs(ctx)
+        if (p.getBoolean(NAGGED, false)) return false
+        p.edit().putBoolean(NAGGED, true).apply()
+        return true
+    }
+
     fun begin(ctx: Context) {
-        if (!prefs(ctx).contains(DONE)) prefs(ctx).edit().putBoolean(DONE, false).apply()
+        if (!wasDone(ctx) && !prefs(ctx).contains(DONE)) prefs(ctx).edit().putBoolean(DONE, false).apply()
     }
 
     fun at(ctx: Context) = resumeAt(prefs(ctx).getInt(AT, 0), MittenService.running)
@@ -154,6 +177,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         }
         val step = Setup.STEPS.getOrNull(at)
         val state = step?.let { Setup.state(c, it) }
+        if (!Setup.consented(c)) return consentView()
         // After the step reached is restored above, so resumed_at is the step really shown.
         if (!counted) Analytics.Funnel.started(at).also { counted = true }
         Analytics.Funnel.seen(c, at, step, state)
@@ -234,7 +258,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
                     addView(c.text(Type.text16, it, Look.ink))
                 }) }
             }, lp { topMargin = c.dp(Space.s24) })
-            addView(c.note("tapping the button is your ok for these. i only change my own settings."))
+            addView(c.note((if (Checks.Id.READ_NOTIFS in todo) "${Setup.READS_NOTIFS} " else "") + "tapping the button is your ok for these. i only change my own settings."))
             addView(c.column {
                 addView(c.button("let mitten set up the rest", Btn.PRIMARY) {
                     Setup.choose(c, Setup.SELF)
@@ -358,6 +382,48 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         }
     }
 
+    // Before any step, so neither a step's button nor "let mitten set up the rest" reaches Android's screen-access page first.
+    private fun consentView() {
+        if (drawn == "consent") return
+        val first = drawn.isEmpty()
+        drawn = "consent"
+        paintProgress(null)
+        segments.visibility = View.GONE
+        val next = disclosure()
+        swap(next, animate = !first && block?.tag != next.tag, "before i see your screen.")
+    }
+
+    // Play's prominent disclosure for Accessibility: its own screen, before Android's, with the user's yes on its own button.
+    private fun disclosure() = c.column {
+        tag = "consent"
+        addView(head(PebbleView.Mood.ASKING, "before i see your screen.", "i work through android's Accessibility setting. here's what that lets me do."))
+        addView(c.card().apply {
+            setPadding(c.dp(Space.s16), c.dp(Space.s12), c.dp(Space.s16), c.dp(Space.s12))
+            listOf(
+                "once you turn me on under Accessibility, i read whatever is on screen during a task, including the app you were in, and i tap, swipe and type for you.",
+                "what i read goes to Mitten's server, which passes it to the AI model through OpenRouter, so it can choose my next step.",
+                "during the closed alpha we keep a text record of each task and rule check for up to 90 days, to fix what breaks. we try to hide codes, passwords and card numbers first.",
+                "through Accessibility i also see notifications as they arrive, even words android hides from other apps.",
+                "i won't type into password fields, and i leave card, UPI and wallet payments to you.",
+            ).forEachIndexed { i, s ->
+                addView(c.text(Type.text16, s, Look.ink), lp { if (i > 0) topMargin = c.dp(Space.s12) })
+            }
+        }, lp { topMargin = c.dp(Space.s24) })
+        addView(c.note("more about what leaves your phone is in settings."))
+        addView(c.column {
+            addView(c.button("agree and continue", Btn.PRIMARY) {
+                Setup.consent(c)
+                Analytics.capture("setup_consent", "action" to "agreed")
+                // Runs or reports any task held for consent now, not at the next alarm.
+                Scheduler.fire(c)
+                if (Setup.wasDone(c)) app.back() else { drawn = ""; refresh() }
+            })
+            addView(c.button("read the privacy policy", Btn.LINE) {
+                runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://askmitten.com/privacy/"))) }
+            }, lp { topMargin = c.dp(Space.s12) })
+        }, lp { topMargin = c.dp(Space.s32) })
+    }
+
     // Shown once the user came back with the switch still off: by then Android has shown its "restricted setting"
     // message, which is what makes "allow restricted settings" appear in App info.
     private fun guide() = c.card().apply {
@@ -371,7 +437,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         val tips = listOfNotNull(
             if (!guideShown && Checks.restrictable(c)) "is the switch grey? tap it once so android explains, then open app info, tap ⋮ at the top right and “allow restricted settings”." else null,
             if (id == Checks.Id.SCREEN) Setup.where() else null,
-            "if it already says on, turn Mitten off and on again.",
+            "if it already says on, turn ${Wording.APP} off and on again.",
         )
         tips.forEach { addView(c.text(Type.text14, it, Look.soft), lp { bottomMargin = c.dp(Space.s8); marginStart = c.dp(Space.s4) }) }
         if (!guideShown && Checks.restrictable(c)) addView(c.button("open app info", Btn.QUIET, small = true) { Checks.openAppInfo(app) }, lp(WRAP_CONTENT, WRAP_CONTENT))

@@ -73,10 +73,6 @@ android {
 
     defaultConfig {
         applicationId = "com.askmitten.app"
-        // Testing only: -Pmitten.idSuffix=.rc installs a release build beside the debug one instead of over it. While the debug
-        // build's screen access is on it holds 127.0.0.1:8765, so the .rc build's service can't start its server and setup's
-        // first step won't move on; turn the debug one off in Accessibility settings for that test.
-        (findProperty("mitten.idSuffix") as String?)?.let { applicationIdSuffix = it }
         minSdk = 26
         targetSdk = 34
         versionCode = versionParts[0] * 1_000_000 + versionParts[1] * 1_000 + versionParts[2]
@@ -96,12 +92,16 @@ android {
     }
     buildTypes {
         // The hosted proxy each build type talks to: debug builds use the dev proxy and its own records.
+        // Mitten Dev (.dev) installs and runs beside the release app, so its server needs its own port; phone/phone calls 8766.
         debug {
+            applicationIdSuffix = ".dev"
+            buildConfigField("int", "PORT", "8766")
             buildConfigField("boolean", "SPEECH", speech(true))
             buildConfigField("String", "POSTHOG_KEY", posthogKey("mitten.posthog.dev"))
             buildConfigField("String", "HOSTED_BASE", "\"https://api-dev.askmitten.com/v1\"")
         }
         release {
+            buildConfigField("int", "PORT", "8765")
             buildConfigField("boolean", "SPEECH", speech(false))
             buildConfigField("String", "POSTHOG_KEY", posthogKey("mitten.posthog.prod"))
             buildConfigField("String", "HOSTED_BASE", "\"https://api.askmitten.com/v1\"")

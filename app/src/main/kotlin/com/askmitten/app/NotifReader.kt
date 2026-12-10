@@ -225,7 +225,7 @@ class NotifReader : NotificationListenerService() {
 
     private fun remember(sbn: StatusBarNotification, fire: Boolean = false, late: Boolean = false) {
         val n = sbn.notification
-        if (sbn.packageName == packageName || sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        if (Gate.mitten(sbn.packageName) || sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         var (title, text) = words(n)
         if (title.isEmpty() && text.isEmpty()) return
         // A future `when` (an event's start) is not news yet, so the post time caps it.

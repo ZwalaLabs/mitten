@@ -9,9 +9,11 @@ const { from } = Astro.props;
 const nets = [
   { value: from, label: EARLY_PAGES[from].name },
   ...(Object.keys(EARLY_PAGES) as EarlyPage[]).filter((p) => p !== from).map((p) => ({ value: p, label: EARLY_PAGES[p].name })),
-  { value: 'linkedin', label: 'LinkedIn' },
-  { value: 'x', label: 'X' },
-  { value: 'instagram', label: 'Instagram' },
+  ...[
+    { value: 'linkedin', label: 'LinkedIn' },
+    { value: 'x', label: 'X' },
+    { value: 'instagram', label: 'Instagram' },
+  ].filter((n) => !(n.value in EARLY_PAGES)),
 ];
 ---
 

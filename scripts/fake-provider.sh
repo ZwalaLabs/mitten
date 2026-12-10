@@ -7,6 +7,7 @@
 set -euo pipefail
 : "${ANDROID_SERIAL:?set ANDROID_SERIAL to the target device (see adb devices)}"
 cd "$(dirname "$0")/.."
+PKG=com.askmitten.app.dev
 F='$HOME/.mitten-fake'
 case "${1:-}" in
   start)
@@ -20,13 +21,13 @@ case "${1:-}" in
       # node can take a few seconds to listen; a run started before then would fail, or reach OpenRouter.
       echo "for i in \$(seq 1 20); do [ \"\$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8799/v1/models)\" = 200 ] && { echo 'fake provider: up'; exit 0; }; sleep 0.5; done; echo 'fake provider: no answer after 10 s'; cat $F/server.log"
     } | scripts/tmx.sh | tee /dev/stderr | grep '^fake provider: up$' >/dev/null || { echo "error: the fake provider didn't start; Mitten's runs were not redirected" >&2; exit 1; }
-    echo '{"providers":{"openrouter":{"baseUrl":"http://127.0.0.1:8799/v1"}}}' | adb -s "$ANDROID_SERIAL" shell "run-as com.askmitten.app sh -c 'cat > files/test-models.json'"
-    echo 'http://127.0.0.1:8799/v1' | adb -s "$ANDROID_SERIAL" shell "run-as com.askmitten.app sh -c 'cat > files/model-base-url'"
+    echo '{"providers":{"openrouter":{"baseUrl":"http://127.0.0.1:8799/v1"}}}' | adb -s "$ANDROID_SERIAL" shell "run-as $PKG sh -c 'cat > files/test-models.json'"
+    echo 'http://127.0.0.1:8799/v1' | adb -s "$ANDROID_SERIAL" shell "run-as $PKG sh -c 'cat > files/model-base-url'"
     # Checked, not assumed: without this file the in-app loop calls the real model.
-    [ "$(adb -s "$ANDROID_SERIAL" shell "run-as com.askmitten.app cat files/model-base-url" | tr -d '\r')" = 'http://127.0.0.1:8799/v1' ] || { echo "error: couldn't write Mitten's model-base-url; runs would go to OpenRouter" >&2; exit 1; }
+    [ "$(adb -s "$ANDROID_SERIAL" shell "run-as $PKG cat files/model-base-url" | tr -d '\r')" = 'http://127.0.0.1:8799/v1' ] || { echo "error: couldn't write Mitten's model-base-url; runs would go to OpenRouter" >&2; exit 1; }
     echo "Mitten's runs now go to the fake provider" ;;
   stop)
-    adb -s "$ANDROID_SERIAL" shell "run-as com.askmitten.app rm -f files/test-models.json files/model-base-url"
+    adb -s "$ANDROID_SERIAL" shell "run-as $PKG rm -f files/test-models.json files/model-base-url"
     scripts/tmx.sh <<EOF
 [ -f $F/pid ] && kill \$(cat $F/pid) 2>/dev/null
 # A real key saved while the fake ran replaced the placeholder; keep it.

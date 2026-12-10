@@ -80,6 +80,7 @@ object SelfSetup {
 
     // only: the steps this run may turn on; null for every step still off.
     fun start(a: MittenActivity, back: MittenActivity.Page, only: Collection<Checks.Id>? = null) {
+        if (!Setup.consented(a)) return a.push(MittenActivity.Page.SETUP)
         val svc = MittenService.service() ?: return
         // Agent.run holds this lock while it starts a run, so the two never start together.
         synchronized(Agent) {
@@ -142,7 +143,7 @@ object SelfSetup {
         val pkg = open(svc, intent) ?: return false
         waiting = Checks.Id.READ_NOTIFS
         Log.i(TAG, "notification access page up, waiting for the user")
-        Handler(Looper.getMainLooper()).post { Toast.makeText(svc, "turn on the switch for Mitten, then tap “Allow”.", Toast.LENGTH_LONG).show() }
+        Handler(Looper.getMainLooper()).post { Toast.makeText(svc, "turn on the switch for ${Wording.APP}, then tap “Allow”.", Toast.LENGTH_LONG).show() }
         // Done once it's on, or once the user has left the page. Settings hands the page between its own windows as it
         // opens, so another app counts only once it stays on top.
         var awaySince = 0L
@@ -186,7 +187,8 @@ object SelfSetup {
 
     private fun label(svc: MittenService) = svc.applicationInfo.loadLabel(svc.packageManager).toString()
 
-    private fun word(label: String) = Regex("(^|\\W)${Regex.escape(label)}(\\W|$)")
+    // The release label "Mitten" must not match the debug build's "Mitten Dev" on a page listing both.
+    private fun word(label: String) = Regex("(^|\\W)${Regex.escape(label)}(?!\\s+Dev\\b)(\\W|$)")
 
     private val DIALOG_TEXT = setOf("android:id/message", "android:id/alertTitle")
 

@@ -3,9 +3,7 @@ package com.askmitten.app
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.os.Build
-import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -112,7 +110,7 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
             list.addView(c.section("rules"))
             if (!c.readsNotifications()) {
                 list.addView(c.banner("i can't read notifications, so these are asleep.", c.button("turn on", Btn.PRIMARY, small = true) {
-                    c.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    Checks.one(c, Checks.Id.READ_NOTIFS)?.fix?.invoke(app)
                 }), lp { bottomMargin = c.dp(Space.s12) })
             }
             rules.forEach { list.addView(rule(it), lp { bottomMargin = c.dp(Space.s12) }) }
@@ -354,7 +352,7 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
             body.addView(c.section("last few times"))
             val mark = when (l.title) {
                 "Done" -> Mark.GOOD
-                "Didn't finish" -> Mark.WARN
+                "Didn't finish", Agent.TURN -> Mark.WARN
                 "Stopped" -> Mark.STOPPED
                 else -> Mark.QUIET
             }

@@ -26,8 +26,10 @@ object Agent {
     private const val ID_RUN = 1
     private const val ID_ASK = 2
     private const val ID_RESULT = 3
+    private const val REOPEN_CODE = 7
     private const val ID_ANSWER_BASE = 8000
     private const val RISE_CHECK_MS = 1500L
+    private const val HOLD_MS = 3 * 60_000L
     // Android drops an app's new notifications past about 50, which would hide Stop and the questions.
     private const val MAX_ANSWERS = 5
     private const val ACTION_STOP = "com.askmitten.app.STOP"
@@ -42,11 +44,14 @@ object Agent {
     private const val ID_LOOK = 5
     // One notice per schedule: ids from here up are taken by missed-schedule notices.
     const val ID_MISSED = 1000
+    // A saved task's last outcome when it was handed back, so a payment it left for the user doesn't read as done.
+    const val TURN = "Your turn"
     private const val WATCHDOG_MS = 16 * 60_000L
     private const val MAX_QUEUE = 3
     private const val INJECT_COOLDOWN_MS = 1500L
     private const val CALL_OK_MS = 60_000L
     const val ID_CALL = 9
+    private const val ID_CONSENT = 11
     private const val HALT_MS = 40_000L
     private const val TYPING_MS = 15_000L
     private const val TYPING_MAX_MS = 60_000L
@@ -88,6 +93,13 @@ object Agent {
     @Volatile
     var resultOk = true
         private set
+
+    // The app the last run handed back to the user at a step only they may do ("" when unknown), or null.
+    @Volatile
+    var handedBack: String? = null
+        private set
+    private var handOver: String? = null
+    private val YOUR_TURN = Regex("^\\s*your turn\\b", RegexOption.IGNORE_CASE)
 
     @Volatile
     var question = ""
@@ -410,6 +422,8 @@ object Agent {
 
     fun screenOff() {
         litByUs = false
+        // The user has left the handed-back step; what waited goes its own way (the scheduler waits for unlock).
+        if (holdUntil != 0L) holdCtx?.let { release(it) }
     }
 
     // Everything Try again needs to run a task exactly as it ran: the same words, origin and trust.
@@ -440,9 +454,12 @@ object Agent {
 
     // A schedule waits in the queue by id; the scheduler decides afresh, when its turn comes, whether it may still run.
     @Synchronized
-    fun queue(ctx: Context, origin: String, confirmed: Boolean = false): Queued {
-        // An answer being read out finishes first; its end starts the queue.
-        if (!running && !SelfSetup.running && !Speaker.speaking) return Queued.IDLE
+    fun queue(ctx: Context, origin: String, confirmed: Boolean = false, byHand: Boolean = false): Queued {
+        // An answer being read out, or a hand-back's hold, finishes first; its end starts the queue.
+        // A run started by hand, or one due while the screen is off or locked (nobody is at the handed-back step), skips the hold.
+        val hold = held() && !byHand && ctx.getSystemService(android.os.PowerManager::class.java).isInteractive &&
+            !ctx.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+        if (!running && !SelfSetup.running && !Speaker.speaking && !hold) return Queued.IDLE
         if (this.origin == origin || queue.any { it.origin == origin }) return Queued.YES
         if (queue.size >= MAX_QUEUE) return Queued.FULL
         // Only a wait for speech skips the countdown again: a task behind another run counts down afresh, as before.
@@ -454,7 +471,7 @@ object Agent {
     @Synchronized
     fun next(ctx: Context) {
         while (!running && !SelfSetup.running) {
-            if (Speaker.speaking && queue.firstOrNull()?.watched == false) return
+            if ((Speaker.speaking || held()) && queue.firstOrNull()?.watched == false) return
             val (prompt, display, from, byHand, at, confirmed) = queue.removeFirstOrNull() ?: return
             val watched = byHand && SystemClock.elapsedRealtime() - at < WATCHED_MS
             if (from != null && from.startsWith(Scheduler.ORIGIN)) {
@@ -652,7 +669,8 @@ object Agent {
         if (running) return "the agent is still working on the last task"
         // Mitten is tapping through its own setup; its end starts what waited.
         if (SelfSetup.running) return "Mitten is still setting itself up"
-        if (!MittenService.running) return "Mitten is off in Accessibility settings"
+        if (!MittenService.running) return "${Wording.APP} is off in Accessibility settings"
+        if (!Setup.consented(ctx)) return "Open ${Wording.APP} and agree to what I read first."
         if (origin != null) queue.removeAll { it.origin == origin }
         val id = runId + 1
         val key = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
@@ -752,7 +770,16 @@ object Agent {
         resultOk = !stopped && !failed && !text.startsWith("Timed out")
         // Saved tasks keep "Didn't finish" as the outcome's name; people read "Couldn't do it".
         val title = if (stopped) "Stopped" else if (resultOk) "Done" else "Didn't finish"
-        val heading = if (title == "Didn't finish") "Couldn't do it" else title
+        // Handed back by Mitten at a pay, PIN or password step, or by the agent's own "Your turn: …".
+        val turn = (handOver ?: if (resultOk && YOUR_TURN.containsMatchIn(text)) MittenService.turnApp().orEmpty() else null)?.takeIf { resultOk }
+        handOver = null
+        handedBack = turn
+        val lit = ctx.getSystemService(android.os.PowerManager::class.java).isInteractive
+        holdUntil = if (turn != null && lit) SystemClock.elapsedRealtime() + HOLD_MS else 0L
+        val until = holdUntil
+        if (turn != null) holdCtx = ctx.applicationContext
+        if (turn != null) main.postDelayed({ if (holdUntil == until) release(ctx) }, HOLD_MS)
+        val heading = if (turn != null) TURN else if (title == "Didn't finish") "Couldn't do it" else title
         val retry = !stopped && !resultOk
         val outcome = if (stopped) RunOutcome.STOPPED else if (resultOk) RunOutcome.DONE else RunOutcome.DIDNT_FINISH
         this.outcome = outcome
@@ -774,10 +801,14 @@ object Agent {
         val quiet = if (outcome == RunOutcome.STOPPED) "stopped" else Speaker.quiet(ctx, asked, alone, woken)
         Log.i("mitten", "answer of run $runId: " + (quiet?.let { "not spoken, $it" } ?: "spoken"))
         val hush = if (quiet == null) listOf(HUSH to hushIntent(ctx)) else emptyList()
+        val back = turn?.let { reopen(ctx, it) }
         // Nobody watched a one-time task, routine or rule run, so its answer comes to them: the sheet rises if they're using the phone, otherwise a heads-up.
         // Each answer has its own notification, which opens its run, so one that follows can't hide it.
-        if (answered) answer(ctx, runId, heading, if (retry) again else null, hush)
-        else post(ctx, ID_RESULT, CHANNEL_RUN, heading, result, ongoing = false, actions = retryAction(ctx, if (retry) again else null, ID_RESULT) + hush, autoCancel = true)
+        if (answered) answer(ctx, runId, heading, if (retry) again else null, listOfNotNull(back) + hush, back?.second)
+        else post(
+            ctx, ID_RESULT, CHANNEL_RUN, heading, result, ongoing = false,
+            actions = retryAction(ctx, if (retry) again else null, ID_RESULT) + listOfNotNull(back) + hush, tap = back?.second, autoCancel = true,
+        )
         if (quiet == null) Speaker.say(ctx, result) {
             unhush(ctx)
             next(ctx)
@@ -785,7 +816,7 @@ object Agent {
         }
         val from = origin
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
-        main.post { Scheduler.finished(ctx, from, title, result) }
+        main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, result) }
         main.post { Rules.ended(ctx, from) }
         origin = null
         MittenService.keepAwake(false)
@@ -798,6 +829,56 @@ object Agent {
             )
         }
         next(ctx)
+    }
+
+    // A step only the user may do: the run ends on it with what's left for them, its screen stays open, and the answer reopens pkg.
+    @Synchronized
+    fun handBack(ctx: Context, text: String, run: Int, pkg: String?) {
+        if (!running || run != runId) return
+        handOver = pkg.orEmpty()
+        Analytics.reason("hand_back")
+        done(ctx, text, runId)
+    }
+
+    // After a hand-back nothing waiting takes the screen over while the user may still be at their step: until they go home,
+    // turn the screen off (they left the step; what waits then goes to the scheduler's unlock wait), or HOLD_MS. Paying moves through other apps (a chooser, the UPI app, a card's bank page), so leaving the app doesn't count.
+    // Ends as an answer read out does, with next and Rules.ended.
+    @Volatile
+    private var holdUntil = 0L
+
+    private var holdCtx: Context? = null
+
+    // The release timer counts uptime and stalls in deep sleep, so an expired hold is also released the first time it is checked.
+    fun held(): Boolean {
+        val on = SystemClock.elapsedRealtime() < holdUntil
+        if (!on && holdUntil != 0L) holdCtx?.let { release(it) }
+        return on
+    }
+
+    // On unlock: ends a hold that ran out while the phone slept.
+    fun unlocked() {
+        held()
+    }
+
+    fun wentHome(ctx: Context) {
+        if (held()) release(ctx)
+    }
+
+    private fun release(ctx: Context) {
+        if (holdUntil == 0L) return
+        holdUntil = 0L
+        val app = ctx.applicationContext
+        main.post {
+            next(app)
+            Rules.ended(app, null)
+        }
+    }
+
+    // A launcher intent brings the app's task back as it was left, on the screen handed back.
+    fun reopen(ctx: Context, pkg: String): Pair<String, PendingIntent>? {
+        val i = pkg.takeIf { it.isNotEmpty() }?.let { ctx.packageManager.getLaunchIntentForPackage(it) } ?: return null
+        return "Open ${Skills.label(ctx, pkg)}" to
+            PendingIntent.getActivity(ctx, REOPEN_CODE, i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
     // Ends the current run (or run, when given) as couldn't, from a check outside the agent's loop.
@@ -815,10 +896,10 @@ object Agent {
         if (r == null) emptyList()
         else listOf("Try again" to PendingIntent.getActivity(ctx, 70_000 + nid, AskActivity.retry(ctx, r, nid), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT))
 
-    private fun answer(ctx: Context, id: Int, title: String, r: Retry?, hush: List<Pair<String, PendingIntent>>) {
+    private fun answer(ctx: Context, id: Int, title: String, r: Retry?, hush: List<Pair<String, PendingIntent>>, open: PendingIntent? = null) {
         val nid = ID_ANSWER_BASE + id % 1000
         val actions = retryAction(ctx, r, nid) + hush
-        val tap = logId?.let {
+        val tap = open ?: logId?.let {
             PendingIntent.getActivity(ctx, nid, MittenActivity.openRun(ctx, it), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
         val text = result
@@ -933,7 +1014,8 @@ object Agent {
 
     private fun kill(ctx: Context, id: Int? = null) {
         AgentLoop.cancel(id)
-        if (id != null && inApp) return
+        // A release build never runs pi in Termux, so it must not stop the runs of a debug build beside it.
+        if (id != null && inApp || ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         val args = id?.let { arrayOf(it.toString()) } ?: emptyArray()
         runCatching { ctx.startForegroundService(termux("mitten-stop", args)) }
     }
@@ -1059,6 +1141,13 @@ object Agent {
     // shown is what a lock screen that hides sensitive content may show instead: the title, unless it quotes the task.
     fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title) =
         post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown)
+
+    // A saved task that comes due on an install set up before the consent screen: said once, and its tap opens that screen.
+    fun askConsent(ctx: Context) {
+        if (!Setup.nagOnce(ctx)) return
+        val tap = PendingIntent.getActivity(ctx, ID_CONSENT, MittenActivity.open(ctx, MittenActivity.Page.SETUP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        post(ctx, ID_CONSENT, CHANNEL_ASK, "Your tasks are on hold", "Open ${Wording.APP} and agree to what I read first.", ongoing = false, actions = emptyList(), tap = tap)
+    }
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)
 

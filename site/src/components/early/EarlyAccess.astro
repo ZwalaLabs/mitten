@@ -9,7 +9,7 @@ interface Props {
   from: EarlyPage;
 }
 const { from } = Astro.props;
-const { name } = EARLY_PAGES[from];
+const { name, greet } = EARLY_PAGES[from];
 ---
 
 <Base title={`Mitten for ${name}`} description={`The first ${EARLY_CAP} people to sign up get the Mitten Android alpha right away.`} noindex>
@@ -17,7 +17,7 @@ const { name } = EARLY_PAGES[from];
     <section class="stage">
       <div class="who" data-face><Mitten mood="idle" size="100%" /></div>
       <div class="speech">
-        <p class="greet" data-bubble>hey, {name}! thanks for stopping by. be gentle, i’m still an alpha.</p>
+        <p class="greet" data-bubble>{greet} be gentle, i’m still an alpha.</p>
         <h1>type or say a task, and i’ll tap through your phone’s own apps to do it.</h1>
         <div class="panel" data-hn data-state="form" data-from={from} data-cap={EARLY_CAP}>
           <p class="notice" data-expired hidden>that download link has run out. email <a href="mailto:hi@askmitten.com">hi@askmitten.com</a> from the address you signed up with, and we’ll send you a new one.</p>
@@ -40,15 +40,17 @@ const { name } = EARLY_PAGES[from];
     </section>
 
     <section class="about" aria-labelledby="about-title">
-      <h2 id="about-title">a few things about me, before you install</h2>
-      <ul class="facts">
-        <li>i run on Android 8 and up. there’s no iPhone version of me.</li>
-        <li data-install-fact>i’m an early alpha, so you install me from a file, not the Play Store.</li>
+      <h2 id="about-title" class="visually-hidden">before you install me</h2>
+      <div class="ps-who"><Mitten mood="happy" size="100%" /></div>
+      <ul class="ps">
+        <li><b>p.s.</b> i run on Android 8 and up. sorry, iPhone friends, there’s no version of me for you.</li>
+        <li data-install-fact>you install me from a file instead of the Play Store, and i’ll walk you through it.</li>
         <li>i’m free during the alpha, with a daily limit.</li>
-        <li data-install-fact>on Android 13 and up, Android greys out one switch for apps installed from a file. turning it on takes a few taps, and i walk you through it.</li>
-        <li>what i keep about you: <a href="/privacy/">privacy</a>. the alpha’s rules: <a href="/terms/">terms</a>.</li>
       </ul>
-      <p class="hint"><a href="/" data-cta="early_home">see what Mitten does</a></p>
+      <div class="ps-more">
+        <a class="btn btn-quiet" href="/#today" data-cta="early_home">see what i can do</a>
+        <p class="hint">what i keep about you: <a href="/privacy/">privacy</a>. the alpha’s rules: <a href="/terms/">terms</a>.</p>
+      </div>
     </section>
 
     <Details from={from} />
@@ -87,19 +89,28 @@ const { name } = EARLY_PAGES[from];
   .offer b { color: var(--ink); font-weight: var(--w-strong); }
   .panel :global(h2) { font-size: var(--text-30); line-height: var(--lh-tight); letter-spacing: var(--track-head); font-weight: var(--w-strong); color: var(--ink); }
 
-  .about { width: min(1120px, 100%); margin: 0 auto; display: grid; gap: var(--s16); padding: 0 var(--s12); }
-  .about h2 { font-size: var(--text-24); line-height: var(--lh-tight); letter-spacing: var(--track-head); font-weight: var(--w-strong); }
-  .facts { display: grid; gap: var(--s12) var(--s48); color: var(--ink-2); font-size: var(--text-16); }
-  .facts li { position: relative; padding-left: var(--s24); text-wrap: pretty; }
-  .facts li::before { content: ''; position: absolute; left: var(--s4); top: 0.62em; width: 6px; height: 6px; border-radius: 50%; background: var(--tangerine); }
-  .facts a { color: var(--ink); text-underline-offset: 0.2em; }
-  /* With a link in hand the install steps cover these two, so they aren't said twice. */
+  .about { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end; gap: var(--s16) var(--s8); width: min(560px, 100%); margin: 0 auto; }
+  .ps-who { width: var(--s48); aspect-ratio: 1; }
+  .ps { display: grid; justify-items: start; gap: var(--s8); font-size: var(--text-16); line-height: var(--lh-snug); }
+  .ps li {
+    padding: var(--s12) var(--s16); border-radius: var(--r24) var(--r24) var(--r24) var(--r8);
+    max-width: 27em; background: rgb(255 255 255 / 0.8); box-shadow: var(--shadow-2); text-wrap: pretty;
+  }
+  .ps b { font-weight: var(--w-strong); }
+  .ps-more { grid-column: 2; display: grid; justify-items: start; gap: var(--s12); }
+  .ps-more .btn { font-size: var(--text-16); background: none; box-shadow: inset 0 0 0 2px var(--ink); }
+  .ps-more .btn:hover { background: rgb(30 28 25 / 0.07); }
+  /* With a link in hand the install steps cover this one, so it isn't said twice. */
   .ea:has([data-state='granted']) [data-install-fact] { display: none; }
 
   @media (prefers-reduced-motion: no-preference) {
     .who { animation: ea-arrive 700ms var(--spring) both; }
     .speech { animation: ea-say 600ms var(--spring) 250ms both; transform-origin: 50% 0; }
     .panel :global(:is(.granted, .waitlisted, .already):not([hidden])) { animation: ea-pop var(--spring-time) var(--spring) both; }
+    .ps-who { animation: ea-arrive 700ms var(--spring) 500ms both; }
+    .ps li { animation: ea-say 500ms var(--spring) 700ms both; transform-origin: 0 100%; }
+    .ps li:nth-child(2) { animation-delay: 850ms; }
+    .ps li:nth-child(3) { animation-delay: 1000ms; }
   }
   @keyframes ea-arrive { from { opacity: 0; transform: translateY(var(--s24)) scale(0.8); } }
   @keyframes ea-say { from { opacity: 0; transform: scale(0.9); } }
@@ -112,7 +123,8 @@ const { name } = EARLY_PAGES[from];
     .speech { padding: var(--s32); gap: var(--s16); }
     .greet { font-size: var(--text-18); }
     h1 { font-size: var(--text-36); }
-    .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .about { column-gap: var(--s12); }
+    .ps-who { width: var(--s64); }
   }
   @media (min-width: 1040px) {
     .stage {
@@ -125,9 +137,10 @@ const { name } = EARLY_PAGES[from];
     .greet { font-size: var(--text-20); }
     h1 { font-size: var(--text-48); }
     .ask, .offer { font-size: var(--text-18); }
-    .about { gap: var(--s24); padding: 0 var(--s32); }
-    .about h2 { font-size: var(--text-30); }
-    .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); font-size: var(--text-18); }
+    .about { grid-template-columns: minmax(0, 1fr) minmax(0, 600px); gap: var(--s24) var(--s16); width: 100%; padding: 0 max(var(--s64), calc((100% - 1120px) / 2)); }
+    .ps-who { width: 80px; justify-self: end; }
+    .ps { font-size: var(--text-18); }
+    .ps li { padding: var(--s16) var(--s24); }
     /* Opening the install steps must not slide the download out from under the cursor. */
     .stage:has([data-state='granted']) { align-content: start; }
     .stage:has([data-state='granted']) .speech { align-self: start; }

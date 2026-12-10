@@ -545,7 +545,7 @@ class AskActivity : Activity() {
     // "set me up" resumes first-run setup when screen access is what's missing and setup was never finished; anything
     // else (the debug Termux engine) and every later time, Settings holds the fix.
     private fun setupFailed() = fail(Trouble.SETUP, Checks.blocking(this) ?: SETUP_LINE, { Checks.blocking(this) == null }) {
-        openHome(if (!MittenService.running && Setup.unfinished(this)) MittenActivity.Page.SETUP else MittenActivity.Page.SETTINGS)
+        openHome(if (!Setup.consented(this) || !MittenService.running && Setup.unfinished(this)) MittenActivity.Page.SETUP else MittenActivity.Page.SETTINGS)
     }
 
     private fun loudLine(on: Boolean) {
@@ -681,7 +681,9 @@ class AskActivity : Activity() {
                     failed -> PebbleView.Mood.SORRY
                     else -> PebbleView.Mood.IDLE
                 }
+                val back = Agent.handedBack
                 head.title.say(when {
+                    back != null -> "your turn."
                     Agent.resultOk -> "done."
                     stopped -> "stopped."
                     else -> "i couldn't do it."
@@ -701,6 +703,18 @@ class AskActivity : Activity() {
                 if (again != null) {
                     fix.relabel("try again")
                     fixGo = { start(again) }
+                    fixVisible = true
+                }
+                // The screen handed back is under the sheet, or in an app the user has since left.
+                val open = back?.takeIf { it.isNotEmpty() }?.let { packageManager.getLaunchIntentForPackage(it) }
+                if (open != null) {
+                    fix.relabel("open ${Skills.label(this, back)}")
+                    // Under the sheet the screen may sit in another app's task (a UPI app's PIN inside a shop's), which a
+                    // launcher intent would cover with the app's home.
+                    fixGo = {
+                        if (MittenService.appBehind() != back) runCatching { startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        finish()
+                    }
                     fixVisible = true
                 }
                 resting = true
@@ -959,7 +973,7 @@ class AskActivity : Activity() {
     private fun googleRecognizer(): ComponentName? =
         packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
             .map { it.serviceInfo }
-            .filter { it.packageName != packageName }
+            .filter { !Gate.mitten(it.packageName) }
             .sortedByDescending { it.packageName == VoiceRecognizer.GOOGLE }
             .firstOrNull()
             ?.let { ComponentName(it.packageName, it.name) }

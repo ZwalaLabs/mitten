@@ -36,7 +36,7 @@ object Analytics {
 
     // Everything else is dropped before it is queued, so an SDK default turned on later can't send something unvetted.
     private val EVENTS = setOf(
-        "setup_started", "setup_step", "restricted_help", "setup_done", "checks",
+        "setup_started", "setup_step", "restricted_help", "setup_consent", "setup_done", "checks",
         "run_started", "run_ended", "approval", "sheet_opened", "sheet_submitted", "sheet_abandoned", "saved_task_created",
         "\$screen", "\$exception", "Application Installed", "Application Updated", "Application Opened", "Application Backgrounded",
     )
