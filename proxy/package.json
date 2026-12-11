@@ -9,9 +9,12 @@
 		"check": "cf workers types && vp check",
 		"format": "vp fmt",
 		"test": "vp test",
+		"test:tear": "tear test test/spend.system.ts --runs 200 --schedule random",
 		"typecheck": "cf workers types && vp check --no-fmt --no-lint"
 	},
 	"devDependencies": {
+		"@anomaly/tear": "0.3.1",
+		"@anomaly/tear-cloudflare": "0.3.1",
 		"@cloudflare/vite-plugin": "^2.0.0-rc.0",
 		"@cloudflare/vitest-plugin": "^1.8.3",
 		"cf": "^1.0.0-rc.7",

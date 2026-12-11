@@ -4,6 +4,8 @@ A Cloudflare Worker between Mitten and OpenRouter, so the APK holds no model key
 
 `pnpm test` and `pnpm check` need nothing but `pnpm install`.
 
+`pnpm test:tear` runs the Tear model test of the spend caps and hold settlement (`test/spend.system.ts`); it needs Bun on PATH.
+
 ## Run it locally
 
 Against `scripts/fake-provider.js` in place of OpenRouter, from the repo root:
