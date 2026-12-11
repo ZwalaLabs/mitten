@@ -134,7 +134,7 @@ object Chat {
 
     class Usage(val prompt: Int, val completion: Int, val cached: Int, val cost: Double?)
 
-    class Reply(val text: String, val calls: List<ToolCall>, val finish: String?, val usage: Usage?, val provider: String?, val error: String?)
+    class Reply(val text: String, val calls: List<ToolCall>, val finish: String?, val usage: Usage?, val provider: String?, val error: String?, val model: String? = null)
 
     // Why a stream can't be used, with the HTTP-like code an error chunk carried, if any.
     class Failure(val code: Int?, val message: String)
@@ -148,6 +148,7 @@ object Chat {
         private var finish: String? = null
         private var usage: Usage? = null
         private var provider: String? = null
+        private var model: String? = null
         private var error: String? = null
         private var errorCode: Int? = null
         private var last = -1
@@ -176,6 +177,8 @@ object Chat {
             }
             // OpenRouter sends no provider header; the routed host is only in each chunk.
             o.str("provider")?.takeIf { it.isNotEmpty() }?.let { provider = it }
+            // The model that answered, which a proxy may have swapped for the one requested.
+            o.str("model")?.takeIf { it.isNotEmpty() }?.let { model = it }
             o.optJSONObject("usage")?.let { u ->
                 usage = Usage(
                     u.optInt("prompt_tokens"), u.optInt("completion_tokens"),
@@ -218,7 +221,7 @@ object Chat {
         fun reply(): Reply = Reply(
             text.toString(),
             calls.entries.map { (i, s) -> ToolCall(s[0].ifEmpty { "call_$i" }, s[1], s[2]) },
-            finish, usage, provider, error,
+            finish, usage, provider, error, model,
         )
     }
 }

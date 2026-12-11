@@ -101,6 +101,16 @@ export function clean(s: string): string {
 // windows is still found whole. However a regex behaves on a long input, its work is bounded by the window, so masking is
 // linear in the text's length. Matches are bounded too; a value, token or link that runs on past its bound is hidden to
 // the end of its run.
+//
+// Known gaps, which still reach the stored copy:
+// - digits spelled out or in CJK numerals;
+// - a code typed one digit per tool call, or split across messages or across JSON fields with other values between;
+// - a 3-digit code with no code word before it ("ending in 123"), and digits interleaved with letters ("4a8b2c");
+// - a code after a word in another script ("验证码R7KXQ", "密码是hunter2"), unless it is a number of 4 or more digits;
+// - up to 4 digits in brackets that start a line before a Latin letter ("[4829] is your code"), as a screen's element numbers do;
+// - what `phone type` types when no screen in the turn shows a password field and the field's label doesn't say it is
+//   secret in a language secretLabel knows;
+// - a number of up to 3 digits under a plain "code" key in JSON ("code":429), far more often an error code.
 
 const WINDOW = 2_000;
 const OVERLAP = 256;

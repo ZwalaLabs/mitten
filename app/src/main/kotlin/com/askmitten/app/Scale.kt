@@ -9,8 +9,8 @@ import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-// docs/design/scale.md in dp and sp. Every size, gap, radius and shadow in the app comes from here; if nothing fits,
-// change scale.md first, then this file.
+// The scale askmitten.com shares (:root in site/src/styles/global.css), in dp and sp. Every size, gap, radius and shadow in the
+// app comes from here; change a step in both. docs/design/scale.md has the rules for choosing one.
 
 object Space {
     const val s4 = 4f
@@ -84,7 +84,7 @@ object Weight {
     const val strong = 600
 }
 
-// scale.md's shadows are two CSS layers; Android draws one key and one ambient shadow from an elevation, so each step is
+// The site's shadows are two CSS layers; Android draws one key and one ambient shadow from an elevation, so each step is
 // the elevation that reads closest, tinted with ink at the shadow's strength.
 enum class Shadow(val elevation: Float, val alpha: Float) {
     ONE(Border.hair, 0.08f),

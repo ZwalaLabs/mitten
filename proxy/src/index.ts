@@ -2,6 +2,7 @@ import { MODEL, TurnRecorder, holdFor, upstreamBody } from "./chat.ts";
 import { DurableObjectMeter, type Hold, type Meter } from "./meter.ts";
 import { idHash, mint, verify } from "./token.ts";
 import {
+	exportRun,
 	exportTurn,
 	labels,
 	langfuse,
@@ -357,6 +358,54 @@ export async function chat(
 	return response;
 }
 
+const MAX_END = 256 * 1024;
+
+// The app says a run is over, for its trace only, so the answer doesn't wait for it or say whether it was stored.
+async function runEnded(
+	req: Request,
+	env: Cloudflare.Env,
+	ctx: Ctx,
+	tracer?: Tracer,
+): Promise<Response> {
+	const said = labels(req.headers);
+	const auth = req.headers.get("Authorization") ?? "";
+	const id = auth.startsWith("Bearer ")
+		? await verify(env.TOKEN_SECRET, auth.slice(7).trim())
+		: null;
+	if (!id) return fail(401, "bad_token", "This install's token isn't valid.");
+	const who = await idHash(id);
+	if (!(await env.CHAT_LIMIT.limit({ key: who })).success)
+		return fail(429, "rate_limited", "Too many requests; slow down.", {}, { "Retry-After": "10" });
+	const raw = await readBody(req, MAX_END);
+	if (!raw) return tooLarge();
+	let body: Record<string, unknown> | undefined;
+	try {
+		body = JSON.parse(new TextDecoder().decode(raw));
+	} catch {}
+	const session = body?.session_id;
+	if (!body || typeof session !== "string" || !session || session.length > 128)
+		return fail(400, "bad_request", "The body must be a JSON object with a session_id.");
+	if (tracer && said.version !== undefined)
+		ctx.waitUntil(
+			exportRun(
+				tracer.lf,
+				tracer.log,
+				{
+					install: id,
+					who,
+					session,
+					labels: said,
+					build: (env as TraceEnv).BUILD ?? "prod",
+					maxChars: maxChars(env as TraceEnv),
+					now: Date.now(),
+					body,
+				},
+				log,
+			),
+		);
+	return new Response(null, { status: 204 });
+}
+
 export default {
 	async fetch(req, env, ctx) {
 		const { pathname } = new URL(req.url);
@@ -372,6 +421,11 @@ export default {
 				new DurableObjectMeter(ctx.exports.MeterObject),
 				lf && { lf, log: ctx.exports.TraceLog },
 			);
+		}
+		if (pathname === "/v1/runs/end") {
+			if (req.method !== "POST") return fail(405, "method", "Use POST.");
+			const lf = langfuse(env as TraceEnv);
+			return runEnded(req, env, ctx, lf && { lf, log: ctx.exports.TraceLog });
 		}
 		// The app's warm-up opens a connection here while the Ask sheet is up.
 		if (pathname === "/v1/models" && (req.method === "GET" || req.method === "HEAD"))

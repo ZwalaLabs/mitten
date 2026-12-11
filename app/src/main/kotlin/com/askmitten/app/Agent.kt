@@ -745,8 +745,8 @@ object Agent {
         post(ctx, ID_RUN, CHANNEL_RUN, "Mitten is on it", display, ongoing = true, actions = listOf("Stop" to broadcast(ctx, ACTION_STOP, null, 0)))
         main.postDelayed({
             if (running && runId == id) {
-                kill(ctx, id)
                 Analytics.reason("watchdog")
+                AgentLoop.endingFor(id, "watchdog")
                 done(ctx, "The agent stopped responding, so I ended the task.", id, failed = true)
             }
         }, WATCHDOG_MS)
@@ -784,6 +784,7 @@ object Agent {
         val outcome = if (stopped) RunOutcome.STOPPED else if (resultOk) RunOutcome.DONE else RunOutcome.DIDNT_FINISH
         this.outcome = outcome
         Analytics.runEnded(outcome, declined)
+        AgentLoop.ended(id, outcome, handedBack = turn != null)
         val again = Retry(prompt, task, origin, interactive, source)
         logId?.let { if (retry) retries[it] = again }
         stopped = false
@@ -886,6 +887,7 @@ object Agent {
     fun endUnwatched(ctx: Context, text: String, run: Int?) {
         if (!running || run != null && run != runId) return
         Analytics.reason("needs_yes")
+        AgentLoop.endingFor(runId, "needs_yes")
         done(ctx, text, runId, failed = true)
     }
 

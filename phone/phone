@@ -1,7 +1,9 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # Reads and drives the phone's screen through Mitten Dev's accessibility service; only debug builds run the Termux engine, on port 8766.
 TOKEN=$(cat "$HOME/.phone_token" 2>/dev/null)
-call() { curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -H "X-Phone: 5" -G "http://127.0.0.1:8766/$1" "${@:2}" || echo "error: Mitten Dev is not reachable; is Mitten Dev on in Accessibility settings?"; }
+# Sends neither the token nor the command until whatever holds the port proves it knows the token: another app can take the port while Mitten Dev is down.
+ours() { local n want; n=$(head -c 16 /dev/urandom | sha256sum); n=${n%% *}; want=$(printf %s "$TOKEN:$n" | sha256sum); [ -n "$TOKEN" ] && [ ${#want} -ge 64 ] && [ "$(curl -s --max-time 5 "http://127.0.0.1:8766/prove?n=$n")" = "${want%% *}" ]; }
+call() { ours && curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -H "X-Phone: 5" -G "http://127.0.0.1:8766/$1" "${@:2}" || echo "error: Mitten Dev is not reachable; is Mitten Dev on in Accessibility settings? If it is, run scripts/install.sh again"; }
 case "${1:-}" in
   screen|apps|brief|ping) call "$1" ;;
   skill) call skill --data-urlencode "name=${2:-}" ;;

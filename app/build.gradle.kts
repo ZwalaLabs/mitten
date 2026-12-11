@@ -92,16 +92,14 @@ android {
     }
     buildTypes {
         // The hosted proxy each build type talks to: debug builds use the dev proxy and its own records.
-        // Mitten Dev (.dev) installs and runs beside the release app, so its server needs its own port; phone/phone calls 8766.
+        // Mitten Dev (.dev) installs and runs beside the release app.
         debug {
             applicationIdSuffix = ".dev"
-            buildConfigField("int", "PORT", "8766")
             buildConfigField("boolean", "SPEECH", speech(true))
             buildConfigField("String", "POSTHOG_KEY", posthogKey("mitten.posthog.dev"))
             buildConfigField("String", "HOSTED_BASE", "\"https://api-dev.askmitten.com/v1\"")
         }
         release {
-            buildConfigField("int", "PORT", "8765")
             buildConfigField("boolean", "SPEECH", speech(false))
             buildConfigField("String", "POSTHOG_KEY", posthogKey("mitten.posthog.prod"))
             buildConfigField("String", "HOSTED_BASE", "\"https://api.askmitten.com/v1\"")

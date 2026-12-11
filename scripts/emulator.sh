@@ -1,7 +1,9 @@
 #!/bin/bash
 # Creates, starts, provisions and stops a stock Android 15 Pixel 7 emulator as a test target for Mitten.
 # Usage: scripts/emulator.sh create|start|provision|key|stop|status
+# The emulator has no window; to see it: adb -s emulator-5554 exec-out screencap -p > shot.png
 # Only ever talks to EMU_SERIAL (default emulator-5554); refuses any serial that is not an emulator.
+# Other scripts need ANDROID_SERIAL=emulator-5554, such as scripts/dev-key.sh for the in-app loop's key (key here is for pi in Termux).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -160,6 +162,7 @@ grant_services() {
     a shell settings put secure enabled_accessibility_services "$cur" ;;
   esac
   a shell settings put secure accessibility_enabled 1
+  # RECEIVE_SENSITIVE_NOTIFICATIONS (appops) would stop Android 15 hiding one-time codes from Mitten; testers can't grant it, so it stays off here.
   a shell cmd notification allow_listener "$PKG/com.askmitten.app.NotifReader"
   a shell cmd role add-role-holder android.app.role.ASSISTANT "$PKG"
   # Long-press power opens the default assistant (5 = LONG_PRESS_POWER_ASSISTANT) instead of the power menu.

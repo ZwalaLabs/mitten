@@ -72,6 +72,7 @@ object Analytics {
             captureDeepLinks = false
             // Its screen names are class or title strings; only show()'s own page names go out as \$screen.
             captureScreenViews = false
+            // Requests still arrive from the phone's IP address, so each PostHog project must have "Discard client IP data" on.
             disableGeoIp = true
             captureElementInteractions = false
             capturePushNotificationSubscriptions = false
@@ -84,6 +85,7 @@ object Analytics {
             // A person per install, so "email us and we'll delete yours" can delete it with its events.
             personProfiles = PersonProfiles.ALWAYS
             bootstrap = PostHogBootstrapConfig(distinctId = id)
+            // Does nothing unless the PostHog project's own exception autocapture setting is on.
             errorTrackingConfig.autoCapture = true
             errorTrackingConfig.inAppIncludes.add("com.askmitten.app")
             debug = BuildConfig.DEBUG

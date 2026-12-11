@@ -3,7 +3,10 @@
 # The redirect is a models.json in Mitten's own files (adb run-as, debuggable builds only), which the runner copies into pi's fresh config folder,
 # and a model-base-url file next to it, which the in-app loop reads instead of OpenRouter's address (also debuggable builds only).
 # While the base URL is there, the engine's "auto" setting picks the in-app loop; choose Termux on the engine page to test pi.
-# Usage: scripts/fake-provider.sh start|stop|plan JSON|clear|requests|check [ABSENT_TEXT ...]
+# phone ask, intent, link, once, every, when, cancel and remember work only inside a run, so test them as a plan turn, not through tmx.sh.
+# Usage: scripts/fake-provider.sh start|stop|plan JSON|clear|requests|check [skill:NAME | no-skill:NAME | ABSENT_TEXT ...]
+#   plan '[{"phone":"phone open Settings"},{"text":"done"}]'   the turns, described in fake-provider.js
+#   Always stop afterwards, or real runs keep going to the fake.
 set -euo pipefail
 : "${ANDROID_SERIAL:?set ANDROID_SERIAL to the target device (see adb devices)}"
 cd "$(dirname "$0")/.."

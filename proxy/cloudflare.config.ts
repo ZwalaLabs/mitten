@@ -2,7 +2,8 @@ import { bindings, defineConfig, exports, triggers } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
 // `--mode dev` is the second Worker, mitten-api-dev at api-dev.askmitten.com, with its own budgets and lower caps.
-// `--mode fake` is that dev Worker with upstream calls sent to scripts/fake-provider.js on this machine (README, "Test locally").
+// `--mode fake` is that dev Worker with upstream calls sent to scripts/fake-provider.js on this machine (README, "Run it locally").
+// Never deploy it: its model calls and traces go to 127.0.0.1. ./deploy.sh deploys the other two.
 export default defineConfig(({ mode }) => {
 	const dev = mode === "dev" || mode === "fake";
 	return {
@@ -10,6 +11,7 @@ export default defineConfig(({ mode }) => {
 			name: dev ? "mitten-api-dev" : "mitten-api",
 			compatibilityDate: "2026-11-27",
 			entrypoint,
+			// The workers.dev URLs answer too, with the same token checks; workersDev: false would turn them off.
 			domains: [dev ? "api-dev.askmitten.com" : "api.askmitten.com"],
 			// Invocation logs carry request headers, bearer included, so only the Worker's own redacted lines are kept.
 			observability: { enabled: true, logs: { enabled: true, invocationLogs: false } },
@@ -18,7 +20,7 @@ export default defineConfig(({ mode }) => {
 				TraceLog: exports.durableObject({ storage: "sqlite" }),
 			},
 			// On a paid plan, a CPU limit stops one pathological request from running long: masking the worst 1 MB request
-			// measured took about 25 ms (README, "Traces"). The free plan's 10 ms limit can't be changed, and a deploy with this
+			// measured took about 25 ms. The free plan's 10 ms limit can't be changed, and a deploy with this
 			// set may be refused there.
 			// limits: { cpuMs: 1_000 },
 			// Deletes stored traces as they reach TRACE_KEEP_DAYS (src/trace.ts).
@@ -27,7 +29,10 @@ export default defineConfig(({ mode }) => {
 			// to deploy while a declared secret is unset, and the Worker must deploy, with tracing off, before they exist. Local
 			// dev reads only declared secrets from .dev.vars, and only warns when one is missing.
 			env: {
+				// On its OpenRouter account keep Input & Output Logging and Broadcast off: either copies users' prompts elsewhere. A
+				// credit limit on the key is the last backstop on spend.
 				OPENROUTER_KEY: bindings.secret(),
+				// Changing it makes every install mint a new token, and with it start a fresh daily allowance.
 				TOKEN_SECRET: bindings.secret(),
 				...(mode === "fake"
 					? { LANGFUSE_PUBLIC_KEY: bindings.secret(), LANGFUSE_SECRET_KEY: bindings.secret() }
@@ -45,7 +50,8 @@ export default defineConfig(({ mode }) => {
 				UPSTREAM_URL: bindings.text(
 					mode === "fake" ? "http://127.0.0.1:8799/v1" : "https://openrouter.ai/api/v1",
 				),
-				DAILY_CAP_USD: bindings.text(dev ? "0.2" : "0.5"),
+				// dev is our own test phones, so one may use the whole dev total.
+				DAILY_CAP_USD: bindings.text(dev ? "5" : "0.5"),
 				// A sideloaded app can't prove it is genuine, so anyone can mint tokens and a reinstall gets a fresh allowance; this bounds all of it.
 				GLOBAL_DAILY_USD: bindings.text(dev ? "5" : "50"),
 				MAX_TOKENS: bindings.text("1024"),
@@ -56,13 +62,14 @@ export default defineConfig(({ mode }) => {
 				HOLD_PRICE_IN_PER_M: bindings.text("1"),
 				HOLD_PRICE_OUT_PER_M: bindings.text("4"),
 				BUILD: bindings.text(dev ? "dev" : "prod"),
-				// `--mode fake` sends traces to a stand-in on this machine (README, "Test locally").
 				LANGFUSE_HOST: bindings.text(
 					mode === "fake" ? "http://127.0.0.1:8796" : "https://cloud.langfuse.com",
 				),
 				// Characters masked and stored for one turn, across all its fields.
 				TRACE_MAX_CHARS: bindings.text("100000"),
 				// Langfuse Hobby never deletes traces by itself, so this does; kept 89 days to match "within 90 days" in the privacy copy.
+				// The daily sweep needs the Langfuse keys: deleting one to stop tracing also stops deletion, so traces already stored
+				// outlive that promise unless you delete them in Langfuse.
 				TRACE_KEEP_DAYS: bindings.text("89"),
 			},
 		},

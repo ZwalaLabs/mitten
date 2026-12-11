@@ -14,3 +14,6 @@ content/
 # Release APKs from scripts/release.sh
 dist/
 __pycache__/
+
+# Telegram test-bot tokens for evals; the owner fills it in
+evals/tg-bots.local

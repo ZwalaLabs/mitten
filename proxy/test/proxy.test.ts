@@ -10,6 +10,7 @@ let cost = 0.001;
 let reply = "hi";
 // A chunk put before the finish, for streams with tool calls.
 let extra: unknown[] = [];
+let finish = "stop";
 // What reached Langfuse, and how the fake Langfuse answers: a status, or "throw" for an unreachable host.
 let traced: { method: string; url: string; headers: Headers; body: any; bytes: number }[] = [];
 let langfuse: number | "throw" = 200;
@@ -27,7 +28,7 @@ const stream = (c: number) =>
 			choices: [{ index: 0, delta: { role: "assistant", content: reply } }],
 		},
 		...extra,
-		{ id: "gen-1", provider: "Morph", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+		{ id: "gen-1", provider: "Morph", choices: [{ index: 0, delta: {}, finish_reason: finish }] },
 		{
 			id: "gen-1",
 			provider: "Morph",
@@ -42,6 +43,7 @@ beforeEach(() => {
 	cost = 0.001;
 	reply = "hi";
 	extra = [];
+	finish = "stop";
 	traced = [];
 	langfuse = 200;
 	const real = globalThis.fetch;
@@ -364,8 +366,9 @@ it("hides secrets by their keys, in JSON, broken JSON and headers, and leaves ot
 	expect(maskJson(ask, true)).toBe(ask);
 });
 
-const attrs = (body: any) => {
-	const span = body.resourceSpans[0].scopeSpans[0].spans[0];
+const spans = (body: any): any[] => body.resourceSpans[0].scopeSpans[0].spans;
+const attrs = (body: any, i = 0) => {
+	const span = spans(body)[i];
 	const a: Record<string, unknown> = {};
 	for (const { key, value } of span.attributes)
 		a[key] =
@@ -489,6 +492,119 @@ it("traces each turn of a run, masked, without changing the stream, and only for
 	await sweep(later);
 	expect(traced).toHaveLength(2);
 });
+
+it("files a run's turns and phone commands under one run, sent once, with nothing the model didn't see", async () => {
+	const t = await token();
+	const run = "0b7d3c52-91aa-4c1e-8f0e-5a6b7c8d9e0f";
+	const app = { "X-Mitten-Version": "0.9.0", "X-Mitten-Source": "user" };
+	const call = (id: string, command: string) => ({
+		id,
+		type: "function",
+		function: { name: "phone", arguments: JSON.stringify({ command }) },
+	});
+	const end = async (body: Record<string, unknown>) => {
+		const before = traced.length;
+		const r = await SELF.fetch("https://api.test/v1/runs/end", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${t}`, ...app },
+			body: JSON.stringify(body),
+		});
+		for (let i = 0; i < 25 && traced.length === before; i++)
+			await new Promise((ok) => setTimeout(ok, 20));
+		return r.status;
+	};
+	const over = {
+		session_id: run,
+		task: "text Kenji the code 482913",
+		answer: "Sent 482913 to Kenji.",
+		outcome: "done",
+		reason: "answered",
+		started: 9_000,
+		ended: 100,
+		steps: [
+			{
+				name: "phone",
+				arguments: '{"command":"phone type 5 \\"hunter2\\""}',
+				started: 800,
+				ended: 300,
+				failed: false,
+				result: "never stored",
+			},
+		],
+	};
+	const turn1 = [{ role: "user", content: "text Kenji the code 482913" }];
+	const turn2 = [
+		...turn1,
+		{
+			role: "assistant",
+			content: null,
+			tool_calls: [call("a", "phone screen"), call("b", "phone tap Send"), call("c", "phone back")],
+		},
+		{ role: "tool", tool_call_id: "a", content: '[1] text "OTP 482913"' },
+		{ role: "tool", tool_call_id: "b", content: 'error: nothing on screen matches "Send"' },
+		{ role: "tool", tool_call_id: "c", content: "error: not run: the user didn't approve" },
+	];
+	await ask(
+		t,
+		{ messages: turn1, session_id: run },
+		{ ...app, "X-Mitten-Turn": "1", "X-Mitten-Steps": "none" },
+	);
+	const second = { ...app, "X-Mitten-Turn": "2", "X-Mitten-Steps": "5000-3000,2900-2400,90-90" };
+	// A turn that failed is sent again with the same results, which only the turn that worked reports.
+	extra = [{ error: { message: "upstream broke" } }];
+	await ask(t, { messages: turn2, session_id: run }, second);
+	extra = [];
+	finish = "error";
+	await ask(t, { messages: turn2, session_id: run }, second);
+	finish = "stop";
+	await ask(t, { messages: turn2, session_id: run }, second);
+	expect(traced.map((x) => spans(x.body).map((s) => s.name))).toEqual([
+		["turn-1"],
+		["turn-2"],
+		["turn-2"],
+		["turn-2", "phone screen", "phone tap", "phone back"],
+	]);
+	const at = (s: any, k: string) => Number(BigInt(s[k]) / 1_000_000n);
+	const [gen, screen, tap] = spans(traced[3].body);
+	expect(at(gen, "startTimeUnixNano") - at(screen, "startTimeUnixNano")).toBe(5000);
+	expect(at(screen, "endTimeUnixNano") - at(screen, "startTimeUnixNano")).toBe(2000);
+	expect(at(tap, "endTimeUnixNano") - at(tap, "startTimeUnixNano")).toBe(500);
+	expect([1, 2, 3].map((i) => attrs(traced[3].body, i).a["langfuse.observation.level"])).toEqual([
+		"DEFAULT",
+		"ERROR",
+		"WARNING",
+	]);
+	expect(attrs(traced[3].body, 1).a).toMatchObject({
+		"langfuse.observation.type": "tool",
+		"langfuse.observation.input": '{"command":"phone screen"}',
+		"langfuse.observation.output": '[1] text "OTP [code]"',
+		"langfuse.session.id": run,
+	});
+
+	expect(await end(over)).toBe(204);
+	expect(traced).toHaveLength(5);
+	const root = attrs(traced[4].body);
+	expect(root.span.name).toBe("run");
+	expect(root.span.parentSpanId).toBeUndefined();
+	expect(at(root.span, "endTimeUnixNano") - at(root.span, "startTimeUnixNano")).toBe(8900);
+	expect(root.a).toMatchObject({
+		"langfuse.observation.type": "agent",
+		"langfuse.observation.input": "text Kenji the code [code]",
+		"langfuse.observation.metadata.outcome": "done",
+		"langfuse.observation.metadata.reason": "answered",
+	});
+	const all = traced.flatMap((x) => spans(x.body));
+	expect(new Set(all.map((s) => s.traceId)).size).toBe(1);
+	expect(new Set(all.map((s) => s.spanId)).size).toBe(all.length);
+	for (const s of all) if (s !== root.span) expect(s.parentSpanId).toBe(root.span.spanId);
+	const last = JSON.stringify(traced[4].body);
+	for (const kept of ["482913", "hunter2", "never stored"]) expect(last).not.toContain(kept);
+
+	// Sent again, or for a run with no stored turn, an end stores nothing.
+	expect(await end(over)).toBe(204);
+	expect(await end({ ...over, session_id: "1b7d3c52-91aa-4c1e-8f0e-5a6b7c8d9e0f" })).toBe(204);
+	expect(traced).toHaveLength(5);
+}, 20_000);
 
 it("stores a small span for any request, however many parts it has", async () => {
 	const t = await token();

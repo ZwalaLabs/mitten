@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.SystemClock
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -26,23 +27,78 @@ object Endpoint {
     // Debuggable builds only: a stand-in for OpenRouter (scripts/fake-provider.sh), or a proxy running locally (proxy/README.md).
     const val BASE_FILE = "model-base-url"
     const val PROXY_FILE = "proxy-base-url"
+    // Debuggable builds only: one OpenRouter model id in place of Chat.MODEL, for comparing models (evals/run --model).
+    const val MODEL_FILE = "model"
     private const val WARM_EVERY_MS = 30_000L
+    // The proxy drops a longer X-Mitten-Steps, and stores at most 30 commands of one reply.
+    private const val MAX_STEPS = 30
 
     // What an overridden base gets instead of the key, which goes to the real host only.
     private const val PLACEHOLDER_BEARER = "local-dev"
 
     // bearer is null for the proxy, whose bearer is this install's token().
-    class Config(val base: String, val bearer: String?, val proxy: Boolean) {
+    class Config(val base: String, val bearer: String?, val proxy: Boolean, val model: String = Chat.MODEL) {
         // Mitten's own endpoint or a debug stand-in for it; a user's own key goes to OpenRouter and gets no Mitten headers.
         val ours get() = base != OPENROUTER
     }
 
-    // What the proxy records with each turn: who started the run, which turn it is (0 for a rule's condition check) and the app version.
-    fun tag(c: HttpURLConnection, ep: Config, source: RunSource, turn: Int) {
+    // What the proxy records with each turn: who started the run, which turn it is (0 for a rule's condition check), the app
+    // version and, in a run, when the commands before it ran, as "started-ended" in milliseconds before now: the phone's
+    // clock may be wrong.
+    fun tag(c: HttpURLConnection, ep: Config, source: RunSource, turn: Int, steps: List<AgentLoop.Step>? = null) {
         if (!ep.ours) return
         c.setRequestProperty("X-Mitten-Source", source.name.lowercase())
         c.setRequestProperty("X-Mitten-Turn", turn.toString())
         c.setRequestProperty("X-Mitten-Version", BuildConfig.VERSION_NAME)
+        val now = SystemClock.elapsedRealtime()
+        steps?.let { l -> c.setRequestProperty("X-Mitten-Steps", l.take(MAX_STEPS).joinToString(",") { "${now - it.from}-${now - it.to}" }.ifEmpty { "none" }) }
+    }
+
+    // Tells the proxy a run is over, so its record holds the whole run. The commands no turn reported go without their
+    // results: what the model never saw doesn't leave the phone for this.
+    fun ended(ctx: Context, session: String, source: RunSource, task: String, answer: String?, startedAt: Long, e: AgentLoop.Ending, why: String?, steps: List<AgentLoop.Step>) {
+        val ep = load(ctx)
+        if (!ep.proxy) return
+        val bearer = line(ctx, TOKEN_FILE) ?: return
+        // The run's own wake lock is gone by now.
+        val lock = ctx.getSystemService(android.os.PowerManager::class.java)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:run-end").apply { acquire(20_000L) }
+        try {
+            val c = open(ctx, "${ep.base}/runs/end")
+            try {
+                c.requestMethod = "POST"
+                c.instanceFollowRedirects = false
+                c.doOutput = true
+                c.connectTimeout = 8_000
+                c.readTimeout = 8_000
+                c.setRequestProperty("Content-Type", "application/json")
+                c.setRequestProperty("Accept-Encoding", "identity")
+                c.setRequestProperty("Authorization", "Bearer $bearer")
+                tag(c, ep, source, 0)
+                val now = SystemClock.elapsedRealtime()
+                val body = JSONObject()
+                    .put("session_id", session)
+                    .put("task", task)
+                    .put("answer", answer)
+                    .put("outcome", e.outcome.name.lowercase())
+                    .put("reason", why)
+                    .put("started", now - startedAt)
+                    .put("ended", now - e.at)
+                    .put("steps", JSONArray(steps.take(MAX_STEPS).map {
+                        JSONObject().put("name", it.call.name).put("arguments", it.call.arguments)
+                            .put("started", now - it.from).put("ended", now - it.to).put("failed", it.failed)
+                    }))
+                    .toString().toByteArray()
+                c.setFixedLengthStreamingMode(body.size)
+                c.outputStream.use { it.write(body) }
+                val code = c.responseCode
+                if (code !in 200..299) throw http(code, "")
+            } finally {
+                c.disconnect()
+            }
+        } finally {
+            if (lock.isHeld) lock.release()
+        }
     }
 
     // A stand-in for OpenRouter wins, then a local proxy (both debug-only test setups), then a developer key, then the proxy.
@@ -55,7 +111,9 @@ object Endpoint {
 
     fun load(ctx: Context): Config {
         fun url(name: String) = if (debuggable(ctx)) line(ctx, name)?.takeIf { it.startsWith("http://") || it.startsWith("https://") }?.trimEnd('/') else null
-        return choose(line(ctx, KEY_FILE), url(BASE_FILE), url(PROXY_FILE))
+        val c = choose(line(ctx, KEY_FILE), url(BASE_FILE), url(PROXY_FILE))
+        val model = if (debuggable(ctx)) line(ctx, MODEL_FILE) else null
+        return if (model == null) c else Config(c.base, c.bearer, c.proxy, model)
     }
 
     private fun line(ctx: Context, name: String): String? =
@@ -140,7 +198,7 @@ object Endpoint {
     // with the same token, so it counts against this install's daily allowance like any model turn.
     fun yes(ctx: Context, prompt: List<String>): Boolean {
         val ep = load(ctx)
-        val body = Chat.verdict(prompt).toString().toByteArray()
+        val body = Chat.verdict(prompt, ep.model).toString().toByteArray()
         // The check runs while the screen may be off; a short wake lock keeps the phone from dozing mid-request.
         val lock = ctx.getSystemService(android.os.PowerManager::class.java)
             .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:rule-check").apply { acquire(40_000L) }
@@ -183,7 +241,7 @@ object Endpoint {
             s.failure()?.let { throw IOException(it.message) }
             val r = s.reply()
             val u = r.usage
-            Log.i(AgentLoop.TAG, "rule check · ${r.provider ?: "?"} · ${u?.prompt ?: "?"} in, ${u?.completion ?: "?"} out" +
+            Log.i(AgentLoop.TAG, "rule check · ${r.model ?: "?"} · ${r.provider ?: "?"} · ${u?.prompt ?: "?"} in, ${u?.completion ?: "?"} out" +
                 (u?.cost?.let { " · $" + "%.6f".format(java.util.Locale.ROOT, it) } ?: "") + " · said \"${r.text.trim().take(20)}\"")
             val word = r.text.trim().lowercase()
             return when {

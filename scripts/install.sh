@@ -39,7 +39,7 @@ carry() {
     echo "kept the old $OLD app, stopped (its screen access is off); once Mitten Dev works, run with MITTEN_REMOVE_OLD=1 or uninstall it to install the release build"
   fi
 }
-# The Irona-era package is a different app that holds port 8765, which the release build needs.
+# The Irona-era package is Mitten under its old name.
 if adb -s "$ANDROID_SERIAL" shell pm path dev.irona.hands >/dev/null 2>&1; then carry dev.irona.hands 1; fi
 # Debug builds used to install as com.askmitten.app, which blocks the release install (other signing key); run-as only works on a debug build, so a release install is never touched.
 # Copied once, into a Mitten Dev that has no data yet, so a later run never overwrites newer Mitten Dev data.

@@ -189,6 +189,7 @@ export class TurnRecorder {
 	cut = 0;
 	calls: ToolCall[] = [];
 	finish: string | undefined;
+	done = false;
 	error: string | undefined;
 	firstAt: number | undefined;
 	private buf = "";
@@ -213,6 +214,7 @@ export class TurnRecorder {
 		const l = raw.trimEnd();
 		if (!l.startsWith("data:")) return;
 		const payload = l.slice(5).trim();
+		if (payload === "[DONE]") this.done = true;
 		if (!payload.startsWith("{")) return;
 		let o: Obj;
 		try {

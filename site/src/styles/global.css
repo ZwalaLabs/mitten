@@ -25,6 +25,7 @@
     radial-gradient(ellipse 48% 64% at 100% 16%, rgb(242 167 180 / 0.2) 0%, rgb(242 167 180 / 0) 100%),
     linear-gradient(180deg, var(--paper) 0%, #fbeee6 56%, var(--peach) 100%);
 
+  /* The scale the app shares (Scale.kt): change a step in both. docs/design/scale.md has the rules for choosing one. */
   --s4: 4px; --s8: 8px; --s12: 12px; --s16: 16px; --s24: 24px; --s32: 32px;
   --s48: 48px; --s64: 64px; --s96: 96px; --s128: 128px;
 

@@ -29,7 +29,8 @@ import kotlin.concurrent.thread
 
 class MittenService : AccessibilityService() {
     companion object {
-        const val PORT = BuildConfig.PORT
+        // phone/phone, the server's only client, calls this port.
+        private const val PORT = 8766
         private const val WAITING = "error: waiting for the user's answer"
         private const val MAX_TASK = 200
         private val QUOTED = Regex("\"[^\"]*\"|“[^”]*”")
@@ -339,7 +340,13 @@ class MittenService : AccessibilityService() {
         if (Agent.unattended()) awake(true)
         registerReceiver(screenOff, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
         Agent.reset(this)
-        thread(name = "mitten-server", isDaemon = true) { serve() }
+        // Only the debug Termux engine uses the server. Any app could reach it, or take its port first and so keep Mitten off.
+        if (BuildConfig.DEBUG) {
+            thread(name = "mitten-server", isDaemon = true) { serve() }
+        } else {
+            running = true
+            Agent.onChange?.invoke()
+        }
         registerReceiver(unlocked, android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT))
         Scheduler.fire(this)
         Rules.connected(this)
@@ -703,7 +710,10 @@ class MittenService : AccessibilityService() {
         val authorised = expected != null &&
             MessageDigest.isEqual(expected.toByteArray(), token.toByteArray())
         var status = 200
-        val body = if (!authorised) {
+        // phone asks for this before it sends the token, since another app can hold the port while Mitten Dev is down.
+        val body = if (path == "/prove" && expected != null) {
+            MessageDigest.getInstance("SHA-256").digest("$expected:${params["n"]}".toByteArray()).joinToString("") { "%02x".format(it) }
+        } else if (!authorised) {
             status = 403
             "error: bad or missing token"
         } else {

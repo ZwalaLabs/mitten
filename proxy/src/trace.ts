@@ -1,5 +1,8 @@
-// Each model turn, masked, to Langfuse as one OpenTelemetry span, after the stream has ended. Tracing never touches the
-// bytes the app gets, and any failure in it is swallowed and logged as one line without content.
+// Each run, masked, to Langfuse as OpenTelemetry spans: a "run" with its model turns and phone commands under it. Tracing
+// never touches the bytes the app gets, and any failure in it is swallowed and logged as one line without content.
+// Langfuse can't update a span it has accepted (https://langfuse.com/faq/all/tracing-data-updates), so each is sent once,
+// complete: a turn after its stream has ended, with the commands whose results it read, and the run when the app says it
+// is over. The turns of a run whose end never arrives have no parent, and Langfuse lists them side by side.
 import { DurableObject } from "cloudflare:workers";
 import { MODEL, type TurnRecorder } from "./chat.ts";
 import { maskJson, maskStored } from "./mask.ts";
@@ -35,7 +38,9 @@ const int = (v: string | undefined, fallback: number, min: number, max: number) 
 export const maxChars = (env: TraceEnv) => int(env.TRACE_MAX_CHARS, 100_000, 1_000, 1_000_000);
 export const keepDays = (env: TraceEnv) => int(env.TRACE_KEEP_DAYS, 89, 1, 365);
 
-export type Labels = { version?: string; source?: string; turn?: number };
+// When a phone command started and ended, in milliseconds before the app sent the request that reports it.
+export type Step = { from: number; to: number };
+export type Labels = { version?: string; source?: string; turn?: number; steps?: Step[] };
 
 const SOURCES = new Set(["user", "routine", "once", "rule"]);
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,16})?$/;
@@ -49,6 +54,14 @@ export function labels(h: Headers): Labels {
 	if (s && SOURCES.has(s)) out.source = s;
 	const t = h.get("X-Mitten-Turn");
 	if (t && /^\d{1,3}$/.test(t) && Number(t) > 0) out.turn = Number(t);
+	// Sent on every turn, "none" included, by the app builds that also report a run's end.
+	const steps = h.get("X-Mitten-Steps");
+	if (steps === "none") out.steps = [];
+	else if (steps && steps.length <= 1_200 && /^\d{1,8}-\d{1,8}(?:,\d{1,8}-\d{1,8})*$/.test(steps))
+		out.steps = steps.split(",").map((x) => {
+			const [from, to] = x.split("-").map(Number);
+			return { from, to: Math.min(from, to) };
+		});
 	return out;
 }
 
@@ -57,14 +70,18 @@ const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "
 
 // The session hashed with the install id, so another install can't write into this run's trace by sending the same
 // session id. A call without a session (a rule's condition check) is a trace of its own.
-export async function traceId(install: string, session: string | undefined): Promise<string> {
-	if (!session) return hex(crypto.getRandomValues(new Uint8Array(16)));
+// The run's own span id comes from the same hash, so its turns can name it as their parent before it is sent.
+export type Ids = { trace: string; run?: string };
+export async function traceIds(install: string, session: string | undefined): Promise<Ids> {
+	if (!session) return { trace: hex(crypto.getRandomValues(new Uint8Array(16))) };
 	const d = await crypto.subtle.digest(
 		"SHA-256",
 		new TextEncoder().encode(`${install}:${session}`),
 	);
-	return hex(new Uint8Array(d)).slice(0, 32);
+	const h = hex(new Uint8Array(d));
+	return { trace: h.slice(0, 32), run: h.slice(32, 48) };
 }
+const newSpanId = () => hex(crypto.getRandomValues(new Uint8Array(8)));
 
 // A short stand-in for a client-chosen id: tool calls still pair up with their results, and nothing the client wrote is kept.
 function shortHash(s: string): string {
@@ -234,13 +251,15 @@ function storedTools(tools: unknown, b: Budget): unknown {
 		: kept;
 }
 
-export type Turn = {
+type Context = {
 	install: string;
 	who: string;
 	session: string | undefined;
 	labels: Labels;
 	build: string;
 	maxChars: number;
+};
+export type Turn = Context & {
 	body: Obj;
 	start: number;
 	end: number;
@@ -252,6 +271,7 @@ export type Turn = {
 	rec: TurnRecorder;
 };
 
+const DAY_MS = 86_400_000;
 type Attr = { key: string; value: Obj };
 function value(v: unknown): Obj {
 	if (typeof v === "string") return { stringValue: v };
@@ -263,8 +283,122 @@ function value(v: unknown): Obj {
 }
 const nanos = (ms: number) => `${Math.round(ms)}000000`;
 
-// One OTLP/JSON request holding the turn as a Langfuse generation (https://langfuse.com/integrations/native/opentelemetry).
-export function span(t: Turn, trace: string, chars = t.maxChars): string {
+type Span = {
+	id: string;
+	parent?: string;
+	name: string;
+	start: number;
+	end: number;
+	level: "DEFAULT" | "WARNING" | "ERROR";
+	why?: string;
+	attributes: [string, unknown][];
+};
+
+// One OTLP/JSON request (https://langfuse.com/integrations/native/opentelemetry). Langfuse keeps the trace's own fields on
+// every span, so each carries them.
+function request(c: Context, trace: string, spans: Span[]): string {
+	const { source, version } = c.labels;
+	const tags = [source && `source:${source}`, version && `version:${version}`, `build:${c.build}`];
+	const common: [string, unknown][] = [
+		["langfuse.trace.name", c.session ? "run" : "rule-check"],
+		["langfuse.user.id", c.who],
+		["langfuse.session.id", storedSession(c.session)],
+		["langfuse.environment", c.build],
+		["langfuse.release", version],
+		["langfuse.trace.tags", tags.filter(Boolean)],
+		["langfuse.trace.metadata.source", source],
+		["langfuse.trace.metadata.app_version", version],
+		["langfuse.trace.metadata.build", c.build],
+	];
+	return JSON.stringify({
+		resourceSpans: [
+			{
+				resource: { attributes: [{ key: "service.name", value: { stringValue: "mitten-api" } }] },
+				scopeSpans: [
+					{
+						scope: { name: "mitten-api" },
+						spans: spans.map((s) => ({
+							traceId: trace,
+							spanId: s.id,
+							parentSpanId: s.parent,
+							name: s.name,
+							kind: 3,
+							startTimeUnixNano: nanos(s.start),
+							endTimeUnixNano: nanos(Math.max(s.end, s.start)),
+							attributes: [
+								...common,
+								...s.attributes,
+								["langfuse.observation.level", s.level] as const,
+								["langfuse.observation.status_message", s.why] as const,
+							]
+								.filter(([, v]) => v !== undefined && v !== null && v !== "")
+								.map(([key, v]): Attr => ({ key, value: value(v) })),
+							status: s.level === "ERROR" ? { code: 2, message: s.why } : { code: 1 },
+						})),
+					},
+				],
+			},
+		],
+	});
+}
+
+// "phone screen" for a call of `phone screen …`, so a command's runs can be filtered and timed together.
+function commandName(args: string, tool: string): string {
+	const command = /^\s*\{\s*"command"\s*:\s*"(?:phone )?([a-z]{2,16})(?![^\s"\\])/.exec(args)?.[1];
+	return command ? `phone ${command}` : tool || "phone";
+}
+
+// Refused by the user or by Mitten rather than failed: the command itself never went wrong.
+const HELD = /^error: (?:not run|not done|the user did not approve)/;
+
+function commandSpan(
+	call: Obj | undefined,
+	result: string | undefined,
+	level: Span["level"],
+	at: Step,
+	now: number,
+	parent: string | undefined,
+): Span {
+	const f = isObj(call?.function) ? call.function : {};
+	const args = str(f.arguments);
+	return {
+		id: newSpanId(),
+		parent,
+		name: commandName(args, str(f.name)),
+		start: now - at.from,
+		end: now - at.to,
+		level,
+		why: level === "DEFAULT" ? undefined : result?.slice(0, 500),
+		attributes: [
+			["langfuse.observation.type", "tool"],
+			["langfuse.observation.input", args],
+			["langfuse.observation.output", result],
+		],
+	};
+}
+
+// The commands whose results this turn is the first to read: those of the last reply, in order, each answered by one tool
+// message. Taken from the stored messages, so they are masked and cut already.
+function commandSpans(stored: Obj[], t: Turn, parent: string | undefined): Span[] {
+	const at = stored.findLastIndex((m) => m.role === "assistant");
+	const calls = at < 0 ? undefined : stored[at].tool_calls;
+	if (!Array.isArray(calls)) return [];
+	const results = stored.slice(at + 1).filter((m) => m.role === "tool");
+	return calls.slice(0, results.length).map((call, i) => {
+		const result = str(results[i].content);
+		const level = HELD.test(result) ? "WARNING" : result.startsWith("error:") ? "ERROR" : "DEFAULT";
+		return commandSpan(
+			call,
+			result,
+			level,
+			t.labels.steps?.[i] ?? { from: 0, to: 0 },
+			t.start,
+			parent,
+		);
+	});
+}
+
+export function turnSpans(t: Turn, ids: Ids, chars = t.maxChars): string {
 	const r = t.rec;
 	const b = new Budget(chars);
 	const sent = Array.isArray(t.body.messages) ? t.body.messages : [];
@@ -282,7 +416,9 @@ export function span(t: Turn, trace: string, chars = t.maxChars): string {
 			reply,
 		);
 	const err = t.error ?? r.error;
-	const ok = t.status === 200 && t.whole && !err;
+	// As the app judges it (Chat.kt, failure): it sends any other turn again.
+	const complete = r.finish ? r.finish !== "error" : r.done;
+	const ok = t.status === 200 && t.whole && complete && !err;
 	const why = ok
 		? undefined
 		: b.text(
@@ -292,82 +428,104 @@ export function span(t: Turn, trace: string, chars = t.maxChars): string {
 			);
 	const messages = storedMessages(sent, b);
 	const input = JSON.stringify({ messages, tools: storedTools(t.body.tools, b) });
-	const { source, version, turn } = t.labels;
-	const tags = [source && `source:${source}`, version && `version:${version}`, `build:${t.build}`];
-	const a: [string, unknown][] = [
-		["langfuse.observation.type", "generation"],
-		["langfuse.trace.name", t.session ? "run" : "rule-check"],
-		["langfuse.user.id", t.who],
-		["langfuse.session.id", storedSession(t.session)],
-		["langfuse.environment", t.build],
-		["langfuse.release", version],
-		["langfuse.trace.tags", tags.filter(Boolean)],
-		["langfuse.trace.metadata.source", source],
-		["langfuse.trace.metadata.app_version", version],
-		["langfuse.trace.metadata.build", t.build],
-		["langfuse.observation.metadata.turn", turn],
-		// The provider, finish reason, generation id and model come from OpenRouter, not the client: cut, not masked.
-		["langfuse.observation.metadata.provider", r.provider?.slice(0, 64)],
-		["langfuse.observation.metadata.status", t.status],
-		["langfuse.observation.metadata.finish_reason", r.finish?.slice(0, 32)],
-		["langfuse.observation.metadata.whole", t.whole],
-		["langfuse.observation.metadata.error", why],
-		["langfuse.observation.metadata.generation_id", t.generation?.slice(0, 128)],
-		["langfuse.observation.input", input],
-		["langfuse.observation.output", JSON.stringify(reply)],
-		["langfuse.observation.model.name", r.model?.slice(0, 128) || MODEL],
-		[
-			"langfuse.observation.model.parameters",
-			JSON.stringify({ max_tokens: t.body.max_tokens, reasoning_effort: "none" }),
+	const { turn, steps } = t.labels;
+	const parent = steps ? ids.run : undefined;
+	const generation: Span = {
+		id: newSpanId(),
+		parent,
+		name: turn ? `turn-${turn}` : t.session ? "turn" : "rule-check",
+		start: t.start,
+		end: t.end,
+		level: ok ? "DEFAULT" : "ERROR",
+		why,
+		attributes: [
+			["langfuse.observation.type", "generation"],
+			["langfuse.observation.metadata.turn", turn],
+			// The provider, finish reason, generation id and model come from OpenRouter, not the client: cut, not masked.
+			["langfuse.observation.metadata.provider", r.provider?.slice(0, 64)],
+			["langfuse.observation.metadata.status", t.status],
+			["langfuse.observation.metadata.finish_reason", r.finish?.slice(0, 32)],
+			["langfuse.observation.metadata.whole", t.whole],
+			["langfuse.observation.metadata.error", why],
+			["langfuse.observation.metadata.generation_id", t.generation?.slice(0, 128)],
+			["langfuse.observation.input", input],
+			["langfuse.observation.output", JSON.stringify(reply)],
+			["langfuse.observation.model.name", r.model?.slice(0, 128) || MODEL],
+			[
+				"langfuse.observation.model.parameters",
+				JSON.stringify({ max_tokens: t.body.max_tokens, reasoning_effort: "none" }),
+			],
+			[
+				"langfuse.observation.usage_details",
+				r.usage?.prompt !== undefined
+					? JSON.stringify({ input: r.usage.prompt, output: r.usage.completion ?? 0 })
+					: undefined,
+			],
+			[
+				"langfuse.observation.cost_details",
+				r.usage?.cost !== undefined ? JSON.stringify({ total: r.usage.cost }) : undefined,
+			],
+			[
+				"langfuse.observation.completion_start_time",
+				r.firstAt !== undefined ? new Date(r.firstAt).toISOString() : undefined,
+			],
 		],
-		[
-			"langfuse.observation.usage_details",
-			r.usage?.prompt !== undefined
-				? JSON.stringify({ input: r.usage.prompt, output: r.usage.completion ?? 0 })
-				: undefined,
+	};
+	// The app sends a failed turn again with the same results, so only the turn that worked reports them.
+	return request(t, ids.trace, [
+		generation,
+		...(ok && steps ? commandSpans(messages, t, parent) : []),
+	]);
+}
+
+const OUTCOMES = new Set(["done", "didnt_finish", "stopped"]);
+const MAX_ENDED_STEPS = 64;
+const ago = (v: unknown) => (typeof v === "number" && v >= 0 ? Math.min(Math.round(v), DAY_MS) : 0);
+
+export type RunEnd = Context & { session: string; now: number; body: Obj };
+
+// The run itself, and the commands no turn read: the app sends those without their results, since the model never saw them.
+export function runSpans(e: RunEnd, ids: Ids, chars = Math.min(e.maxChars, 40_000)): string {
+	const b = new Budget(chars);
+	// The screen the last commands typed into isn't known here, so whatever they typed is treated as a password.
+	b.typed = true;
+	const { body, now } = e;
+	const outcome = OUTCOMES.has(str(body.outcome)) ? str(body.outcome) : undefined;
+	const reason = /^[a-z_]{1,24}$/.exec(str(body.reason))?.[0];
+	const failed = outcome === "didnt_finish";
+	const run: Span = {
+		id: ids.run ?? newSpanId(),
+		name: "run",
+		start: now - Math.max(ago(body.started), ago(body.ended)),
+		end: now - ago(body.ended),
+		level: failed ? "ERROR" : "DEFAULT",
+		why: failed ? reason : undefined,
+		attributes: [
+			["langfuse.observation.type", "agent"],
+			["langfuse.observation.input", b.text(str(body.task), Math.floor(chars / 4))],
+			["langfuse.observation.output", b.text(str(body.answer), Math.floor(chars / 4))],
+			["langfuse.observation.metadata.outcome", outcome],
+			["langfuse.observation.metadata.reason", reason],
 		],
-		[
-			"langfuse.observation.cost_details",
-			r.usage?.cost !== undefined ? JSON.stringify({ total: r.usage.cost }) : undefined,
-		],
-		[
-			"langfuse.observation.completion_start_time",
-			r.firstAt !== undefined ? new Date(r.firstAt).toISOString() : undefined,
-		],
-		["langfuse.observation.level", ok ? "DEFAULT" : "ERROR"],
-		["langfuse.observation.status_message", why],
-	];
-	const attributes: Attr[] = a
-		.filter(([, v]) => v !== undefined && v !== null && v !== "")
-		.map(([key, v]) => ({ key, value: value(v) }));
-	return JSON.stringify({
-		resourceSpans: [
-			{
-				resource: { attributes: [{ key: "service.name", value: { stringValue: "mitten-api" } }] },
-				scopeSpans: [
-					{
-						scope: { name: "mitten-api" },
-						spans: [
-							{
-								traceId: trace,
-								spanId: hex(crypto.getRandomValues(new Uint8Array(8))),
-								name: turn ? `turn-${turn}` : t.session ? "turn" : "rule-check",
-								kind: 3,
-								startTimeUnixNano: nanos(t.start),
-								endTimeUnixNano: nanos(Math.max(t.end, t.start)),
-								attributes,
-								status: ok ? { code: 1 } : { code: 2, message: why },
-							},
-						],
-					},
-				],
-			},
-		],
-	});
+	};
+	const steps = Array.isArray(body.steps) ? body.steps.slice(0, MAX_ENDED_STEPS).filter(isObj) : [];
+	return request(e, ids.trace, [
+		run,
+		...steps.map((s) => {
+			const from = ago(s.started);
+			return commandSpan(
+				storedCall({ function: s }, b),
+				"(the run ended before the model read the result)",
+				s.failed === true ? "ERROR" : "DEFAULT",
+				{ from, to: Math.min(from, ago(s.ended)) },
+				now,
+				ids.run,
+			);
+		}),
+	]);
 }
 
 type Log = (o: Record<string, unknown>) => void;
-const DAY_MS = 86_400_000;
 const INDEX = "index";
 // The day this isolate last put in the index, and when, so a turn usually costs one Durable Object call, not two. It is
 // written again every hour, in case the sweep has since taken the day out.
@@ -383,13 +541,13 @@ export async function exportTurn(
 	say: Log,
 ): Promise<void> {
 	try {
-		const trace = await traceId(t.install, t.session);
-		let body = span(t, trace);
+		const ids = await traceIds(t.install, t.session);
+		let body = turnSpans(t, ids);
 		for (let chars = t.maxChars; bytes(body) > MAX_SPAN_BYTES && chars > 0;) {
 			chars = chars > 3_000 ? Math.floor(chars / 3) : 0;
-			body = span(t, trace, chars);
+			body = turnSpans(t, ids, chars);
 		}
-		if (bytes(body) > MAX_SPAN_BYTES) body = span({ ...t, body: {} }, trace, 0);
+		if (bytes(body) > MAX_SPAN_BYTES) body = turnSpans({ ...t, body: {} }, ids, 0);
 		const day = today(t.start);
 		const now = Date.now();
 		if (indexed.day !== day || now - indexed.at > 3_600_000) {
@@ -397,30 +555,78 @@ export async function exportTurn(
 			indexed.day = day;
 			indexed.at = now;
 		}
-		await log.get(log.idFromName(day)).add(trace);
-		const r = await fetch(`${lf.host}/api/public/otel/v1/traces`, {
-			method: "POST",
-			headers: {
-				Authorization: lf.auth,
-				"Content-Type": "application/json",
-				"x-langfuse-ingestion-version": "4",
-			},
-			body,
-			signal: AbortSignal.timeout(10_000),
-		});
-		const answer = r.ok ? await r.text() : (await r.body?.cancel(), "");
-		const rejected = r.ok ? Number(/"rejectedSpans"\s*:\s*"?(\d+)/.exec(answer)?.[1] ?? 0) : 0;
-		if (!r.ok || rejected > 0)
-			say({ at: "trace", install: t.who, status: r.status, ...(rejected ? { rejected } : {}) });
+		await log.get(log.idFromName(day)).add(ids.trace);
+		await send(lf, body, t.who, say);
 	} catch (e) {
 		say({ at: "trace", install: t.who, error: e instanceof Error ? e.name : "unknown" });
 	}
 }
 
+async function send(lf: Langfuse, body: string, who: string, say: Log): Promise<void> {
+	const r = await fetch(`${lf.host}/api/public/otel/v1/traces`, {
+		method: "POST",
+		headers: {
+			Authorization: lf.auth,
+			"Content-Type": "application/json",
+			"x-langfuse-ingestion-version": "4",
+		},
+		body,
+		signal: AbortSignal.timeout(10_000),
+	});
+	const answer = r.ok ? await r.text() : (await r.body?.cancel(), "");
+	const rejected = r.ok ? Number(/"rejectedSpans"\s*:\s*"?(\d+)/.exec(answer)?.[1] ?? 0) : 0;
+	if (!r.ok || rejected > 0)
+		say({ at: "trace", install: who, status: r.status, ...(rejected ? { rejected } : {}) });
+}
+
+// A run's end is exported once, and only for a run with a stored turn: turns are paid for out of the daily cap, so a
+// client can't fill Langfuse with ends alone. The last turn may still be on its way to the log when the end arrives.
+export async function exportRun(
+	lf: Langfuse,
+	log: DurableObjectNamespace<TraceLog>,
+	e: RunEnd,
+	say: Log,
+	waits = [0, 500, 1_500, 4_000],
+): Promise<void> {
+	try {
+		const ids = await traceIds(e.install, e.session);
+		for (const ms of waits) {
+			if (ms) await new Promise((ok) => setTimeout(ok, ms));
+			// A run that crossed midnight is in both days' objects.
+			for (const day of [today(e.now), today(e.now - DAY_MS)]) {
+				const was = await log.get(log.idFromName(day)).end(ids.trace);
+				if (was === "ended") return;
+				if (was === "open") {
+					const body = runSpans(e, ids);
+					return await send(
+						lf,
+						bytes(body) > MAX_SPAN_BYTES ? runSpans(e, ids, 1_000) : body,
+						e.who,
+						say,
+					);
+				}
+			}
+		}
+	} catch (err) {
+		say({ at: "trace", install: e.who, error: err instanceof Error ? err.name : "unknown" });
+	}
+}
+
+const ENDED = 2;
+
 // One object per UTC day holds the trace ids first seen that day; the object named "index" holds the days still pending.
 export class TraceLog extends DurableObject {
 	add(key: string): void {
 		if (this.ctx.storage.kv.get(key) === undefined) this.ctx.storage.kv.put(key, 1);
+	}
+
+	// Whether the run was open, marking it ended.
+	end(trace: string): "open" | "ended" | undefined {
+		const was = this.ctx.storage.kv.get(trace);
+		if (was === undefined) return undefined;
+		if (was === ENDED) return "ended";
+		this.ctx.storage.kv.put(trace, ENDED);
+		return "open";
 	}
 
 	take(limit: number): string[] {

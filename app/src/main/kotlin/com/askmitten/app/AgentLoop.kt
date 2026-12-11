@@ -57,6 +57,34 @@ object AgentLoop {
         var conn: HttpURLConnection? = null
 
         var sendChecked = false
+
+        val startedAt = SystemClock.elapsedRealtime()
+
+        // The last reply's commands, in order, for the trace: the next turn that gets an answer reports and clears them.
+        val steps = ArrayList<Step>()
+
+        @Volatile
+        var why: String? = null
+
+        // For the trace: the answer without what Mitten adds for the user alone, which the model never saw.
+        var answer: String? = null
+
+        @Volatile
+        var ending: Ending? = null
+    }
+
+    // Times are elapsedRealtime.
+    class Step(val call: Chat.ToolCall, val from: Long, val to: Long, val failed: Boolean)
+
+    class Ending(val outcome: RunOutcome, val handedBack: Boolean, val at: Long)
+
+    // Agent.done's word on how a run ended, whoever ended it; the loop's thread sends it once it has stopped.
+    fun ended(id: Int?, outcome: RunOutcome, handedBack: Boolean) {
+        current?.takeIf { it.id == id }?.ending = Ending(outcome, handedBack, SystemClock.elapsedRealtime())
+    }
+
+    fun endingFor(id: Int?, why: String) {
+        current?.takeIf { it.id == id }?.why = why
     }
 
     @Volatile
@@ -84,10 +112,12 @@ object AgentLoop {
             } catch (e: Limited) {
                 Log.i(TAG, "run $id: over the proxy's limit")
                 Analytics.reason("limit")
+                r.why = "limit"
                 runCatching { end(ctx, r, e.message ?: "", failed = true) }
             } catch (e: ModelFailed) {
                 Log.w(TAG, "run $id: model unreachable: ${brief(e.cause ?: e)}")
-                Analytics.reason(if (Endpoint.offline(ctx)) "offline" else "model_unreachable")
+                r.why = if (Endpoint.offline(ctx)) "offline" else "model_unreachable"
+                Analytics.reason(r.why!!)
                 val said = if (Endpoint.offline(ctx)) "I'm offline, so I stopped. Check Wi-Fi or mobile data, then try again."
                 else "I couldn't get an answer from the AI model, so I stopped. ${e.message}"
                 runCatching { end(ctx, r, said, failed = true) }
@@ -95,9 +125,19 @@ object AgentLoop {
                 if (debug) Log.e(TAG, "run $id failed", e) else Log.e(TAG, "run $id failed: ${e.javaClass.name} at ${e.stackTrace.firstOrNull()}")
                 Analytics.error(e)
                 Analytics.reason("crash")
+                r.why = "crash"
                 runCatching { end(ctx, r, "Something went wrong inside Mitten, so I stopped: ${e.message ?: e.javaClass.simpleName}", failed = true) }
+            } finally {
+                reportEnd(ctx, r)
             }
         }
+    }
+
+    private fun reportEnd(ctx: Context, r: Run) {
+        val e = r.ending ?: return
+        val why = if (e.handedBack) "hand_back" else if (e.outcome == RunOutcome.STOPPED) "stopped" else r.why
+        runCatching { Endpoint.ended(ctx, r.session, r.source, r.task, r.answer, r.startedAt, e, why, r.steps) }
+            .onFailure { Log.w(TAG, "run ${r.id}: its end wasn't recorded: ${brief(it)}") }
     }
 
     // Any thread; returns at once. The request is closed on its own thread, since closing a TLS socket may write to it.
@@ -148,9 +188,14 @@ object AgentLoop {
             if (endsOnAdded(declined, r.added.isNotEmpty())) return end(ctx, r, declined!!, failed = false, why = "declined")
             added(r, messages)
             val reply = ask(ctx, ep, r, messages, turn)
+            r.steps.clear()
+            fun result(call: Chat.ToolCall, text: String, from: Long = SystemClock.elapsedRealtime(), to: Long = SystemClock.elapsedRealtime()) {
+                r.steps += Step(call, from, to, text.startsWith("error:"))
+                messages.put(Chat.tool(call.id, text))
+            }
             messages.put(Chat.assistant(reply))
             if (reply.finish == "length" && reply.calls.isNotEmpty()) {
-                reply.calls.forEach { messages.put(Chat.tool(it.id, "error: your reply was cut off before this call was complete; issue it again with complete arguments")) }
+                reply.calls.forEach { result(it, "error: your reply was cut off before this call was complete; issue it again with complete arguments") }
                 if (++format >= MAX_FORMAT) return end(ctx, r, "My replies kept getting cut off, so I stopped.", failed = true, why = "cut_off")
                 continue
             }
@@ -168,24 +213,24 @@ object AgentLoop {
             for (call in reply.calls) {
                 check(r)
                 if (held) {
-                    messages.put(Chat.tool(call.id, "error: not run: read Mitten's note on your phone done first"))
+                    result(call, "error: not run: read Mitten's note on your phone done first")
                     continue
                 }
                 // A step planned before the user's correction may be the very thing they meant to change.
                 if (r.added.isNotEmpty()) reopened = true
                 if (reopened) {
-                    messages.put(Chat.tool(call.id, "error: not run: the user added something before this step; read their message, then decide again"))
+                    result(call, "error: not run: the user added something before this step; read their message, then decide again")
                     continue
                 }
                 // A step after a denied or unanswered approval must not run: it may be the very action the user refused.
                 if (refused) {
-                    messages.put(Chat.tool(call.id, NOT_APPROVED))
+                    result(call, NOT_APPROVED)
                     continue
                 }
                 val parsed = parse(call)
                 if (parsed is String) {
                     Analytics.tool("invalid")
-                    messages.put(Chat.tool(call.id, parsed))
+                    result(call, parsed)
                     if (++format >= MAX_FORMAT) return end(ctx, r, "I couldn't form a working command three times in a row, so I stopped.", failed = true, why = "bad_command")
                     continue
                 }
@@ -197,12 +242,12 @@ object AgentLoop {
                     val said = (if (c is PhoneCommand.Call.Fail) c.text else (c as PhoneCommand.Call.Done).text).ifBlank { reply.text }
                     val text = (if (ends) said.trim() else answer(said, acted)).ifEmpty { if (ends) "I couldn't do it." else declined ?: "Done." }
                     if (!ends && declined == null && unbacked(r, text)) {
-                        messages.put(Chat.tool(call.id, NO_SEND_SEEN))
+                        result(call, NO_SEND_SEEN)
                         held = true
                         continue
                     }
                     if (finish(ctx, r, text, failed = ends, say = c is PhoneCommand.Call.Done && c.say, why = if (ends) "gave_up" else if (declined != null) "declined" else "answered")) return
-                    messages.put(Chat.tool(call.id, "error: not done yet: the user added something; read their message"))
+                    result(call, "error: not done yet: the user added something; read their message")
                     reopened = true
                     continue
                 }
@@ -213,9 +258,17 @@ object AgentLoop {
                 }
                 acted = true
                 val t0 = SystemClock.elapsedRealtime()
-                val out = clip(run(r, c))
+                val out = try {
+                    clip(run(r, c))
+                } catch (e: Cancelled) {
+                    r.steps += Step(call, t0, SystemClock.elapsedRealtime(), failed = false)
+                    throw e
+                }
+                val t1 = SystemClock.elapsedRealtime()
                 // Release builds log only the verb: command text can hold what the user typed or read.
-                Log.i(TAG, "tool ${SystemClock.elapsedRealtime() - t0} ms: " + if (debug) command(call).take(120) else verb(c))
+                Log.i(TAG, "tool ${t1 - t0} ms: " + if (debug) command(call).take(120) else verb(c))
+                // Stop, or a hand-back this very command caused: the record still shows it ran.
+                if (r.cancelled) r.steps += Step(call, t0, t1, failed = false)
                 check(r)
                 val loop = when {
                     out.startsWith(MittenService.TYPING) -> null
@@ -225,6 +278,7 @@ object AgentLoop {
                     else -> null
                 }
                 if (loop != null && loop.repeats >= MAX_REPEAT) {
+                    r.steps += Step(call, t0, t1, out.startsWith("error:"))
                     Log.i(TAG, "run ${r.id}: stopped on a cycle of ${loop.period} step(s) repeated ${loop.repeats} times")
                     return end(ctx, r, if (loop.period == 1) "I tried the same step $MAX_REPEAT times and the screen stayed the same, so I stopped."
                     else "I kept going round the same few steps and the screens kept coming back the same, so I stopped.", failed = true, why = "cycle")
@@ -236,7 +290,7 @@ object AgentLoop {
                 }
                 val no = c is PhoneCommand.Call.Route && notApproved(c.path, out)
                 if (no) declined = if (unanswered(out)) UNANSWERED_END else DECLINED_END
-                messages.put(Chat.tool(call.id, (if (nudge == null) out else "$out\n\n" + cycleNote(nudge.period)) + if (no) "\n\n$DECLINED" else ""))
+                result(call, (if (nudge == null) out else "$out\n\n" + cycleNote(nudge.period)) + if (no) "\n\n$DECLINED" else "", t0, t1)
                 if (c is PhoneCommand.Call.Route && (c.path == "/ask" && out.trim() != "approved" || no)) refused = true
             }
         }
@@ -436,7 +490,7 @@ object AgentLoop {
     // One model turn, retried on network errors, 408, 429 and 5xx; the loop has run nothing from a reply until it is whole.
     // On the proxy, a refused token is replaced once, and a spending limit ends the run at once.
     private fun ask(ctx: Context, ep: Endpoint.Config, r: Run, messages: JSONArray, turn: Int): Chat.Reply {
-        val body = Chat.body(messages, r.session).toString().toByteArray()
+        val body = Chat.body(messages, r.session, ep.model).toString().toByteArray()
         var attempt = 0
         var bearer = ep.bearer
         var renewed = false
@@ -497,7 +551,7 @@ object AgentLoop {
             c.setRequestProperty("Accept-Encoding", "identity")
             c.setRequestProperty("X-Title", "Mitten")
             bearer?.let { c.setRequestProperty("Authorization", "Bearer $it") }
-            Endpoint.tag(c, ep, r.source, turn)
+            Endpoint.tag(c, ep, r.source, turn, r.steps)
             c.connect()
             check(r)
             val sent = SystemClock.elapsedRealtime()
@@ -534,7 +588,7 @@ object AgentLoop {
     private fun report(ctx: Context, r: Run, turn: Int, t0: Long, sent: Long, headers: Long, first: Long, end: Long, bytes: Int, reply: Chat.Reply) {
         val u = reply.usage
         val since = if (turn == 1 && submitAt > 0) " · submit→first byte ${sent - submitAt} ms, submit→first token ${first - submitAt} ms" else ""
-        val line = "model turn $turn · ${reply.provider ?: "?"} · connect ${sent - t0} ms, first token ${first - sent} ms, all ${end - sent} ms · " +
+        val line = "model turn $turn · ${reply.model ?: "?"} · ${reply.provider ?: "?"} · connect ${sent - t0} ms, first token ${first - sent} ms, all ${end - sent} ms · " +
             "${bytes / 1024} KB up · ${u?.prompt ?: "?"} in (${u?.cached ?: 0} cached), ${u?.completion ?: "?"} out" +
             (u?.cost?.let { " · $" + "%.5f".format(Locale.ROOT, it) } ?: "") + " · ${reply.calls.size} calls, finish ${reply.finish}"
         Log.i(TAG, line + since + " (headers ${headers - sent} ms)")
@@ -545,7 +599,12 @@ object AgentLoop {
 
     private fun end(ctx: Context, r: Run, text: String, failed: Boolean, say: Boolean = false, why: String? = null) {
         if (r.cancelled) return
-        why?.let(Analytics::reason)
+        why?.let {
+            r.why = it
+            // Without a why the text quotes an exception, which can hold anything.
+            r.answer = text
+            Analytics.reason(it)
+        }
         // Only a run that stops early ends with words unread; the user should know they were dropped. Agent.follow holds this
         // lock, so no word lands after the drain.
         val said = synchronized(Agent) { unread(text, generateSequence { r.added.poll() }.toList()) }

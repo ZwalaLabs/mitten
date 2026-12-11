@@ -4,7 +4,15 @@ Repo-wide rules for agents. app/src/main/assets/agent/AGENTS.md is the brief the
 
 ## Source of truth
 
-The code is the source of truth. Don't describe implemented behaviour in docs. When the code can't show why it does something (a platform quirk, a bug workaround, an invariant, a measured number behind a constant), put a one-line comment at that code. Unbuilt plans and open questions go in GitHub issues, not markdown; once a decision that conflicts with a plan is made, update its issue, since there are no specs to update. The docs that stay are steps someone runs (proxy/README.md, docs/release.md, docs/emulator.md), docs/cast.md, docs/design/scale.md (the scale shared with askmitten.com's CSS), and research in docs/research/ while the decision it informs is still open.
+The code is the source of truth. A sentence goes in a doc only if nothing below can hold it:
+
+- What something does, its values and its limits: nowhere else. The code says it.
+- Why, when the code can't show it (a platform quirk, a bug workaround, an invariant, a known gap, a measured number behind a constant): a one-line comment at that code.
+- Steps someone runs: a script, with its usage in its header. A doc only names the script.
+- What is deployed, released, set up or measured, by whom and when: nowhere. Ask the system, or read the commit or PR.
+- Plans, open questions and research: a GitHub issue, updated when a decision changes it.
+
+That leaves four docs: proxy/README.md, evals/README.md, docs/cast.md and docs/design/scale.md. Adding one, specs and design notes included, needs the owner's yes. When a change makes a line in a doc wrong, delete the line or move it to the list above rather than correct it. A PR that adds lines to a doc says why the code can't hold them.
 
 ## Names and copy
 
@@ -24,4 +32,5 @@ Mitten changes too fast to maintain a large unit suite, and most of it (what the
 
 - Don't add unit tests, except for exact rules where a silent break is costly. The ones there are: parsing the model's `phone` commands (PhoneCommandTest), strict tool-call JSON (ChatTest), how a run's end is judged (AgentLoopTest), what the agent may never touch (GateTest), matching a rule's sender by name (NamesTest) and schedule times (SchedulesTest). The proxy keeps its few tests in proxy/test.
 - Verify behaviour on a device instead: run the task several times on the emulator or the Oppo and report the count (for example 5/5), with timings from `adb logcat -s mitten-loop`.
-- End-to-end device evals live in `evals/`: `evals/run --list`, then `evals/run --case ID --repeat 3` on an emulator. See `evals/README.md`.
+- End-to-end device evals: `evals/run --list`, then `evals/run --case ID --repeat 3` on an emulator (`scripts/emulator.sh`).
+- Never run `uiautomator dump` during a run, on the emulator or a phone: it makes Mitten's accessibility service restart. Use `phone screen` or `screencap`.
