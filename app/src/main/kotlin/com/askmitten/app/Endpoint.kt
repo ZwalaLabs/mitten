@@ -206,27 +206,42 @@ object Endpoint {
     // One short request outside a run, for a rule's condition check: true for yes, false for no. It goes where runs go,
     // with the same token, so it counts against this install's daily allowance like any model turn.
     fun yes(ctx: Context, prompt: List<String>): Boolean {
+        val word = said(ctx, prompt).trim().lowercase()
+        return when {
+            word.startsWith("yes") -> true
+            word.startsWith("no") -> false
+            else -> throw IOException("the check answered \"${word.take(20)}\"")
+        }
+    }
+
+    // The same short request, for a check that answers in a few words.
+    // whole: an answer cut off at maxTokens throws, so a name cut short never counts as one.
+    fun said(ctx: Context, prompt: List<String>, maxTokens: Int = 5, source: RunSource = RunSource.RULE, whole: Boolean = false): String {
         val ep = load(ctx)
-        val body = Chat.verdict(prompt, ep.model).toString().toByteArray()
+        val body = Chat.verdict(prompt, ep.model, maxTokens).toString().toByteArray()
         // The check runs while the screen may be off; a short wake lock keeps the phone from dozing mid-request.
         val lock = ctx.getSystemService(android.os.PowerManager::class.java)
             .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:rule-check").apply { acquire(40_000L) }
         try {
             val bearer = ep.bearer ?: token(ctx, ep)
             return try {
-                ask(ep, bearer, body)
+                ask(ctx, ep, bearer, body, source, whole)
             } catch (e: Http) {
                 if (e.code != 401 || !ep.proxy || ep.bearer != null) throw e
                 Log.w(AgentLoop.TAG, "rule check: the proxy refused this install's token; getting a new one")
-                ask(ep, renew(ctx, ep, bearer), body)
+                ask(ctx, ep, renew(ctx, ep, bearer), body, source, whole)
             }
         } finally {
             if (lock.isHeld) lock.release()
         }
     }
 
-    private fun ask(ep: Config, bearer: String, body: ByteArray): Boolean {
-        val c = URL("${ep.base}/chat/completions").openConnection() as HttpURLConnection
+    // Opened like a model turn and not disconnected after a whole answer, so it reuses the warmed connection: a new
+    // connection on a lossy link took this check 5–8 s while the proxy answered it in 0.3 s.
+    private fun ask(ctx: Context, ep: Config, bearer: String, body: ByteArray, source: RunSource, whole: Boolean): String {
+        val t0 = SystemClock.elapsedRealtime()
+        val c = open(ctx, "${ep.base}/chat/completions")
+        var ok = false
         try {
             c.requestMethod = "POST"
             c.instanceFollowRedirects = false
@@ -239,27 +254,32 @@ object Endpoint {
             c.setRequestProperty("Accept-Encoding", "identity")
             c.setRequestProperty("X-Title", "Mitten")
             c.setRequestProperty("Authorization", "Bearer $bearer")
-            tag(c, ep, RunSource.RULE, 0)
+            tag(c, ep, source, 0)
+            c.connect()
+            val connected = SystemClock.elapsedRealtime() - t0
             c.outputStream.use { it.write(body) }
             val code = c.responseCode
             if (code !in 200..299) throw http(code, runCatching { c.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty())
             val s = Chat.Stream()
+            // Read past [DONE] to the end of the body, as a model turn does, so the connection goes back to the pool.
             c.inputStream.bufferedReader(Charsets.UTF_8).use { rd ->
-                while (true) if (!s.line(rd.readLine() ?: break)) break
+                var open = true
+                while (true) {
+                    val line = rd.readLine() ?: break
+                    if (open) open = s.line(line)
+                }
             }
             s.failure()?.let { throw IOException(it.message) }
             val r = s.reply()
             val u = r.usage
-            Log.i(AgentLoop.TAG, "rule check · ${r.model ?: "?"} · ${r.provider ?: "?"} · ${u?.prompt ?: "?"} in, ${u?.completion ?: "?"} out" +
-                (u?.cost?.let { " · $" + "%.6f".format(java.util.Locale.ROOT, it) } ?: "") + " · said \"${r.text.trim().take(20)}\"")
-            val word = r.text.trim().lowercase()
-            return when {
-                word.startsWith("yes") -> true
-                word.startsWith("no") -> false
-                else -> throw IOException("the check answered \"${word.take(20)}\"")
-            }
+            ok = true
+            Log.i(AgentLoop.TAG, "rule check · ${r.model ?: "?"} · ${r.provider ?: "?"} · connect $connected ms, all ${SystemClock.elapsedRealtime() - t0} ms · ${u?.prompt ?: "?"} in, ${u?.completion ?: "?"} out" +
+                (u?.cost?.let { " · $" + "%.6f".format(java.util.Locale.ROOT, it) } ?: "") + " · said " + r.text.trim().lowercase().let { if (it.startsWith("yes")) "yes" else if (it.startsWith("no")) "no" else "other" } +
+                if (r.finish == "length") ", cut off" else "")
+            if (whole && r.finish == "length") throw IOException("the check's answer was cut off")
+            return r.text
         } finally {
-            c.disconnect()
+            if (!ok) c.disconnect()
         }
     }
 

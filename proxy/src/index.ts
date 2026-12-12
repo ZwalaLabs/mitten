@@ -1,4 +1,4 @@
-import { MODEL, TurnRecorder, holdFor, upstreamBody } from "./chat.ts";
+import { MODEL, ROUTE, TurnRecorder, holdFor, upstreamBody, widened } from "./chat.ts";
 import { DurableObjectMeter, type Hold, type Meter } from "./meter.ts";
 import { idHash, mint, verify } from "./token.ts";
 import {
@@ -25,8 +25,7 @@ const GLOBAL = "global";
 const SESSION_HARD_CAP = 2;
 
 // The app sends a spare or a retry as `SESSION~N` so OpenRouter may pick another host; it is still the same run.
-const runSession = (sid: unknown) =>
-	typeof sid === "string" ? sid.replace(/~\d+$/, "") : undefined;
+const runSession = (sid: unknown) => (typeof sid === "string" ? sid.replace(ROUTE, "") : undefined);
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 export type Tracer = { lf: Langfuse; log: DurableObjectNamespace<TraceLog> };
@@ -191,6 +190,8 @@ export async function chat(
 			// The upstream's error body: stored masked with the trace, never logged.
 			let refused: string | undefined;
 			const scan = new TurnRecorder();
+			let sent = shaped.body;
+			let widenedFrom: number | undefined;
 			// A call still open at the deadline is cut off and settled, before its holds would expire on their own.
 			const deadline = new AbortController();
 			let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -227,9 +228,8 @@ export async function chat(
 				holds.push([GLOBAL, all.hold]);
 
 				attempted = true;
-				let up: Response;
-				try {
-					up = await fetch(`${env.UPSTREAM_URL}/chat/completions`, {
+				const post = (b: Uint8Array) =>
+					fetch(`${env.UPSTREAM_URL}/chat/completions`, {
 						method: "POST",
 						headers: {
 							Authorization: `Bearer ${env.OPENROUTER_KEY}`,
@@ -238,9 +238,20 @@ export async function chat(
 							"HTTP-Referer": "https://askmitten.com",
 							"X-Title": "Mitten",
 						},
-						body,
+						body: b,
 						signal: deadline.signal,
 					});
+				let up: Response;
+				try {
+					up = await post(body);
+					// 404: no host left among HOSTS, and the app doesn't retry a 404. 503: all three busy or an OpenRouter blip. Either way, ask once more, open to other hosts.
+					if (up.status === 404 || up.status === 503) {
+						await up.body?.cancel();
+						log({ at: "widened", install: who, status: up.status });
+						widenedFrom = up.status;
+						sent = widened(shaped.body);
+						up = await post(new TextEncoder().encode(JSON.stringify(sent)));
+					}
 				} catch {
 					// Cut off by the deadline, the request may still be billed.
 					if (deadline.signal.aborted) cost = amount;
@@ -328,6 +339,7 @@ export async function chat(
 					charged,
 					usage: scan.usage?.cost !== undefined,
 					provider: scan.provider,
+					widened: widenedFrom,
 					ms: Date.now() - t0,
 					error,
 				});
@@ -342,7 +354,7 @@ export async function chat(
 							labels: said,
 							build: (env as TraceEnv).BUILD ?? "prod",
 							maxChars: maxChars(env as TraceEnv),
-							body: shaped.body,
+							body: sent,
 							start: t0,
 							end,
 							status,

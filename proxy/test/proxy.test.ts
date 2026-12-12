@@ -1,7 +1,7 @@
 import { SELF, createScheduledController } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { MODEL, QUANTIZATIONS } from "../src/chat.ts";
+import { HOSTS, MODEL, QUANTIZATIONS } from "../src/chat.ts";
 import worker from "../src/index.ts";
 import { CODE, clean, maskJson, maskNumbers, maskStored } from "../src/mask.ts";
 
@@ -11,6 +11,8 @@ let reply = "hi";
 // A chunk put before the finish, for streams with tool calls.
 let extra: unknown[] = [];
 let finish = "stop";
+// Statuses the fake OpenRouter answers with, one per request, before it streams again.
+let refuse: number[] = [];
 // What reached Langfuse, and how the fake Langfuse answers: a status, or "throw" for an unreachable host.
 let traced: { method: string; url: string; headers: Headers; body: any; bytes: number }[] = [];
 let langfuse: number | "throw" = 200;
@@ -44,6 +46,7 @@ beforeEach(() => {
 	reply = "hi";
 	extra = [];
 	finish = "stop";
+	refuse = [];
 	traced = [];
 	langfuse = 200;
 	const real = globalThis.fetch;
@@ -64,6 +67,12 @@ beforeEach(() => {
 			}
 			if (!req.url.startsWith("https://upstream.test/")) return real(input, init);
 			sent.push({ auth: req.headers.get("Authorization"), body: JSON.parse(await req.text()) });
+			const no = refuse.shift();
+			if (no)
+				return Response.json(
+					{ error: { message: "No endpoints found", code: no } },
+					{ status: no },
+				);
 			return new Response(stream(cost), { headers: { "Content-Type": "text/event-stream" } });
 		},
 	);
@@ -142,7 +151,11 @@ it("rebuilds the request with the pinned model and routing, and refuses OpenRout
 		stream_options: { include_usage: true },
 		max_tokens: 1024,
 		reasoning: { effort: "none" },
+		service_tier: "default",
 		provider: {
+			order: HOSTS,
+			only: HOSTS,
+			allow_fallbacks: true,
 			require_parameters: true,
 			quantizations: QUANTIZATIONS,
 			max_price: { prompt: 1, completion: 4 },
@@ -150,6 +163,28 @@ it("rebuilds the request with the pinned model and routing, and refuses OpenRout
 			data_collection: "deny",
 		},
 	});
+	// A spare or retry from the app ("~N") starts N hosts further on, so it doesn't land on the same host again.
+	const [a, b, c] = HOSTS;
+	for (const [session, order] of [
+		["task-1~1", [b, c, a]],
+		["task-1~2", [c, a, b]],
+		["task-1~3", [a, b, c]],
+	] as const) {
+		expect(
+			(await ask(t, { messages: [{ role: "user", content: "hi" }], session_id: session })).status,
+		).toBe(200);
+		expect(sent.at(-1)!.body.provider.order).toEqual(order);
+	}
+	// When none of HOSTS is left, the Worker asks once more with every other filter but open to other hosts.
+	sent = [];
+	refuse = [404];
+	expect((await ask(t)).status).toBe(200);
+	const { order: _, only: __, ...rest } = sent[0].body.provider;
+	expect(sent[1].body.provider).toEqual({ ...rest, ignore: ["morph"] });
+	sent = [];
+	refuse = [503, 503];
+	expect((await ask(t)).status).toBe(503);
+	expect(sent).toHaveLength(2);
 	const user = { role: "user", content: "hi" };
 	for (const body of [
 		{
@@ -170,7 +205,7 @@ it("rebuilds the request with the pinned model and routing, and refuses OpenRout
 		expect(r.status).toBe(400);
 		expect(r.code()).toBe("bad_request");
 	}
-	expect(sent).toHaveLength(1);
+	expect(sent).toHaveLength(2);
 });
 
 it("passes the stream through byte for byte", async () => {

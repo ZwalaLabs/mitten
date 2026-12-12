@@ -28,6 +28,13 @@ class PhoneCommandTest {
     }
 
     @Test
+    fun replyTakesTheChatThenTheText() {
+        assertEquals(Call.Route("/reply", listOf("to" to "Dave", "text" to "yes to Thursday")), route("phone reply \"Dave\" \"yes to Thursday\""))
+        assertEquals(Call.Route("/reply", listOf("to" to "Mei Lin", "text" to "on my way")), route("phone reply 'Mei Lin' on my way"))
+        assertEquals(Call.Route("/reply", listOf("to" to "Aisha", "text" to "")), route("reply Aisha"))
+    }
+
+    @Test
     fun shellChainsPipesAndRedirectsAreRefused() {
         listOf(
             "phone back; phone back",
@@ -96,6 +103,19 @@ class PhoneCommandTest {
     }
 
     @Test
+    fun chatTakesAppHandleTextAndANameAnywhere() {
+        assertEquals(
+            Call.Route("/chat", listOf("app" to "telegram", "who" to "@kenji_t", "text" to "", "name" to "")),
+            route("phone chat telegram \"@kenji_t\""),
+        )
+        assertEquals(
+            Call.Route("/chat", listOf("app" to "telegram", "who" to "@kenji_t", "text" to "running 10 minutes late", "name" to "Kenji Tanaka")),
+            route("phone chat telegram \"@kenji_t\" --name \"Kenji Tanaka\" \"running 10 minutes late\""),
+        )
+        assertEquals("running late", route("phone chat telegram @kenji_t running late --name Kenji").pairs[2].second)
+    }
+
+    @Test
     fun trailingWordsJoinWithSpacesAsBashDoes() {
         assertEquals(Call.Route("/open", listOf("app" to "Google Maps")), route("phone open Google Maps"))
         assertEquals(Call.Route("/ask", listOf("q" to "Send the message to Kenji?")), route("phone ask \"Send the message to Kenji?\""))
@@ -152,5 +172,12 @@ class PhoneCommandTest {
         )
         assertEquals(Call.Route("/once", listOf("when" to "+10m", "task" to "tell me to stretch", "say" to "1")), route("phone once \"+10m\" \"tell me to stretch\" --say"))
         assertEquals(Call.Route("/every", listOf("when" to "daily 07:00", "task" to "read me the weather", "say" to "1")), route("phone every --say \"daily 07:00\" \"read me the weather\""))
+    }
+
+    @Test
+    fun aTelegramUsernameIsReadFromAnAtOrALink() {
+        assertEquals("kenji_t", PhoneCommand.telegramHandle("@kenji_t"))
+        assertEquals("Kenji_T", PhoneCommand.telegramHandle("https://t.me/Kenji_T"))
+        for (bad in listOf("", "@", "@ken", "kenji t", "@kenji-t", "1kenji", "kenji_t?text=hi", "tg://resolve?domain=kenji_t")) assertNull(bad, PhoneCommand.telegramHandle(bad))
     }
 }

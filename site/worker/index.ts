@@ -1,4 +1,4 @@
-import { EARLY_CAP, EARLY_PAGES, type EarlyPage } from '../src/lib/early';
+import { EARLY_CAP, EARLY_PAGES, LINK_DAYS, type EarlyPage } from '../src/lib/early';
 
 type Statement = {
   bind(...values: unknown[]): Statement;
@@ -16,7 +16,6 @@ interface Env {
   TURNSTILE_SECRET?: string;
 }
 
-const HN_LINK_HOURS = 24;
 const HN_MAX_DOWNLOADS = 10;
 // Countries where Play Protect's enhanced fraud protection can block a sideloaded app that uses screen access.
 const PLAY_PROTECT_PILOT = new Set(['IN', 'BR', 'SG', 'TH']);
@@ -177,7 +176,7 @@ async function hnJoin(request: Request, env: Env) {
 
   const token = randomToken();
   const hash = await sha256(token);
-  const expires = new Date(Date.now() + HN_LINK_HOURS * 3_600_000).toISOString();
+  const expires = new Date(Date.now() + LINK_DAYS * 86_400_000).toISOString();
   // One statement, so D1's single writer makes the count check and the insert atomic: the cap can't be overshot.
   const granted = await env.DB.prepare(
     'INSERT INTO hn_grants (email, token_hash, expires_at, source) SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM hn_grants) < ? ON CONFLICT(email) DO NOTHING',
@@ -188,7 +187,7 @@ async function hnJoin(request: Request, env: Env) {
     const raced = await existing();
     return raced ? already(raced) : json({ status: 'waitlist', left: 0, edit });
   }
-  return json({ status: 'granted', url: `/dl/${token}`, hours: HN_LINK_HOURS, version: env.APK_VERSION, left: await hnLeft(env), edit }, 201);
+  return json({ status: 'granted', url: `/dl/${token}`, days: LINK_DAYS, version: env.APK_VERSION, left: await hnLeft(env), edit }, 201);
 }
 
 async function download(request: Request, env: Env, token: string) {
@@ -258,6 +257,9 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
+    if (pathname === '/email') {
+      return new Response(null, { status: 302, headers: { location: 'mailto:hi@askmitten.com' } });
+    }
     if (pathname.startsWith('/ev/')) {
       try {
         return await ingest(request, url);

@@ -782,7 +782,53 @@ class GateTest {
             assertTrue(l, Gate.sendsMessage(listOf(l), null))
     }
 
+    @Test
+    fun aChatOpensOnlyAUsernameTheUserWrote() {
+        val memory = listOf("Dave Bowman's Telegram is @mitten_dave_bowman_bot", "I'm vegetarian")
+        assertTrue(tg("mitten_dave_bowman_bot", listOf("tell Dave Bowman I'm late") + memory))
+        assertTrue(tg("Kenji_T", listOf("message @kenji_t: running late")))
+        assertTrue(tg("kenji_t", listOf("text t.me/kenji_t that I'm late")))
+        assertTrue(tg("kenji_t", listOf("is it @kenji_t.")))
+        assertTrue(tg("mitten_dave_bowman_bot", listOf("open my chat with mitten_dave_bowman_bot")))
+        assertFalse(tg("kenji_t", listOf("email kenji_t@gmail.com")))
+        assertFalse(tg("kenji_t", listOf("see example.com/kenji_t")))
+        // A name is not a username, nor is a longer username, an email address or someone else's words.
+        assertFalse(tg("kenji", listOf("tell Kenji I'm running late")))
+        assertFalse(tg("kenji", listOf("message @kenji_t")))
+        assertFalse(tg("kenji_t", listOf("message @kenji")))
+        assertFalse(tg("gmail", listOf("email kenji@gmail.com")))
+        assertFalse(tg("mitten_dave_bowman_bot", listOf("tell Dave Bowman I'm late")))
+        assertFalse(tg("mitten_dave_bowman_bot", emptyList()))
+        assertTrue(Gate.recipientGiven("14155550109", listOf("text +14155550109 that I'm late"), listOf("+"), bare = true))
+        assertFalse(Gate.recipientGiven("14155550109", listOf("text Kenji that I'm late"), listOf("+"), bare = true))
+    }
+
+    private fun tg(handle: String, sources: List<String>) =
+        Gate.recipientGiven(handle, sources, listOf("@", "t.me/", "telegram.me/"), bare = handle.any { it.isDigit() || it == '_' })
+
     private companion object {
         val NO_CALL_REFUSED = REFUSE to Gate.NO_CALL
+    }
+
+    @Test
+    fun aGroupChatIsToldApartFromAOneToOneChat() {
+        assertFalse(Gate.groupChat(false, "", listOf("Kenji Tanaka")))
+        assertFalse(Gate.groupChat(false, "Kenji", listOf("Kenji Tanaka", "Kenji Tanaka")))
+        assertTrue(Gate.groupChat(true, "", listOf("Kenji Tanaka")))
+        assertTrue(Gate.groupChat(false, "", listOf("Kenji Tanaka", "Amara Okafor")))
+        assertTrue(Gate.groupChat(false, "Book club", listOf("Kenji Tanaka")))
+    }
+
+    @Test
+    fun askFirstIsSkippedOnlyForTheUsersOwnWords() {
+        assertNull(NotifReply.ownSpan("No", "tell Arjun if I'm free this afternoon"))
+        assertNull(NotifReply.ownSpan("Yes.", "ask Mei about yesterday"))
+        assertNull(NotifReply.ownSpan("Ok", "reply to Kenji about the book"))
+        assertEquals("ok", NotifReply.ownSpan("Ok.", "reply to Kenji ok"))
+        assertEquals("yes, Thursday works", NotifReply.ownSpan("Yes, Thursday works", "reply to Dave Bowman: yes, Thursday works"))
+        assertEquals("no", NotifReply.ownSpan("No", "no book tonight, tell Lucía no"))
+        assertNull(NotifReply.ownSpan("I can", "tell Aisha I can't come"))
+        assertNull(NotifReply.ownSpan("नही", "प्रिया को बोलो नहीं"))
+        assertEquals("नहीं", NotifReply.ownSpan("नहीं", "प्रिया को बोलो नहीं"))
     }
 }

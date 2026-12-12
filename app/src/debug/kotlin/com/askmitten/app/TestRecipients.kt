@@ -42,6 +42,19 @@ object TestRecipients {
         return REFUSED
     }
 
+    // A reply through a notification: an SMS whose sender's number, or number title, is listed, or a Telegram bot listed by its exact name.
+    fun chatRefusal(ctx: Context, pkg: String, sms: Boolean, title: String, numbers: List<String>): String? {
+        val listed = runCatching { file(ctx).readLines() }.getOrDefault(emptyList()).map { it.trim() }
+        val ok = when {
+            sms -> (numbers + title).mapNotNull(::number).any { n -> listed.any { number(it) == n } }
+            pkg in TELEGRAM -> "$title, bot" in listed
+            else -> false
+        }
+        if (ok) return null
+        Log.w("mitten", "test recipients: refused a notification reply in $pkg")
+        return REFUSED
+    }
+
     private fun number(s: String) = s.takeIf { NUMBER.matches(it) }?.filter { it.isDigit() }
 
     // Telegram describes its header as "NAME\nSTATUS", with the name again in a child; a person can't set their status to "bot".

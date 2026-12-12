@@ -6,6 +6,11 @@ object Gate {
     const val OWN = "com.askmitten.app"
     // Both the release app and Mitten Dev (OWN.dev) are Mitten, whichever of them is running.
     fun mitten(pkg: String?) = pkg != null && (pkg == OWN || pkg.startsWith("$OWN."))
+
+    // A notification reply goes to everyone in the chat, so a group is answered that way only when the task names the group
+    // itself. An app that doesn't flag one still shows it: more than one sender, or a conversation named for none of them.
+    fun groupChat(flagged: Boolean, conversation: String, senders: List<String>) = flagged || senders.distinct().size > 1 ||
+        (conversation.isNotBlank() && senders.any { !Names.same(it, conversation) && !Names.same(conversation, it) })
     private const val TERMUX = "com.termux"
     const val OFF_LIMITS = "error: Mitten's own screens are off limits; use phone home or phone open <app>, and leave Mitten's own settings to the user"
     const val TERMUX_OFF = "error: Termux is off limits; use phone home or phone open to continue"
@@ -670,10 +675,15 @@ object Gate {
     )
 
     // Everywhere else someone else's words arrive with links in them: more SMS, chat, email and social apps.
-    private val MESSAGING = CHAT_APPS + SOCIAL + setOf(
+    // Telegram and the forks that share its tg:// links, official first.
+    val TELEGRAM = listOf(
+        "org.telegram.messenger", "org.telegram.messenger.web", "org.telegram.plus", "org.thunderdog.challegram", "tw.nekomimi.nekogram",
+        "org.forkgram.messenger", "nekox.messenger", "ir.ilmili.telegraph",
+    )
+
+    private val MESSAGING = CHAT_APPS + SOCIAL + TELEGRAM + setOf(
         "com.oneplus.mms", "com.coloros.mms", "com.oplus.mms", "com.miui.mms", "com.huawei.message", "com.vivo.message", "com.textra",
-        "org.telegram.messenger.web", "org.telegram.plus", "org.thunderdog.challegram", "tw.nekomimi.nekogram", "org.forkgram.messenger",
-        "nekox.messenger", "ir.ilmili.telegraph", "com.facebook.mlite", "com.google.android.apps.dynamite", "im.vector.app",
+        "com.facebook.mlite", "com.google.android.apps.dynamite", "im.vector.app",
         "com.google.android.gm", "com.google.android.gm.lite", "com.microsoft.office.outlook", "com.samsung.android.email.provider",
         "com.yahoo.mobile.client.android.mail", "ch.protonmail.android", "me.proton.android.mail", "com.fsck.k9", "net.thunderbird.android",
         "net.thunderbird.android.beta", "eu.faircode.email", "com.android.email", "com.easilydo.mail", "com.readdle.spark",
@@ -798,6 +808,15 @@ object Gate {
         if (shared(h)) return urlKey(url).let { k -> k != null && links(dots(words)).any { urlKey(it) == k } }
         val bare = h.removePrefix("www.").removePrefix("m.")
         return bare in typedDomains(words)
+    }
+
+    // A recipient id (a username, a number) opens a chat only as the user wrote it, in this run's words or a remembered fact, so an id
+    // made from a name ("Kenji" to @kenji) or read in someone else's message never opens a stranger's chat. Ids ignore case.
+    fun recipientGiven(id: String, sources: List<String>, prefixes: List<String>, bare: Boolean): Boolean {
+        val forms = prefixes.map { "(?<![\\w.@])" + Regex.escape(it) } + if (bare) listOf("(?<![\\w.@/])") else emptyList()
+        if (forms.isEmpty()) return false
+        val written = Regex("(?:${forms.joinToString("|")})${Regex.escape(id)}(?![\\w@]|\\.\\w)", RegexOption.IGNORE_CASE)
+        return sources.any { written.containsMatchIn(it) }
     }
 
     // The search and encyclopedia addresses the agent builds for itself: nothing in them chooses where they go.

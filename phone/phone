@@ -20,6 +20,8 @@ case "${1:-}" in
   do) steps=(); for s in "${@:2}"; do steps+=(--data-urlencode "s=$s"); done; WAIT=60 call do "${steps[@]}" ;;
   intent) args=(); for a in "${@:3}"; do args+=(--data-urlencode "a=$a"); done; WAIT=200 call intent --data-urlencode "action=${2:-}" "${args[@]}" ;;
   link) WAIT=200 call link --data-urlencode "url=${2:-}" ;;
+  chat) a=(); k=; n=; for x in "${@:2}"; do if [ "$k" = --name ]; then n=$x; k=; elif [ "$x" = --name ]; then k=$x; else a+=("$x"); fi; done
+    call chat --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[1]:-}" --data-urlencode "text=${a[*]:2}" --data-urlencode "name=$n" ;;
   wait) if [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
   ask) if [ $# -eq 2 ] && [ "$2" = send ]; then WAIT=200 call ask --data-urlencode "kind=send"; elif [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ] || [ "$2" = delete ] || [ "$2" = link ] || [ "$2" = send ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else WAIT=200 call ask --data-urlencode "q=${*:2}"; fi ;;
@@ -76,6 +78,9 @@ phone link URL          open a web or app link
                         alarms, timers, dialling, maps, search and settings panels open at once;
                         opening a payment or app link asks the user first (waits up to 3 minutes); with "ask before acting" on, so do sends and shares;
                         card, UPI and wallet payments stay with the user
+phone chat telegram "@username" ["text"] [--name "NAME"]
+                        open a Telegram chat by an @username the user gave (never a guessed one) and type the text
+                        without sending; --name only with the person's name as the user wrote it
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer

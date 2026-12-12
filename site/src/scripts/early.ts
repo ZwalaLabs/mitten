@@ -1,6 +1,7 @@
 import { renderSVG } from 'uqr';
 import { botCheckMessage, botFailureCode, botToken, spendBotToken, warmBotCheck } from '../lib/turnstile';
 import { track } from './track';
+import { LINK_DAYS } from '../lib/early';
 
 type Net = { prefix: string; placeholder: string; url: (h: string) => string; host: RegExp; user: (u: URL) => string | undefined };
 const nets: Record<string, Net> = {
@@ -15,7 +16,7 @@ const copy = {
   invalid: "that doesn’t look like an email. check for a typo?",
   limited: 'too many tries from here. wait a minute, then try again.',
   botCheck: 'we couldn’t check that you’re a person. reload the page and try again, or email hi@askmitten.com.',
-  already: ['you already have a link.', 'it’s the one shown when you signed up, and it works for 24 hours from then on any phone. lost it? email hi@askmitten.com from this address, and we’ll send you a new one.'],
+  already: ['you already have a link.', `it’s the one shown when you signed up, and it works for ${LINK_DAYS} days from then on any phone. lost it? email hi@askmitten.com from this address, and we’ll send you a new one.`],
   usedUp: ['your link has run out.', 'email hi@askmitten.com from this address, and we’ll send you a new one.'],
   server: "something went wrong on our side. try again in a minute.",
   detailsFailed: 'that didn’t save. try again, or tap skip.',
@@ -254,7 +255,7 @@ form.addEventListener('submit', async (event) => {
     qr.querySelector('svg')?.setAttribute('aria-label', 'QR code for your download link');
     root.querySelector<HTMLAnchorElement>('[data-download]')!.href = url;
     root.querySelector('[data-version]')!.textContent = data.version ?? '';
-    root.querySelector('[data-hours]')!.textContent = String(data.hours ?? 24);
+    root.querySelector('[data-days]')!.textContent = String(data.days ?? LINK_DAYS);
     const copyBtn = root.querySelector<HTMLButtonElement>('[data-copy]')!;
     root.querySelector('[data-download]')!.addEventListener('click', () => {
       track('hn_download_clicked', { page: from });

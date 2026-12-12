@@ -745,6 +745,33 @@ object Names {
         if (f.isEmpty() || s.isEmpty() || f[0] != s[0]) return false
         return (1 until minOf(f.size, s.size)).all { s[it].startsWith(f[it]) || f[it].startsWith(s[it]) }
     }
+
+    // How the user's words name this chat, loosely: its first name as one of their words, as they wrote it, or null. Only a
+    // candidate for the offer; the reply judge's recipient decides, so "Kenji Watanabe" never reaches Kenji Tanaka's chat.
+    fun named(words: String, chat: String): String? {
+        val first = tokens(chat).firstOrNull() ?: return null
+        return WORD.findAll(words).firstOrNull { it.value.lowercase() == first }?.value
+    }
+
+    // Whether a reply to `to`, as the judge read it from the task, may go to the chat titled `title`. Stricter than `same`, for
+    // sends only: a group's words must be exactly its name's; a one-to-one recipient has no more words than the title, the same
+    // first word, and later words equal or a one-letter initial. So "kenji watanabe" never fits "Kenji", nor "mei li" "Mei Lin".
+    fun fitsTo(to: String, title: String, group: Boolean): Boolean {
+        val r = tokens(to)
+        val t = tokens(title)
+        if (r.isEmpty() || t.isEmpty()) return false
+        if (group) return r == t
+        if (r.size > t.size || r[0] != t[0]) return false
+        return (1 until r.size).all { r[it] == t[it] || (r[it].length == 1 || t[it].length == 1) && r[it][0] == t[it][0] }
+    }
+
+    // All of name's words, in order and together, somewhere in words: a group answers only to its whole name, so
+    // "Kenji's birthday" never fits "Kenji".
+    fun whole(words: String, name: String): Boolean {
+        val n = tokens(name)
+        val w = tokens(words)
+        return n.isNotEmpty() && (0..w.size - n.size).any { i -> n.indices.all { w[i + it] == n[it] } }
+    }
 }
 
 // A condition in the user's request ("asking about prices", "texts that he's ready to sign") that a rule's words, matched

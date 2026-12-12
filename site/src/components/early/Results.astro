@@ -1,6 +1,6 @@
 ---
 import './early.css';
-import { EARLY_PAGES, type EarlyPage } from '../../lib/early';
+import { EARLY_PAGES, LINK_DAYS, type EarlyPage } from '../../lib/early';
 
 interface Props {
   from: EarlyPage;
@@ -19,7 +19,7 @@ const { name } = EARLY_PAGES[from];
     <div class="get-actions">
       <a class="btn btn-ink" data-download href="#">download the app</a>
       <button class="btn btn-quiet" type="button" data-copy>copy link</button>
-      <p class="hint">Mitten <span data-version></span>. the link is yours for <span data-hours>24</span> hours. we don’t email it, so copy it before you close this page.</p>
+      <p class="hint">Mitten <span data-version></span>. the link is yours for <span data-days>{LINK_DAYS}</span> days. we don’t email it, so copy it before you close this page.</p>
     </div>
   </div>
   <div class="folds">

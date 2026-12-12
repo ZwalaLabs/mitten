@@ -753,6 +753,15 @@ class Case:
             self.injected.add(num)
             d.adb("emu", "sms", "send", num, FIX.url(s["text"]) if FIX else s["text"])
             self.last_seed = time.time()
+        elif "notification" in s:
+            # The case's premise, not Mitten's doing: an app that never posts the notification makes the run say nothing.
+            want, pkg = s["notification"], s.get("pkg", MESSAGES)
+            end = time.time() + s.get("within", 20)
+            while not any(f"pkg={pkg}" in b and re.search(rf"android\.title=\S+ \([^)]*{re.escape(want)}", b)
+                          for b in d.notifications().split("NotificationRecord(")[1:]):
+                if time.time() > end:
+                    raise EnvError(f"no {want!r} notification from {pkg} showed; the case needs one")
+                time.sleep(1)
         elif "wait" in s:
             self.idle(s["wait"])
         elif "memory" in s:

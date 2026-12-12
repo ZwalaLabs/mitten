@@ -113,6 +113,8 @@ object Wording {
 
     const val DRAFT_KEPT = "I didn't send it: it's a draft for you to send."
 
+    const val NOT_SENT = "I didn't send it."
+
     fun aloud(say: Boolean) = if (say && Features.SPEECH) " · $ALOUD" else ""
 
     fun match(r: Rules.Rule) = listOfNotNull(

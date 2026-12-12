@@ -21,7 +21,7 @@ object PhoneCommand {
     private val KIND_ASKS = setOf("call", "join", "delete", "link", "send")
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "type", "swipe", "back", "home", "recents",
-        "notifications", "quicksettings", "key", "open", "do", "intent", "link", "notifs", "ask", "when", "once", "every", "saved", "cancel",
+        "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
         "remember", "done", "fail", "wait", "help",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
@@ -130,7 +130,9 @@ object PhoneCommand {
             "do" -> Call.Route("/do", from(2).map { "s" to it })
             "intent" -> Call.Route("/intent", listOf("action" to arg(2)) + from(3).map { "a" to it })
             "link" -> route("/link", "url" to arg(2))
+            "chat" -> chat(args.drop(1))
             "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
+            "reply" -> route("/reply", "to" to arg(2), "text" to rest(3))
             "ask" -> if (n == 2 && arg(2) == "send") route("/ask", "kind" to "send", "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3)) else route("/ask", "q" to rest(2))
             "when" -> rule(args.drop(1))
             "remember" -> route("/remember", "text" to rest(2))
@@ -167,6 +169,23 @@ object PhoneCommand {
             "/when",
             listOf("app" to plain.getOrNull(0).orEmpty(), "match" to plain.getOrNull(1).orEmpty(), "task" to plain.drop(2).joinToString(" ")) + flags.toList() + said(words),
         )
+    }
+
+    // phone chat APP "@username" ["text"], with --name "NAME" anywhere after the verb.
+    private fun chat(words: List<String>): Call.Route {
+        val i = words.indexOf("--name")
+        val name = if (i >= 0) words.getOrNull(i + 1).orEmpty() else ""
+        val plain = if (i >= 0) words.take(i) + words.drop(i + 2) else words
+        return Call.Route(
+            "/chat",
+            listOf("app" to plain.getOrNull(0).orEmpty(), "who" to plain.getOrNull(1).orEmpty(), "text" to plain.drop(2).joinToString(" "), "name" to name),
+        )
+    }
+
+    // A Telegram username as `phone chat` takes it: "@kenji_t", "kenji_t" or a t.me link; null when it can't be one.
+    fun telegramHandle(raw: String): String? {
+        val t = raw.trim().removePrefix("@").replace(Regex("^(?:https?://)?(?:t|telegram)\\.me/", RegexOption.IGNORE_CASE), "").trimEnd('/')
+        return t.takeIf { Regex("[A-Za-z][A-Za-z0-9_]{3,31}").matches(it) }
     }
 
     // --say, anywhere after the verb: read the answer aloud. On a save it is the user's request, kept with the rule or schedule.
@@ -227,8 +246,14 @@ phone link URL          open a web or app link
                         alarms, timers, dialling, maps, search and settings panels open at once;
                         opening a payment or app link asks the user first (waits up to 3 minutes); with "ask before acting" on, so do sends and shares;
                         card, UPI and wallet payments stay with the user
+phone chat telegram "@username" ["text"] [--name "NAME"]
+                        open the Telegram chat with that username straight away, without searching; only a username
+                        the user wrote in this task or asked you to remember; with --name, it says if the chat doesn't read as NAME's;
+                        with text, it types it into the empty message box; it never sends: tap "Send" yourself if the task says to
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
+phone reply "NAME" "text"   send text to NAME's chat through their message notification, without opening the app,
+                        when the task message offers it; NAME as the user wrote it; only in a task the user started
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
                         yes or no only: for any other question, end the task with the question as your reply
                         a no or no answer ends that goal: stop, don't do it another way and don't ask again

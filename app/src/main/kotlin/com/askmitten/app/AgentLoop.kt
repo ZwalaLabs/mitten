@@ -36,7 +36,7 @@ object AgentLoop {
     private const val SLOW_WRITE_MS = 1_000L
     private val READS = setOf("/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
     // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s, a batch 60 s, the rest 30 s.
-    private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link")
+    private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply")
     private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply"
     // What every asking command except phone ask prints when the user says no or doesn't answer.
     const val DECLINE = "error: the user did not approve"
@@ -184,11 +184,15 @@ object AgentLoop {
     private fun loop(ctx: Context, r: Run) {
         val ep = Endpoint.load(ctx)
         val t0 = SystemClock.elapsedRealtime()
+        // Started first, so the reply judge runs while the rest of the prompt is built.
+        val offer = runCatching { NotifReply.offer(ctx, Agent.task) }.getOrNull()
         // Matched on the user's own words: a rule's prompt also quotes other people's.
         val on = Skills.on(ctx)
         val cards = Skills.upFront(ctx, Agent.task, on)
-        val messages = JSONArray().put(Chat.system(Skills.brief(ctx, inApp = true, on = on))).put(Chat.user(opening(r.task, cards)))
-        Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + (if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "") + cards.joinToString("") { ", card ${it.name}" })
+        val system = Chat.system(Skills.brief(ctx, inApp = true, on = on))
+        val replyHint = offer?.let { runCatching { it() }.getOrNull() }
+        val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, replyHint)))
+        Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + (if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "") + cards.joinToString("") { ", card ${it.name}" } + if (replyHint != null) ", reply offered" else "")
         var format = 0
         val cycles = Cycle.Tracker()
         var warned = false
@@ -428,11 +432,12 @@ object AgentLoop {
     }
 
     // The time and the cards go in the user message and earlier turns are never edited: hosts cache by prefix.
-    private fun opening(task: String, cards: List<Skills.Skill>): String {
+    private fun opening(task: String, cards: List<Skills.Skill>, reply: String? = null): String {
         val now = SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH).format(Date())
         // Small models skip phone fail and phone done --say when they are only in the brief, so the task message repeats them.
         return "Task: $task\n\nOn the phone it is now $now (${TimeZone.getDefault().id}).\n\n" +
             cards.joinToString("") { "Mitten already ran `phone skill ${it.name}` for you:\n\n${it.card()}\n\n---\n\n" } +
+            (reply?.let { "$it\n\n" } ?: "") +
             "If you can't do the task, end with phone fail \"…\" instead of a plain reply." +
             (if (Features.SPEECH) " If the user's own task asks you to read or say the answer aloud, end with phone done --say \"…\"." else "")
     }

@@ -4,6 +4,14 @@
 // The -1017 suffix matters: without it OpenRouter serves the older 0910 snapshot.
 export const MODEL = "deepseek/deepseek-v4.1-flash-1017";
 export const QUANTIZATIONS = ["fp8", "bf16", "fp16", "fp32", "int8", "unknown"];
+// Chosen on first-token time plus tokens/s: p50 0.59–0.75 s over 8,300 real turns, 220–365 tokens/s, 60/60 cold test calls finished.
+export const HOSTS = ["doubleword/fp8", "together", "crusoe/fp8"];
+// AgentLoop.kt sends a spare or retry as "<session>~N" so that it lands on another host; N starts HOSTS N places on, so ~3 is back at the first host.
+export const ROUTE = /~(\d+)$/;
+const hostsFor = (session: unknown) => {
+	const n = Number((typeof session === "string" && session.match(ROUTE)?.[1]) || 0) % HOSTS.length;
+	return [...HOSTS.slice(n), ...HOSTS.slice(0, n)];
+};
 
 export type ClientBody = Record<string, unknown>;
 type Obj = Record<string, unknown>;
@@ -142,9 +150,15 @@ export function upstreamBody(
 				stream_options: { include_usage: true },
 				max_tokens: Math.min(Math.floor(asked ?? maxTokens), maxTokens),
 				reasoning: { effort: "none" },
+				// A base slug like "together" also covers the host's priority tier at 3x the price; checked not to drop any of HOSTS.
+				service_tier: "default",
 				// max_price keeps every routed host within the prices the hold assumes, so a hold is a real upper bound.
 				// zdr and data_collection hold even if the OpenRouter account's privacy settings change: hosts see screen text.
+				// Tried in this order, falling back only among these when one answers with an error.
 				provider: {
+					order: hostsFor(out.session_id),
+					only: HOSTS,
+					allow_fallbacks: true,
 					require_parameters: true,
 					quantizations: QUANTIZATIONS,
 					max_price: maxPrice,
@@ -157,6 +171,15 @@ export function upstreamBody(
 		if (e instanceof Bad) return { error: e.message };
 		throw e;
 	}
+}
+
+// The same request open to every host the other filters allow but Morph, which cut replies off: for when OpenRouter
+// finds none of HOSTS (a slug renamed, a ZDR flag lost, the snapshot retired) and every run would otherwise fail.
+export function widened(body: Obj): Obj {
+	const provider: Obj = { ...(body.provider as Obj), ignore: ["morph"] };
+	delete provider.order;
+	delete provider.only;
+	return { ...body, provider };
 }
 
 // About the most one call can cost at the hold prices: a prompt token per 3 body bytes (Mitten's prompts run 3.4–4) and every allowed output token.

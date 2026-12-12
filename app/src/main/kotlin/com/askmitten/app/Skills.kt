@@ -171,14 +171,15 @@ object Skills {
         val entries = on.map { (s, pkg) -> Entry(s, label(ctx, pkg), pkg) }
         val askFirst = Prefs.askFirst(ctx)
         // Swapped rather than appended: a model given both sets of rules follows the first.
-        val agents = ACT.replace(read(ctx, "agent/AGENTS.md")) {
+        val both = read(ctx, "agent/AGENTS.md").trim() + "\n\n" + read(ctx, if (inApp) "agent/app.md" else "agent/termux.md").trim()
+        val agents = ACT.replace(both) {
             if (!askFirst) it.groupValues[1] else it.groups[2]?.value ?: read(ctx, "agent/ask-first.md").trim()
         }
-        val rules = speech(agents.trim() + "\n\n" + read(ctx, if (inApp) "agent/app.md" else "agent/termux.md").trim(), Features.SPEECH).trim()
+        val rules = speech(agents, Features.SPEECH).trim()
         return compose(rules, basics(ctx), entries, Memory.load(ctx))
     }
 
-    // AGENTS.md's wording for acting without asking, `<!-- act -->A<!-- ask -->B<!-- /act -->`. With "ask before acting" on, B is
+    // AGENTS.md's (and the engine note's) wording for acting without asking, `<!-- act -->A<!-- ask -->B<!-- /act -->`. With "ask before acting" on, B is
     // used, or agent/ask-first.md for a block with no B. The newline after a closing marker stays, or the next bullet would join
     // the line. scripts/check-prompt.js applies the same swap.
     private val ACT = Regex("<!-- act -->\n?(.*?)(?:<!-- ask -->\n?(.*?))?<!-- /act -->", RegexOption.DOT_MATCHES_ALL)

@@ -42,6 +42,7 @@ object Agent {
     private const val ID_RULE_BASE = 100
     const val ID_UNLOCK = 4
     private const val ID_LOOK = 5
+    private const val ID_SENDING = 12
     // One notice per schedule: ids from here up are taken by missed-schedule notices.
     const val ID_MISSED = 1000
     // A saved task's last outcome when it was handed back, so a payment it left for the user doesn't read as done.
@@ -197,6 +198,8 @@ object Agent {
         deleteOkRun = run
     }
 
+    fun isRun(run: Int) = running && run == runId
+
     fun deleteApproved() = running && deleteOkRun == runId
 
     // A yes to a question about the order allows the order tap; any later no takes it back.
@@ -256,6 +259,67 @@ object Agent {
 
     fun keptDraft() {
         if (running) draftKept = true
+    }
+
+    // Whether the user's words, added ones too, ask for a message to go out and to whom, judged once per wording for `phone reply`.
+    @Volatile
+    private var replyJudge: Pair<String, java.util.concurrent.FutureTask<Sends.Reply?>>? = null
+
+    @Synchronized
+    fun judgeReply(ctx: Context) {
+        val words = userWords
+        if (!running || replyJudge?.first == words) return
+        val f = java.util.concurrent.FutureTask<Sends.Reply?> { Sends.replyTo(ctx, words, source) }
+        replyJudge = words to f
+        kotlin.concurrent.thread(name = "mitten-reply-judge", isDaemon = true) { f.run() }
+    }
+
+    // Null when the check gave no answer in time or the run was stopped.
+    fun replyVerdict(ctx: Context, until: Long = SystemClock.elapsedRealtime() + SENDS_WAIT_MS): Sends.Reply? {
+        judgeReply(ctx)
+        val f = replyJudge?.second ?: return null
+        while (!halted() && SystemClock.elapsedRealtime() < until) {
+            try {
+                return f.get(250, TimeUnit.MILLISECONDS)
+            } catch (_: java.util.concurrent.TimeoutException) {
+            } catch (_: Exception) {
+                return null
+            }
+        }
+        // An answer that landed in the last slice still counts.
+        return if (!halted() && f.isDone) runCatching { f.get() }.getOrNull() else null
+    }
+
+    // The words the latest reply judgement read, so a send can tell when the user has added some since.
+    fun replyJudgedOn(): String? = replyJudge?.first
+
+    // `phone reply` refused to send because the task didn't plainly ask to; nothing was typed for that.
+    @Volatile
+    private var replyHeld = false
+
+    fun heldReply() {
+        if (running) replyHeld = true
+    }
+
+    // A reply about to go through a notification, shown while the user can still stop it: who it goes to and the text.
+    @Volatile
+    var sending: Pair<String, String>? = null
+        private set
+
+    fun sending(ctx: Context, who: String, text: String) {
+        sending = who to text
+        note("sending to $who in ${NotifReply.CANCEL_MS / 1000} seconds.")
+        onChange?.invoke()
+        if (AskActivity.open()) return
+        // Without the sheet on screen, the notification is the only place to stop it.
+        post(ctx, ID_SENDING, CHANNEL_ASK, "Sending to $who", "\u201c$text\u201d", ongoing = true,
+            actions = listOf("Don't send" to broadcast(ctx, ACTION_STOP, null, 0)), autoCancel = true)
+    }
+
+    fun sendingOver(ctx: Context) {
+        sending = null
+        manager(ctx).cancel(ID_SENDING)
+        onChange?.invoke()
     }
 
     fun sentBefore(key: String) = running && key in sent
@@ -787,6 +851,8 @@ object Agent {
         linkedWords.clear()
         sends = 0
         linksOk = emptySet()
+        replyJudge = null
+        sending = null
         userWords = display
         // A rule's notifications sit in the prompt's fence, a retry's too, so the run has read them from the first step.
         sawThirdParty = prompt.contains("<notification")
@@ -806,6 +872,7 @@ object Agent {
         // Runs only queues the write, so this takes no lock the scheduler could be holding.
         this.source = source
         draftKept = false
+        replyHeld = false
         val saved = origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN)
         val rules = if (source == RunSource.RULE) Rules.behind(origin, display) else emptyList()
         when {
@@ -841,7 +908,13 @@ object Agent {
     fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false) {
         if (!running || id != runId) return
         // Replies stay in Activity and show as notifications, so a code read this run never comes back in one.
-        val text = Memory.maskSeen(said, HashMap(seenCodes)) + if (draftKept) "\n" + Wording.DRAFT_KEPT else ""
+        val held = when {
+            sends > 0 -> null
+            draftKept -> Wording.DRAFT_KEPT
+            replyHeld -> Wording.NOT_SENT
+            else -> null
+        }
+        val text = Memory.maskSeen(said, HashMap(seenCodes)) + (held?.let { "\n$it" } ?: "")
         val alone = unattended() && !watched
         val answered = !stopped && alone
         val asked = Features.SPEECH && (aloud || (watched && (voice || Prefs.speakAnswers(ctx) || (say && interactive))))
@@ -1062,8 +1135,16 @@ object Agent {
     }
 
     @Synchronized
-    fun stop(ctx: Context, text: String = "Stopped. I won't do anything more.") {
+    fun stop(ctx: Context, said: String? = null) {
         if (!running || stopped) return
+        // A stop that lands just after a send must not read as if it stopped it.
+        val gone = if (sends == 1) "1 message had already been sent" else "$sends messages had already been sent"
+        val text = said ?: when {
+            sending != null && sends > 0 -> "Not sent. You stopped it in time, but $gone before it."
+            sending != null -> "Not sent. You stopped it in time."
+            sends > 0 -> "Stopped, but $gone. I won't do anything more."
+            else -> "Stopped. I won't do anything more."
+        }
         val dropped = queue.map { it.origin }
         main.post { dropped.forEach { Scheduler.finished(ctx, it, "Missed", "Skipped because you stopped the task before it.") } }
         main.post { Rules.stopped(ctx) }

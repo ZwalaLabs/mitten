@@ -29,16 +29,56 @@ object Sends {
         "The user said: $said\n\nThe saved task: $task\n\nYes or no?",
     )
 
+    // A reply through a notification: whether the user's words ask to send, and who to, in the one request. The send then
+    // goes only to a notification whose name fits that person, so a name the message merely mentions never gets it.
+    fun replying(task: String) = listOf(
+        "You check a task the user just gave a phone assistant. Answer on one line: yes or no, then \" | \", then who the message goes to.\n" +
+            "Say yes only if the task plainly orders every message it writes to go out, by text, chat or email. Drafting, writing or preparing one isn't " +
+            "sending it, and neither is telling or reminding the user. If the user is to see or approve any message first, or it's unclear, say no.\n" +
+            "After the bar, write the person or group the user wants messaged, spelled as in the task, without words like \"my\" or \"the\"; never someone " +
+            "the message only talks about. If it goes to more than one, write them all. Write - if the task names no one. Examples:\n" +
+            "reply to Dave: yes to Thursday => yes | Dave\ntell Tomás I'm on the bus => yes | Tomás\n" +
+            "reply to Amara: Tomás says the shop is shut => yes | Amara\nKenji says he's stuck in traffic, tell Priya => yes | Priya\n" +
+            "tell Mei I'll text Dave later => yes | Mei\nreply to my mum: I'm going to Dave's place => yes | mum\n" +
+            "respóndele a Lucía: ya salgo => yes | Lucía\nréponds à Aisha que j'arrive => yes | Aisha\npriya ko bolo main aa rahi hoon => yes | priya\n" +
+            "text the Book Club group that I'm in => yes | Book Club\nreply to arjun mehta: see you soon => yes | arjun mehta\n" +
+            "reply to priya ji: i'm coming => yes | priya\ntell Kenji I'm late and tell Priya to start without me => yes | Kenji, Priya\nreply that the shop is closed => yes | -\nwrite back to the client about the invoice => no | client\n" +
+            "draft a reply to Kenji saying the plan works, don't send it => no | Kenji\ntext Priya I'm late, but let me see it first => no | Priya",
+        "Task: $task\n\nAnswer:",
+    )
+
+    class Reply(val send: Boolean, val to: String?)
+
+    fun reply(said: String): Reply {
+        val line = said.trim().lineSequence().first()
+        val word = line.lowercase()
+        val send = when {
+            word.startsWith("yes") -> true
+            word.startsWith("no") -> false
+            else -> throw IllegalArgumentException("the check answered \"${line.take(20)}\"")
+        }
+        val to = line.substringAfter('|', "").trim().trim('"', '\u201c', '\u201d', '\'', '.', ' ').take(MAX_TO)
+        return Reply(send, to.takeIf { it.isNotEmpty() && it != "-" })
+    }
+
+    private const val MAX_TO = 80
+
     // Null when the check gave no answer, twice. Termux runs use the user's own key, which has no such check.
-    private fun check(ctx: Context, prompt: List<String>): Boolean? {
+    private fun <T> check(ctx: Context, ask: () -> T): T? {
         if (!Prefs.inApp(ctx)) return null
         repeat(2) {
-            runCatching { Endpoint.yes(ctx, prompt) }.onSuccess { return it }.onFailure { Log.w("mitten", "send check failed: ${it.javaClass.simpleName}") }
+            runCatching { ask() }.onSuccess { return it }.onFailure { Log.w("mitten", "send check failed: ${it.javaClass.simpleName}") }
         }
         return null
     }
 
+    private fun check(ctx: Context, prompt: List<String>): Boolean? = check(ctx) { Endpoint.yes(ctx, prompt) }
+
     fun asked(ctx: Context, task: String) = check(ctx, asking(task))
+
+    // A name runs to a few words; an answer cut off at the cap counts as no answer.
+    fun replyTo(ctx: Context, task: String, source: RunSource) =
+        check(ctx) { reply(Endpoint.said(ctx, replying(task), maxTokens = 24, source = source, whole = true)) }
 
     // Never judged on cut words: the part left out could be "but show me first".
     fun agreed(ctx: Context, task: String, said: String) = if (said.length > MAX_SAID) null else check(ctx, agreeing(task, said))

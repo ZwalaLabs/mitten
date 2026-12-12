@@ -2,6 +2,15 @@
 
 Repo-wide rules for agents. app/src/main/assets/agent/AGENTS.md is the brief the phone agent gets.
 
+## How Mitten is built
+
+Mitten is a light, linear agent loop on the phone: one loop, a few verbs, and the model plans. Models keep getting better, so behaviour lives in the brief, the skill cards and the routes, and code stays small.
+
+- Steer, don't fence. Fix a wrong path by making the right one obvious: a clearer brief or card line, a direct route, fewer choices on screen, and an eval case for the incident. Don't add code that blocks one wrong path the model took; there are endless wrong paths.
+- Check with a model, not with code. Before an irreversible step (sending or posting, paying or ordering, deleting or archiving, calling, changing accounts or security), a separate model call checks the step against the user's words and what the screen shows, and answers go, ask the user (through `phone ask`) or back off. When it backs off, the agent undoes what it can and replans rather than pushing on. Don't write code that guesses intent or reads app screens to decide: no word lists of what users mean, no per-app or per-label rules.
+- Code guards are for what is universal on every phone: the system's own call, SMS, contacts and payment routes, secrets and passwords, and confirming that the check above ran before an irreversible step. They don't know about apps. Delete one once evals show the model no longer needs it.
+- Agent-native first. Reach apps and settings the way a program would: system APIs, intents, deep links, notification actions and shell commands. Dark mode, volume, Wi-Fi and the like are one command, never taps through Settings. Tap through screens like a person only when there is no such route, and say so when Android leaves no direct route, so the owner can decide. A verb that does in one step what five taps do beats a rule about the taps.
+
 ## Source of truth
 
 The code is the source of truth. A sentence goes in a doc only if nothing below can hold it:
@@ -33,4 +42,5 @@ Mitten changes too fast to maintain a large unit suite, and most of it (what the
 - Don't add unit tests, except for exact rules where a silent break is costly. The ones there are: parsing the model's `phone` commands (PhoneCommandTest), strict tool-call JSON (ChatTest), how a run's end is judged (AgentLoopTest), what the agent may never touch (GateTest), matching a rule's sender by name (NamesTest) and schedule times (SchedulesTest). The proxy keeps its few tests in proxy/test.
 - Verify behaviour on a device instead: run the task several times on the emulator or the Oppo and report the count (for example 5/5), with timings from `adb logcat -s mitten-loop`.
 - End-to-end device evals: `evals/run --list`, then `evals/run --case ID --repeat 3` on an emulator (`scripts/emulator.sh`).
+- Evals, not code, catch regressions. Review the eval set every week and drop cases that no longer test something Mitten should do.
 - Never run `uiautomator dump` during a run, on the emulator or a phone: it makes Mitten's accessibility service restart. Use `phone screen` or `screencap`.

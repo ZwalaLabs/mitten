@@ -8,5 +8,6 @@ object TestRecipients {
     fun on(ctx: Context) = false
     fun shareSheet(ctx: Context, pkg: String?) = false
     fun chatOpen(pkg: String?, nodes: List<AccessibilityNodeInfo>, box: Boolean) = false
+    fun chatRefusal(ctx: Context, pkg: String, sms: Boolean, title: String, numbers: List<String>): String? = null
     fun refusal(ctx: Context, pkg: String? = null, sms: Boolean = false, title: String? = null, nodes: List<AccessibilityNodeInfo> = emptyList()): String? = null
 }

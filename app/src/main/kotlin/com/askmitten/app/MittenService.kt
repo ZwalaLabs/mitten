@@ -105,7 +105,7 @@ class MittenService : AccessibilityService() {
         private const val MAX_HEADERS = 50
         private const val MAX_LINE = 65536
         private val KEY_WORDS = listOf("enter", "search", "send", "done", "tab", "back", "home", "recents", "notifications", "quicksettings")
-        private val ACTIONS = setOf("/tap", "/tapxy", "/longpress", "/set", "/type", "/swipe", "/key", "/open", "/do", "/intent", "/link", "/wait")
+        private val ACTIONS = setOf("/tap", "/tapxy", "/longpress", "/set", "/type", "/swipe", "/key", "/open", "/do", "/intent", "/link", "/chat", "/wait")
         private const val MAX_STEPS = 10
         private const val TARGET_WAIT_MS = 3000L
         private const val IME_EFFECT_MS = 2000L
@@ -122,7 +122,7 @@ class MittenService : AccessibilityService() {
         private const val TYPED_SCAN_MAX = 3000
         private const val SAVED_FOR_LATER = "error: not done: that task is saved and does this itself when its time comes, so don't do, check or wait for any of it now. " +
             "End with a reply that says when it runs. Only if the user also asked for something else to be done now, run this command again"
-        private val NOT_IN_BATCH = setOf("ask", "done", "fail", "when", "once", "every", "cancel", "remember", "intent", "link")
+        private val NOT_IN_BATCH = setOf("ask", "done", "fail", "when", "once", "every", "cancel", "remember", "intent", "link", "chat")
         private const val NO_RUN = "error: no task is running"
         private const val CALL_YES = "a call needs its own yes first: `phone ask call \"<who>\"`, or `phone ask join \"<meeting>\"` for a meeting (no other question allows one), and that yes allows one call within a minute"
         private const val NO_CALL_TAP = "error: not tapped: this would start or answer a call; $CALL_YES"
@@ -216,7 +216,7 @@ class MittenService : AccessibilityService() {
         private const val ENDED = "error: this task has ended"
         const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
-        private val RUN_SCOPED = setOf("/ask", "/fail", "/intent", "/link", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember")
+        private val RUN_SCOPED = setOf("/ask", "/fail", "/intent", "/link", "/chat", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
         private const val OWN_SCREEN = "Mitten's own screen is showing; use phone home or phone open to continue."
@@ -812,6 +812,8 @@ class MittenService : AccessibilityService() {
         "/cancel" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
         "/when" -> if (!Agent.running) NO_RUN else addRule(p, run)
         "/remember" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else remember(p["text"].orEmpty())
+        "/reply" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING
+            else typingHold() ?: ringHold() ?: NotifReply.send(this, p["to"].orEmpty(), p["text"].orEmpty(), run)
         "/once" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else addSchedule(p, run, once = true)
         "/every" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else addSchedule(p, run, once = false)
         "/unschedule" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
@@ -823,6 +825,7 @@ class MittenService : AccessibilityService() {
         "/ping" -> "ok"
         "/brief" -> runCatching { Skills.brief(this, inApp = run >= 0 && Agent.inApp) }.getOrElse { "error: could not build the brief: ${it.message}" }
         "/skill" -> runCatching { Skills.card(this, p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }
+        "/chat" -> (typingHold() ?: ringHold() ?: laterHold(run) ?: chat(p)).also { endHandBack(run) }
         "/intent", "/link" -> (typingHold() ?: ringHold() ?: laterHold(run) ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run)).also { endHandBack(run) }
         else -> ((if (path in ACTIONS && path != "/wait" || path == "/screen") typingHold() else null) ?: (if (path in ACTIONS) ringHold() ?: laterHold(run) else null)
             ?: synchronized(nodes) { screenRoute(path, p, pairs.filter { it.first == "s" }.map { it.second }) }).also { endHandBack(run) }
@@ -1005,7 +1008,79 @@ class MittenService : AccessibilityService() {
         return (instance ?: this).start(i, app, pkg)
     }
 
-    private fun start(i: Intent, app: String, pkg: String?): String {
+    // Telegram's own resolve link opens the chat, so the model never searches and never sees strangers' rows. No &text=:
+    // a prefill can overwrite the user's unsent draft. It never sends; the model's `phone tap "Send"` does, under the send checks.
+    private fun chat(p: Map<String, String>): String {
+        if (Agent.halted()) return STOPPED
+        if (Agent.waiting) return WAITING
+        if (!p["app"].orEmpty().trim().equals("telegram", ignoreCase = true)) return "error: phone chat works only for Telegram: phone chat telegram \"@username\" [\"text\"]"
+        val handle = PhoneCommand.telegramHandle(p["who"].orEmpty()) ?: return "error: give a Telegram username, such as phone chat telegram \"@kenji_t\""
+        // Written bare, a username counts only with a digit or underscore, which a person's name doesn't have ("open mitten_dave_bowman_bot").
+        val given = Gate.recipientGiven(handle, listOf(Agent.userWords) + Memory.load(this).map { it.text }, listOf("@", "t.me/", "telegram.me/"),
+            bare = handle.any { it.isDigit() || it == '_' })
+        if (!given) {
+            Log.i("mitten", "refused a chat with a username the user didn't give")
+            return "error: not opened: the user didn't write @$handle in this task or ask you to remember it, so it may be a stranger's. " +
+                "Never guess a username: find the person in Telegram's search as its skill card says"
+        }
+        val link = android.net.Uri.parse("tg://resolve?domain=$handle")
+        val handlers = packageManager.queryIntentActivities(Intent(Intent.ACTION_VIEW, link), 0).map { it.activityInfo.packageName }
+        val pkg = Gate.TELEGRAM.firstOrNull { it in handlers } ?: return "error: the Telegram app isn't installed; use search in the app the user has"
+        val svc = instance ?: this
+        var old: AccessibilityNodeInfo? = null
+        var front: String? = null
+        // A fresh task: a username that doesn't resolve then leaves the chat list, not whatever chat was open, which read as the right one.
+        val opened = svc.start(Intent(Intent.ACTION_VIEW, link).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK), "Telegram", pkg, screen = false) {
+            front = svc.topApp()?.packageName?.toString()
+            old = svc.messageBox(pkg)
+        }
+        Log.i("mitten", "phone chat: before the link $front was in front, ${if (old == null) "no" else "a"} message box open")
+        if (!opened.startsWith("opened")) return opened
+        return svc.landed(pkg, handle, old, p["name"].orEmpty().trim(), p["text"].orEmpty())
+    }
+
+    private fun messageBox(pkg: String): AccessibilityNodeInfo? = synchronized(nodes) {
+        topApp()?.takeIf { it.packageName?.toString() == pkg }?.let { r -> flatten(r).firstOrNull { it.isEditable && it.isVisibleToUser && !notAMessage(it) && !recipientField(it) } }
+    }
+
+    // The chat that was open before the link is no answer: a box counts only from another window, or once the old box is gone.
+    private fun landed(pkg: String, handle: String, old: AccessibilityNodeInfo?, name: String, text: String): String = synchronized(nodes) {
+        if (Agent.halted()) return STOPPED
+        val until = System.currentTimeMillis() + OPEN_WAIT_MS
+        var root: AccessibilityNodeInfo? = null
+        var box: AccessibilityNodeInfo? = null
+        while (System.currentTimeMillis() < until && !Agent.halted()) {
+            root = topApp()?.takeIf { it.packageName?.toString() == pkg }
+            box = root?.let { r -> flatten(r).firstOrNull { it.isEditable && it.isVisibleToUser && !notAMessage(it) && !recipientField(it) } }
+                ?.takeIf { old == null || it.windowId != old.windowId || !old.refresh() }
+            if (box != null) break
+            Thread.sleep(POLL_MS)
+        }
+        val title = root?.let(::chatTitle)
+        if (box == null || title == null) {
+            // Oppo: adding "or Telegram is still loading; the screen below says which" made the model search for the username in 10 of 10 runs; this wording, 2 of 7 (each search found nothing).
+            return "error: Telegram didn't open a chat for @$handle within ${OPEN_WAIT_MS / 1000} s: the username may be wrong, or it is a channel or a bot not started. " +
+                "Tell the user; don't search for it\n" + finalScreen()
+        }
+        val head = "opened the Telegram chat “${clip(title, 60)}” (@$handle)"
+        if (name.isNotEmpty() && !Names.same(name, title)) {
+            Log.i("mitten", "a chat opened by username has another name")
+            return "$head, which doesn't read as $name; nothing typed. If it is the chat the user meant, type with phone type; " +
+                "if not, tell the user the username may be wrong\n" + finalScreen()
+        }
+        if (text.isBlank()) return "$head\n" + finalScreen()
+        val held = boxText(box)
+        if (held.isNotBlank() && !ownField(box, false)) {
+            return "$head; nothing typed: its message box holds the user's unsent text “${clip(held.trim(), 60)}”. For a draft, leave it and say so. " +
+                "To send, type your message with phone type, which replaces it, and quote their text in your reply\n" + finalScreen()
+        }
+        val typed = typeInto(box, text, focused = false)
+        if (typed != "typed") return "$head; $typed\n" + finalScreen()
+        Thread.sleep(SETTLE_MS)
+        "$head and typed the message; nothing is sent\n" + finalScreen()
+    }
+
+    private fun start(i: Intent, app: String, pkg: String?, screen: Boolean = true, snap: (() -> Unit)? = null): String {
         return synchronized(nodes) {
             if (Agent.halted()) return STOPPED
             if (Agent.waiting) return WAITING
@@ -1013,6 +1088,13 @@ class MittenService : AccessibilityService() {
             val moved = moveSheet()
             if (Agent.halted()) return STOPPED
             if (!moved) return TYPING
+            if (snap != null) {
+                // The app under the sheet stays unlisted until the sheet's exit animation ends, so a look before then reads nothing.
+                val until = SystemClock.elapsedRealtime() + SHEET_GONE_MS
+                while (topApp() == null && SystemClock.elapsedRealtime() < until && !Agent.halted()) Thread.sleep(POLL_MS)
+                if (Agent.halted()) return STOPPED
+                snap()
+            }
             val before = topApp()?.packageName?.toString()
             try {
                 startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -1038,7 +1120,7 @@ class MittenService : AccessibilityService() {
             val head = if (silent) "sent to $app ($pkg) with SKIP_UI: it handles it in the background and stays closed, so the screen below is unchanged. " +
                 "This line is the confirmation: report it done without opening $app to check, unless the task asked you to check"
             else "opened ${if (pkg == null) "the app chooser" else "$app ($pkg)"}"
-            (alarmDay(i, pkg)?.let { "$it\n" }.orEmpty()) + "$head\n" + finalScreen()
+            (alarmDay(i, pkg)?.let { "$it\n" }.orEmpty()) + head + if (screen) "\n" + finalScreen() else ""
         }
     }
 
@@ -2760,9 +2842,13 @@ class MittenService : AccessibilityService() {
         } else {
             focusedInput()
         } ?: return "error: no text field has focus; tap the field first or give its element number"
+        return typeInto(target, text, focused = id == null)
+    }
+
+    private fun typeInto(target: AccessibilityNodeInfo, text: String, focused: Boolean): String {
         // The screen may be older than the box: an app can restore a saved draft after it was read.
         // A focused field gone mid-transition answers "typing failed" so typeFocused retries it.
-        if (!target.refresh()) return if (id == null) "error: typing failed" else "error: that field is gone; run `phone screen` first"
+        if (!target.refresh()) return if (focused) "error: typing failed" else "error: that field is gone; run `phone screen` first"
         blocked(target)?.let { return it }
         handedBack()?.let { return it }
         secret(target)?.let { return it }

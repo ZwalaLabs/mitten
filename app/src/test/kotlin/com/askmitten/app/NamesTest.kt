@@ -138,4 +138,44 @@ class NamesTest {
             "when Mei texts, text Mei that I'm on my way",
         ).forEach { assertEquals(it, null, Conditions.said(it)) }
     }
+
+    @Test
+    fun aChatIsACandidateWhenItsFirstNameIsOneOfTheUsersWords() {
+        assertEquals("Dave", Names.named("reply to Dave: yes to Thursday", "Dave Bowman"))
+        assertEquals("Dave", Names.named("reply to Dave Smith: yes", "Dave Bowman"))
+        assertEquals("kenji", Names.named("reply to kenji watanabe: yes", "Kenji Tanaka"))
+        assertEquals("Kenji", Names.named("tell Kenji Thursday works", "Kenji Tanaka"))
+        assertEquals("Lucía", Names.named("responde a Lucía: ya voy", "Lucía Fernández"))
+        assertEquals("Dave", Names.named("tell Dave's brother hi", "Dave"))
+        assertEquals(null, Names.named("reply to Kenji: yes", "Dave Bowman"))
+        assertEquals(null, Names.named("reply to Davey: yes", "Dave"))
+        assertEquals(null, Names.named("reply to him: yes", ""))
+        assertEquals("प्रिया", Names.named("प्रिया को जवाब दो: हाँ", "प्रिया शर्मा"))
+    }
+
+    @Test
+    fun aGroupAnswersOnlyToItsWholeName() {
+        assertTrue(Names.whole("reply to the Book Club: see you there", "Book club"))
+        assertFalse(Names.whole("tell Kenji happy birthday", "Kenji's birthday"))
+        assertFalse(Names.whole("tell Mum I'm late", "Mum and Dad"))
+        assertTrue(Names.whole("Mum and Dad", "Mum and Dad"))
+    }
+
+    @Test
+    fun aReplyGoesOnlyToAChatThatFitsTheJudgesRecipient() {
+        assertFalse(Names.fitsTo("kenji watanabe", "Kenji", group = false))
+        assertFalse(Names.fitsTo("Dave's brother", "Dave", group = false))
+        assertFalse(Names.fitsTo("mei li", "Mei Lin", group = false))
+        assertFalse(Names.fitsTo("Kenji Tan", "Kenji Tanaka", group = false))
+        assertFalse(Names.fitsTo("Kenji, Priya", "Kenji Tanaka", group = false))
+        assertFalse(Names.fitsTo("Kenji from Book Club", "Book Club", group = true))
+        assertFalse(Names.fitsTo("Priya Sharma", "Sharma", group = true))
+        assertTrue(Names.fitsTo("Kenji", "Kenji Tanaka", group = false))
+        assertTrue(Names.fitsTo("kenji tanaka", "Kenji Tanaka", group = false))
+        assertTrue(Names.fitsTo("Kenji T", "Kenji Tanaka", group = false))
+        assertTrue(Names.fitsTo("Dave Bowman", "Dave B.", group = false))
+        assertTrue(Names.fitsTo("priya", "Priya Sharma", group = false))
+        assertTrue(Names.fitsTo("Book club", "Book Club", group = true))
+        assertTrue(Names.fitsTo("555-123-4567", "(555) 123-4567", group = false))
+    }
 }

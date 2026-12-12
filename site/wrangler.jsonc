@@ -11,7 +11,7 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "404-page",
-    "run_worker_first": ["/api/*", "/dl/*", "/ev/*"]
+    "run_worker_first": ["/api/*", "/dl/*", "/ev/*", "/email"]
   },
   // Local dev uses a SQLite file under .wrangler/state (pnpm db:migrate:local, pnpm db:signups).
   "d1_databases": [

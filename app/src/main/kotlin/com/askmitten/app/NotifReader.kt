@@ -75,6 +75,8 @@ class NotifReader : NotificationListenerService() {
         private const val EXTRA_CALL_TYPE = "android.callType"
         private const val CALL_TYPE_ONGOING = 2
         private const val EXTRA_ANSWER_INTENT = "android.answerIntent"
+        // Notification.EXTRA_IS_GROUP_CONVERSATION, Android 9+.
+        private const val EXTRA_IS_GROUP = "android.isGroupConversation"
 
         const val HIDDEN = "(Android hides this text from apps like Mitten because it looks like a one-time code or other sensitive content; " +
             "the notification shade shows it: phone notifications, then phone screen)"
@@ -179,6 +181,62 @@ class NotifReader : NotificationListenerService() {
                 val person = if (Build.VERSION.SDK_INT >= 28) m.getParcelable<android.app.Person>("sender_person")?.name else null
                 Msg(flat(m.getCharSequence("text")?.toString().orEmpty()), flat((person ?: m.getCharSequence("sender"))?.toString().orEmpty()), m.getLong("time"))
             }.takeIf { it.isNotEmpty() }
+        }
+
+        // A conversation notification showing now that has a reply box. senders are the people in its messages, not the user.
+        class Chat(
+            val key: String, val pkg: String, val app: String, val title: String, val conversation: String, val senders: List<String>,
+            val numbers: List<String>, val group: Boolean, val newest: Long, val mine: List<String>,
+            val action: Notification.Action, val input: android.app.RemoteInput,
+        )
+
+        // Every live chat notification with a free-text reply action: the reply goes through the app's own action, as the shade's does.
+        fun chats(): List<Chat> {
+            val r = reader ?: return emptyList()
+            val live = runCatching { r.activeNotifications }.getOrNull() ?: return emptyList()
+            return live.mapNotNull { sbn -> chat(r, sbn) }
+        }
+
+        private fun chat(r: NotifReader, sbn: StatusBarNotification): Chat? {
+            val n = sbn.notification
+            if (Gate.mitten(sbn.packageName) || sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+            val msgs = messages(n) ?: return null
+            val replies = n.actions.orEmpty().filter { a -> a.actionIntent != null && a.remoteInputs?.any { it.allowFreeFormInput } == true }
+            val action = replies.firstOrNull { Build.VERSION.SDK_INT >= 28 && it.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY }
+                ?: replies.singleOrNull() ?: return null
+            val input = action.remoteInputs.first { it.allowFreeFormInput }
+            val e = n.extras
+            fun cs(k: String) = e.getCharSequence(k)?.toString()?.let(::flat).orEmpty()
+            val conversation = cs(Notification.EXTRA_CONVERSATION_TITLE)
+            val senders = msgs.map { it.sender }.filter { it.isNotEmpty() }.distinct()
+            val group = Gate.groupChat(e.getBoolean(EXTRA_IS_GROUP), conversation, senders)
+            @Suppress("DEPRECATION")
+            val numbers = if (Build.VERSION.SDK_INT < 28) emptyList() else e.getParcelableArray(Notification.EXTRA_MESSAGES).orEmpty().mapNotNull { b ->
+                (b as? Bundle)?.getParcelable<android.app.Person>("sender_person")?.uri?.takeIf { it.startsWith("tel:") }?.removePrefix("tel:")
+            }.distinct()
+            val newest = msgs.filter { it.sender.isNotEmpty() }.maxOfOrNull { it.time }?.takeIf { it > 0 } ?: n.`when`.takeIf { it > 0 } ?: sbn.postTime
+            return Chat(
+                sbn.key, sbn.packageName, r.appLabel(sbn.packageName), cs(Notification.EXTRA_TITLE).ifEmpty { conversation }, conversation, senders,
+                numbers, group, newest, msgs.filter { it.sender.isEmpty() }.map { it.text }, action, input,
+            )
+        }
+
+        // The same notification as it shows now, or null once it has gone.
+        fun chat(key: String): Chat? {
+            val r = reader ?: return null
+            val sbn = runCatching { r.activeNotifications }.getOrNull()?.firstOrNull { it.key == key } ?: return null
+            return chat(r, sbn)
+        }
+
+        fun live(key: String) = reader?.let { r -> runCatching { r.activeNotifications }.getOrNull()?.any { it.key == key } } ?: false
+
+        // Fills the reply action's box with text and fires it, as tapping the shade's reply would.
+        fun reply(c: Chat, text: String): Boolean {
+            val r = reader ?: return false
+            val fill = android.content.Intent()
+            android.app.RemoteInput.addResultsToIntent(arrayOf(c.input), fill, Bundle().apply { putCharSequence(c.input.resultKey, text) })
+            if (Build.VERSION.SDK_INT >= 28) android.app.RemoteInput.setResultsSource(fill, android.app.RemoteInput.SOURCE_FREE_FORM_INPUT)
+            return runCatching { c.action.actionIntent.send(r, 0, fill) }.onFailure { android.util.Log.w("mitten", "notification reply failed: ${it.javaClass.simpleName}") }.isSuccess
         }
 
         // The newest message time handed to rules, by notification key; kept past a dismissal, since an app can post the

@@ -1,20 +1,21 @@
 ---
 import './early.css';
-import { EARLY_PAGES, type EarlyPage } from '../../lib/early';
+import type { EarlyPage } from '../../lib/early';
 
 interface Props {
   from: EarlyPage;
 }
 const { from } = Astro.props;
-const nets = [
-  { value: from, label: EARLY_PAGES[from].name },
-  ...(Object.keys(EARLY_PAGES) as EarlyPage[]).filter((p) => p !== from).map((p) => ({ value: p, label: EARLY_PAGES[p].name })),
-  ...[
-    { value: 'linkedin', label: 'LinkedIn' },
-    { value: 'x', label: 'X' },
-    { value: 'instagram', label: 'Instagram' },
-  ].filter((n) => !(n.value in EARLY_PAGES)),
+const all = [
+  { value: 'hn', label: 'Hacker News' },
+  { value: 'reddit', label: 'Reddit' },
+  { value: 'x', label: 'X' },
+  { value: 'linkedin', label: 'LinkedIn' },
+  { value: 'instagram', label: 'Instagram' },
 ];
+// Pages that aren't a network (like /ef) start on LinkedIn.
+const first = all.some((n) => n.value === from) ? from : 'linkedin';
+const nets = [...all.filter((n) => n.value === first), ...all.filter((n) => n.value !== first)];
 ---
 
 <dialog class="ask" data-details aria-labelledby="ask-title" aria-describedby="ask-sub">
