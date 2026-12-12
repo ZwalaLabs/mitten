@@ -46,6 +46,8 @@ object Rules {
         // Saved from a request to read its answer aloud; nothing a notification says can set it.
         val say: Boolean = false,
         val id: Int = 0,
+        // Whether its runs may send messages (Sends); null in one saved before that was decided, until its next run.
+        val sends: Boolean? = null,
     )
 
     @Volatile
@@ -62,7 +64,7 @@ object Rules {
             val a = JSONArray(f.readText())
             val read = (0 until a.length()).map {
                 a.getJSONObject(it).let { o ->
-                    Rule(o.getString("app"), o.getString("pkg"), o.optString("match"), o.getString("task"), o.optBoolean("paused"), o.optString("from"), o.optString("if"), o.optBoolean("say"), o.optInt("id"))
+                    Rule(o.getString("app"), o.getString("pkg"), o.optString("match"), o.getString("task"), o.optBoolean("paused"), o.optString("from"), o.optString("if"), o.optBoolean("say"), o.optInt("id"), if (o.has("sends")) o.optBoolean("sends") else null)
                 }
             }
             // Rules saved before ids existed take the numbers they were listed under: their position.
@@ -84,6 +86,7 @@ object Rules {
             if (it.from.isNotEmpty()) o.put("from", it.from)
             if (it.cond.isNotEmpty()) o.put("if", it.cond)
             if (it.say) o.put("say", true)
+            it.sends?.let { v -> o.put("sends", v) }
             a.put(o)
         }
         file(ctx).writeText(a.toString(2))
@@ -113,17 +116,17 @@ object Rules {
     }
 
     @Synchronized
-    fun add(ctx: Context, app: String, match: String, task: String, from: String = "", cond: String = "", say: Boolean = false): String {
+    fun add(ctx: Context, app: String, match: String, task: String, from: String = "", cond: String = "", say: Boolean = false, sends: Boolean): String {
         invalid(ctx, app, match, task, from)?.let { return it }
         val (label, pkg) = resolve(ctx, app.trim())!!
         val saved = load(ctx)
         // Never reused, so an id the agent listed earlier in a run can't come to mean a rule saved since.
         val id = maxOf(saved.maxOfOrNull { it.id } ?: 0, Prefs.lastRuleId(ctx)) + 1
         Prefs.setLastRuleId(ctx, id)
-        save(ctx, saved + Rule(label, pkg, match.trim(), task.trim(), from = from.trim(), cond = cond.trim(), say = say, id = id))
+        save(ctx, saved + Rule(label, pkg, match.trim(), task.trim(), from = from.trim(), cond = cond.trim(), say = say, id = id, sends = sends))
         Analytics.capture("saved_task_created", "kind" to "rule", "from" to "agent", "say" to say, "has_sender" to from.isNotBlank(), "has_condition" to cond.isNotBlank())
         val runs = if (Prefs.askFirst(ctx)) "each time it matches, the user slides to run its task" else "each time it matches, its task starts by itself"
-        return "saved rule r$id; $runs\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
+        return "saved rule r$id; $runs\n" + promise(ctx, task, sends) + asleep(ctx) + SavedTasks.list(ctx)
     }
 
     private val CALLS = Regex(
@@ -149,7 +152,7 @@ object Rules {
     // before a call, before paying and before ordering (a routine only until the user says yes to its order once), so saving
     // a rule, routine or one-time task hands the reply the truth to repeat. Only a hint: "tell me to call the dentist" mentions
     // a call without making one, and only the model can tell.
-    fun promise(ctx: Context, task: String, routine: Boolean = false): String {
+    fun promise(ctx: Context, task: String, sends: Boolean?, routine: Boolean = false): String {
         val ask = Prefs.askFirst(ctx)
         return listOfNotNull(
             if (CALLS.containsMatchIn(task)) "calls someone" to "I'll ask you before calling" else null,
@@ -157,7 +160,7 @@ object Rules {
             // A delete nobody can answer ends the run, and Try again asks the user then.
             if (DELETES.containsMatchIn(task)) "deletes something" to (if (ask) "I'll check with you before deleting" else "I'll check with you before deleting files, photos or several things") else null,
             if (ORDERS.containsMatchIn(task)) "orders or buys something" to (if (ask || !routine) "I'll ask you before ordering" else "I'll ask you the first time it orders; after your yes, I'll order there again cash on delivery without asking") else null,
-        ).joinToString("") { (does, line) -> "if this task itself $does, your reply must say: $line.\n" }
+        ).joinToString("") { (does, line) -> "if this task itself $does, your reply must say: $line.\n" } + if (sends == true) "" else Sends.DRAFT_NOTE
     }
 
     // A saved rule the new one repeats, so adding it warns first.
@@ -170,14 +173,17 @@ object Rules {
 
     // Update from the repeat warning: the new task, and turned back on, since the user just asked for it to run.
     @Synchronized
-    fun retask(ctx: Context, r: Rule, task: String, say: Boolean = r.say): String {
+    fun retask(ctx: Context, r: Rule, task: String, say: Boolean, sends: Boolean?): String {
         if (task.isBlank()) return "error: a rule needs a task"
         val i = indexOf(ctx, r)
         if (i < 0) return "error: that rule is gone already\n" + SavedTasks.list(ctx)
-        save(ctx, load(ctx).mapIndexed { j, it -> if (j == i) it.copy(task = task.trim(), paused = false, say = say) else it })
+        save(ctx, load(ctx).mapIndexed { j, it -> if (j == i) it.copy(task = task.trim(), paused = false, say = say, sends = sends) else it })
         if (r.paused) Agent.cancel(ctx, pausedId(r))
-        return "updated rule r${r.id}\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
+        return "updated rule r${r.id}\n" + promise(ctx, task, sends) + asleep(ctx) + SavedTasks.list(ctx)
     }
+
+    @Synchronized
+    fun setSends(ctx: Context, id: Int, sends: Boolean) = save(ctx, load(ctx).map { if (it.id == id) it.copy(sends = sends) else it })
 
     @Synchronized
     fun resume(ctx: Context, r: Rule): String {
@@ -240,6 +246,9 @@ object Rules {
     // Read without this lock, which a firing rule holds while it waits for the agent's.
     fun aloud(o: String) = Features.SPEECH && cache?.firstOrNull { origin(it) == o }?.say == true
 
+    // The rule behind a run, by its origin, or by its task when the user ran it from its page. Read without the lock, as aloud is.
+    fun behind(o: String?, task: String): List<Rule> = cache.orEmpty().filter { if (o != null) origin(it) == o else it.task == task }
+
     // The notifications behind whatever of a rule is waiting (a question, a run about to start, a match held by the cooldown), oldest first.
     // last: the newest notification as it came, unmasked and kept only here, so two that differ only in masked numbers stay apart.
     class Burst(val lines: List<String>, val dropped: Int = 0, val last: String? = null)
@@ -259,6 +268,7 @@ object Rules {
         "for example when one ends in \"…\", says only that new messages arrived, or the task asks for earlier messages or an action there. " +
         "Numbers of 4 or more digits show as ${Memory.NUMBER} and codes or passwords as ${Memory.CODE_VALUE} here; when the task needs a number, " +
         "read it in the app, except a one-time code or password, which you leave alone." +
+        (if (r.sends == false) " " + Sends.DRAFT_ONLY else "") +
         (if (b.dropped > 0) " ${b.dropped} earlier notification${if (b.dropped > 1) "s" else ""} from this burst did not fit here: " +
             "open the app and read the messages before these too." else "") + "\n" +
         (if (r.pkg == "*") "<notification>" else "<notification app=\"$app\">") + "\n${b.lines.joinToString("\n")}\n</notification>"

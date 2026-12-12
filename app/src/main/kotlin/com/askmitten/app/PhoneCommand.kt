@@ -17,8 +17,8 @@ object PhoneCommand {
     const val NO_SHELL = "there is no shell here: `\$(…)` and backticks are not run; write the value itself"
     const val MAX_WAIT_S = 60
 
-    // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask link "URL"`.
-    private val KIND_ASKS = setOf("call", "join", "delete", "link")
+    // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask link "URL"`, `phone ask send`.
+    private val KIND_ASKS = setOf("call", "join", "delete", "link", "send")
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "notifs", "ask", "when", "once", "every", "saved", "cancel",
@@ -104,6 +104,9 @@ object PhoneCommand {
         return out
     }
 
+    // An element's number, bare or in the brackets the screen prints around it.
+    fun number(target: String): Int? = target.trim().let { if (it.startsWith('[') && it.endsWith(']')) it.drop(1).dropLast(1) else it }.toIntOrNull()
+
     // args[0] is the verb, as bash's $1 is in phone/phone; arg(k) is $k, rest(k) is "${*:k}" and from(k) is "${@:k}".
     private fun map(args: List<String>): Call {
         fun arg(k: Int) = args.getOrNull(k - 1).orEmpty()
@@ -128,7 +131,7 @@ object PhoneCommand {
             "intent" -> Call.Route("/intent", listOf("action" to arg(2)) + from(3).map { "a" to it })
             "link" -> route("/link", "url" to arg(2))
             "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
-            "ask" -> if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3)) else route("/ask", "q" to rest(2))
+            "ask" -> if (n == 2 && arg(2) == "send") route("/ask", "kind" to "send", "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3)) else route("/ask", "q" to rest(2))
             "when" -> rule(args.drop(1))
             "remember" -> route("/remember", "text" to rest(2))
             "once", "every" -> {
@@ -235,6 +238,7 @@ phone ask call "NAME"   ask right before a tap that starts or answers a call (ph
 phone ask delete "WHAT" ask once before deleting files, photos, many items or anything for good, naming what and how
                         many, such as phone ask delete "6 screenshots"; one yes covers this task's deletes
 phone ask link "URL"    ask before opening a link from a message whose domain the user didn't type; Mitten shows its real domain; one yes covers that link
+phone ask send          ask before sending text already in a message box that you didn't type, when a send says so; Mitten shows the text and who it goes to
 phone once "WHEN" "task"    save a one-time task ("at 6 tonight", "in 2 hours", "tomorrow at 9"): it runs the task by itself once, then it is gone;
                         WHEN is HH:MM (the next one), YYYY-MM-DD HH:MM (24-hour, local time) or +10m / +2h from now
                         "remind me to ..." or "tell me to ..." at a time is a one-time task, not an alarm: save it as "tell me to ...";
@@ -265,5 +269,7 @@ phone done --say "answer"   end the task with this answer, read aloud, when the 
 
     private const val SAVED_NOTE = """A saved task (once, every, when) is the full instruction for a run nobody watches, such as "order 1 litre of Amul milk on Blinkit",
 without words relative to now: "tomorrow at 9, text Mei good luck" saves "text Mei good luck", but "every evening, check
-tomorrow's flights" keeps "tomorrow's". With no time given, use 08:00 for morning, 14:00 afternoon, 19:00 evening, 21:00 night."""
+tomorrow's flights" keeps "tomorrow's". With no time given, use 08:00 for morning, 14:00 afternoon, 19:00 evening, 21:00 night.
+Keep the user's own limits in it: "draft", "show me", "ask me first" or "don't send" stay in their words. A task that only drafts or shows
+a message never sends it; one that should send says so: "text Mei good luck", "reply that I'm driving"."""
 }

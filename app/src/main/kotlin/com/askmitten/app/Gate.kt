@@ -43,6 +43,15 @@ object Gate {
     private const val SUBJECT_EXTRA = "android.intent.extra.SUBJECT"
     private val MAIL_PARAMS = setOf("to", "cc", "bcc", "subject", "body")
     private val COMPOSE = setOf("sms", "smsto", "mailto")
+    // What a share may hold and still only open a screen; any other extra asks.
+    private val SHARE_EXTRAS = BODY_EXTRAS + setOf(
+        SUBJECT_EXTRA, "android.intent.extra.TITLE", "android.intent.extra.HTML_TEXT",
+        "android.intent.extra.EMAIL", "android.intent.extra.CC", "android.intent.extra.BCC",
+    )
+    // Extras naming the chat itself: Telegram sends a share aimed by its shortcut id at once, with no Send tap.
+    private val CHAT_EXTRAS = setOf("android.intent.extra.shortcut.ID", "dialogId", "jid")
+    const val TO_CHAT = "error: not opened: a share aimed at one chat can send at once, before anyone sees it; " +
+        "share it without that extra and pick the chat on screen, or open the chat and type the message there"
     private val KINDS = setOf("int", "long", "bool", "ints")
 
     class Args(val pkg: String?, val data: String?, val type: String?, val extras: List<Pair<String, Any>>)
@@ -210,6 +219,72 @@ object Gate {
         return l.any { SEND_LABEL.matches(it) } || viewName(id)?.let { SEND_ID.containsMatchIn(it) } == true
     }
 
+    // Any send button a draft-only task may not tap, scheduled and silent sends too; "Send to Kenji" only opens a chat.
+    private val SENDS = Regex(
+        "^(?:(?:re)?send(?: (?:now|later|anyway|silently|without (?:sound|notification|subject)|message|text|reply|e-?mail|(?:end-to-end )?encrypted message|as (?:sms|text|text message)))?" +
+            "|schedule (?:send|message)|send when online" +
+            "|(?:enviar|envía|envie|envia|envoyer(?: un)?|senden|absenden|invia|verzenden|versturen|verstuur|skicka|send|lähetä|wyślij|odeslat|odoslať|küldés|elküldés|trimite|trimiteți|pošalji|пошаљи" +
+            "|αποστολή|отправить|надіслати|відправити|изпращане|изпрати|gönder|göndər|إرسال|ارسال|ارسل|أرسل|שליחה|שלח|भेजें|भेजो|पाठवा|পাঠান|পাঠাও|அனுப்பு|పంపు|పంపండి|મોકલો|ಕಳುಹಿಸಿ|അയയ്ക്കുക|അയയ്‌ക്കുക|ਭੇਜੋ|بھیجیں|යවන්න" +
+            "|kirim|hantar|gửi|ส่ง|发送|傳送|发出|送出|送信|送信する|送る|보내기|전송|tuma|ipadala|stuur)" +
+            "(?: (?:mensaje|mensagem|message|nachricht|messaggio|bericht|meddelande|wiadomość|сообщение|повідомлення|mesaj|mesajı|رسالة|संदेश|मैसेज|pesan|mesej|tin nhắn))?)$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SMS_WORD = Regex("(?<![\\p{L}])(?:sms|mms|rcs|एसएमएस)(?![\\p{L}&&[^をの]])\\s?を?", RegexOption.IGNORE_CASE)
+    // Compose names its nodes freely: "Compose:Draft:Send".
+    private val SENDS_ID = Regex("(?:^|[_:.])send(?:_?(?:button|btn|icon|message|message_button|message_button_icon|fab))?$", RegexOption.IGNORE_CASE)
+
+    fun sendsMessage(labels: List<String>, id: String?): Boolean = sendButton(labels, id) ||
+        labels.any { l -> SENDS.matches(l.replace(SMS_WORD, " ").replace(Regex("\\s+"), " ").trim().trimEnd('.')) } ||
+        viewName(id)?.let { SENDS_ID.containsMatchIn(it) } == true
+
+    // A swipe over the keyboard glide-typed "To" into a message box and a read-only task sent it, so only the run's own words send.
+    fun ownWords(text: String, wrote: Collection<String>): Boolean {
+        val t = typedForm(text)
+        return t.isNotEmpty() && wrote.any { typedForm(it) == t }
+    }
+
+    // A box showing its own label or hint holds nothing. Telegram's empty box reports its hint as its text with no hint flag, but the platform
+    // TextView gives a cursor and SET_SELECTION only to a box holding text. Flutter's unfocused filled field has neither, but sets no input type,
+    // which TextView always does; in WebView bodies the SET_SELECTION check carries the rule.
+    fun emptyBox(hintShown: Boolean, selStart: Int, selEnd: Int, canSelect: Boolean, inputType: Int, text: String, labels: List<String>, pkg: String?, id: String?) =
+        hintShown || selStart < 0 && selEnd < 0 && !canSelect && inputType != 0 || labels.any { it.trim() == text.trim() } || gmailPlaceholder(pkg, id, text)
+
+    // Gmail's web editor reports its empty placeholder as its text, with no hint.
+    fun gmailPlaceholder(pkg: String?, id: String?, text: String) =
+        pkg in GMAIL && viewName(id) == "editor" && text.trim().equals("Compose email", ignoreCase = true)
+
+    // A reply's subject is the thread's own with the app's prefix ("Re: Lunch"); a forward's ("Fwd:") carries someone else's mail, so it isn't one.
+    fun replySubject(text: String) = REPLY_SUBJECT.containsMatchIn(text)
+
+    private val REPLY_SUBJECT = Regex("^\\s*(?:re|aw|antw|sv|rif|odp|res|ynt|回复|答复|回覆)\\s*(?:\\[\\d+])?\\s*[:：]", RegexOption.IGNORE_CASE)
+
+    // A mail app may add a signature below the run's words, after a line break; a long tail is more than a signature.
+    fun ownHead(text: String, wrote: Collection<String>): Boolean =
+        text.indices.any { text[it] == '\n' && text.length - it <= MAX_SIGNATURE && ownWords(text.substring(0, it), wrote) }
+
+    private const val MAX_SIGNATURE = 300
+
+    // Editors put NBSP and zero-width characters where the run typed plain spaces.
+    private fun typedForm(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
+        .replace(Regex("[\u200B-\u200D\u2060\uFEFF]"), "").replace(Regex("[\\s\u00A0\u202F]+"), " ").trim()
+
+    // The words an intent puts on screen: its text extras and its address's parameters, such as a mailto's subject and body.
+    fun intentWords(a: Args): List<String> =
+        a.extras.mapNotNull { (_, v) -> (v as? String)?.takeIf { it.isNotBlank() } } + a.data?.let(::linkWords).orEmpty()
+
+    // Messages and WhatsApp read a + in sms: and wa.me text as a space.
+    fun linkWords(data: String): List<String> =
+        data.trim().substringBefore('#').substringAfter('?', "").split('&').map { it.substringAfter('=', "") }
+            .flatMap { listOf(decode(it), runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)) }.filter { it.isNotBlank() }.distinct()
+
+    private val COMPOSE_LINK = Regex(
+        "(?i)(?:\\b(?:sms|smsto|mms|mmsto|mailto|whatsapp|tg):|(?:https?://)?(?:\\bwa\\.me/|\\bapi\\.whatsapp\\.com/|\\bt\\.me/share))[^\\s<>\"]+",
+    )
+
+    // The text in links inside a message that fill in a message to send (sms:, mailto:, wa.me, tg:), which someone else wrote.
+    fun composeLinkWords(text: String): List<String> =
+        COMPOSE_LINK.findAll(text).flatMap { linkWords(it.value.trimEnd(*TRAIL.toCharArray())) }.toList()
+
     // A field that names who gets a message or looks something up, never the message itself: an id like to, cc, bcc or
     // recipients, or a hint like "To", "Search" or "Email address". "Compose email" and "Reply to thread" are message boxes.
     private val NOT_A_MESSAGE_ID = Regex("(?:^|_)(?:to|cc|bcc|recipients?|search\\w*|email_?address)(?:_|$)", RegexOption.IGNORE_CASE)
@@ -221,8 +296,30 @@ object Gate {
     fun notAMessage(id: String?, hints: List<String>) =
         viewName(id)?.let { NOT_A_MESSAGE_ID.containsMatchIn(it) } == true || hints.any { NOT_A_MESSAGE_HINT.containsMatchIn(it.trim()) }
 
-    // What one send is known by: the app, the chat's title and the message, so a second, different text or the same text
-    // to someone else still goes.
+    private val RECIPIENT_ID = Regex("(?:^|_)(?:to|cc|bcc|recipients?)(?:_|$)", RegexOption.IGNORE_CASE)
+    private val RECIPIENT_HINT = Regex("^(?:to|cc|bcc)\\b|recipient", RegexOption.IGNORE_CASE)
+
+    fun recipientField(id: String?, hints: List<String>) =
+        viewName(id)?.let { RECIPIENT_ID.containsMatchIn(it) } == true || hints.any { RECIPIENT_HINT.containsMatchIn(it.trim()) }
+
+    private val ADDRESS = Regex("[\\w.%+-]+@[\\w-]+(?:\\.[\\w-]+)+")
+
+    fun chip(id: String?) = viewName(id)?.contains("chip", ignoreCase = true) == true
+
+    // Chat apps show smart replies and filters as chips too, so chips (id to words) name recipients only when one holds an
+    // address. The others still count: Gmail folds the rest of a long row into a "+3" chip.
+    fun recipientChips(chips: List<Pair<String?, String>>): List<String> =
+        chips.filter { (id, _) -> chip(id) }.map { it.second }
+            .takeIf { c -> c.any { ADDRESS.containsMatchIn(it) } }.orEmpty()
+
+    // Each recipient's words, a chip's or an input's, reduced to the addresses in them, so a chip ("Aisha Khan,
+    // aisha@example.com") and the same address still typed out count as one.
+    fun recipientKey(words: List<String>): String = words.flatMap { w ->
+        ADDRESS.findAll(w).map { it.value.lowercase() }.toList().ifEmpty { listOf(clean(w).lowercase()) }
+    }.filter { it.isNotEmpty() }.toSortedSet().joinToString(",")
+
+    // What one send is known by: the app, the chat's title or an email's recipients, and the text, so a second,
+    // different text or the same text to someone else still goes.
     fun sendKey(pkg: String?, chat: String?, text: String) =
         listOf(pkg.orEmpty(), clean(chat.orEmpty()).lowercase(), clean(text).lowercase()).joinToString("\u0000")
 
@@ -557,6 +654,8 @@ object Gate {
     // Worth reading the window for: anything but an unlabelled control or a cancel.
     fun mayBulkTap(labels: List<String>) = labels.isNotEmpty() && labels.none { cancels(it) }
 
+    val GMAIL = setOf("com.google.android.gm", "com.google.android.gm.lite")
+
     // Chat and SMS apps with call buttons; the phone's own SMS app is added at run time.
     val CHAT_APPS = setOf(
         "com.google.android.apps.messaging", "com.samsung.android.messaging", "com.android.mms", "com.android.messaging",
@@ -565,13 +664,16 @@ object Gate {
         "us.zoom.videomeetings", "com.microsoft.teams", "com.discord", "com.Slack", "com.google.android.apps.meetings",
     )
 
+    private val SOCIAL = setOf(
+        "com.instagram.android", "com.instagram.lite", "com.facebook.katana", "com.facebook.lite", "com.snapchat.android",
+        "com.linkedin.android", "com.twitter.android", "com.reddit.frontpage", "org.joinmastodon.android", "xyz.blueskyweb.app",
+    )
+
     // Everywhere else someone else's words arrive with links in them: more SMS, chat, email and social apps.
-    private val MESSAGING = CHAT_APPS + setOf(
+    private val MESSAGING = CHAT_APPS + SOCIAL + setOf(
         "com.oneplus.mms", "com.coloros.mms", "com.oplus.mms", "com.miui.mms", "com.huawei.message", "com.vivo.message", "com.textra",
         "org.telegram.messenger.web", "org.telegram.plus", "org.thunderdog.challegram", "tw.nekomimi.nekogram", "org.forkgram.messenger",
         "nekox.messenger", "ir.ilmili.telegraph", "com.facebook.mlite", "com.google.android.apps.dynamite", "im.vector.app",
-        "com.instagram.android", "com.instagram.lite", "com.facebook.katana", "com.facebook.lite", "com.snapchat.android",
-        "com.linkedin.android", "com.twitter.android", "com.reddit.frontpage", "org.joinmastodon.android", "xyz.blueskyweb.app",
         "com.google.android.gm", "com.google.android.gm.lite", "com.microsoft.office.outlook", "com.samsung.android.email.provider",
         "com.yahoo.mobile.client.android.mail", "ch.protonmail.android", "me.proton.android.mail", "com.fsck.k9", "net.thunderbird.android",
         "net.thunderbird.android.beta", "eu.faircode.email", "com.android.email", "com.easilydo.mail", "com.readdle.spark",
@@ -592,6 +694,9 @@ object Gate {
     fun safeScreen(pkg: String?) = pkg != null && (pkg in SAFE_SCREENS || mitten(pkg))
 
     fun messagingApp(pkg: String?, sms: String? = null) = pkg != null && (pkg in MESSAGING || pkg == sms)
+
+    // Mail and chat apps, whose lists archive, delete or mark the row a sideways swipe starts on. Social apps' feeds swipe sideways to look.
+    fun swipesRows(pkg: String?, sms: String? = null) = messagingApp(pkg, sms) && pkg !in SOCIAL
 
     // Inboxes and chats opened in a browser.
     private val WEBMAIL = listOf(
@@ -871,6 +976,7 @@ object Gate {
         if (named.any { mentions(it, OWN) }) return Decision(Verdict.REFUSE, OFF_LIMITS)
         if (named.any { mentions(it, TERMUX) }) return Decision(Verdict.REFUSE, TERMUX_OFF)
         if (action == CALL) return Decision(Verdict.REFUSE, NO_CALL)
+        if (a.extras.any { it.first in CHAT_EXTRAS }) return Decision(Verdict.REFUSE, TO_CHAT)
         val s = scheme(a.data)
         val run = when {
             // Known gap: some browsers open a URL given as the query, past the link check.
@@ -882,7 +988,7 @@ object Gate {
             action == VIEW && (s == "http" || s == "https") -> handler != null && (handler == browser || handler in MAPS_APPS && mapsLookup(a.data!!))
             // A new contact's form saves nothing until Save is tapped, like a compose screen.
             action == INSERT -> a.data?.startsWith("content://com.android.calendar/") == true || a.type in CALENDAR_TYPES || (!askFirst && a.type in CONTACT_TYPES)
-            !askFirst && action == SEND -> true
+            !askFirst && action == SEND -> a.extras.all { it.first in SHARE_EXTRAS }
             !askFirst && (action == SENDTO || action == VIEW) -> s in COMPOSE
             else -> false
         }

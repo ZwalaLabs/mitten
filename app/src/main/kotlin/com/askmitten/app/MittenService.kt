@@ -66,6 +66,13 @@ class MittenService : AccessibilityService() {
             svc.main.post { svc.hangUpFromNotice() }
         }
 
+        // Gmail's To field has no id or hint, only a "To" label pointing at it.
+        internal fun hints(f: AccessibilityNodeInfo) = listOfNotNull(f.hintText, f.contentDescription, f.labeledBy?.text).map { it.toString() }
+
+        internal fun notAMessage(f: AccessibilityNodeInfo) = Gate.notAMessage(f.viewIdResourceName, hints(f))
+
+        internal fun words(n: AccessibilityNodeInfo) = listOfNotNull(n.text, n.contentDescription).joinToString(" ")
+
         // The app the user was last in, never Mitten, the system UI or the keyboard; its windows stay unlisted under the open sheet.
         fun appBehind(): String? = instance?.lastApp
 
@@ -110,6 +117,11 @@ class MittenService : AccessibilityService() {
         private const val MAX_STEP_WAIT_S = 10
         // Well inside phone's 60 s curl limit, so a batch never outlives the call that started it.
         private const val BATCH_MS = 25_000L
+        private val SUBJECT = Regex("(?<![\\p{L}])(?:subject|asunto|betreff|objet|oggetto|assunto|onderwerp|temat|тема|konu|제목|विषय)(?![\\p{L}])|件名|主题|主旨", RegexOption.IGNORE_CASE)
+        private val ADDRESS_BAR = Regex("url_?bar|omnibox|location_?bar|address_?bar", RegexOption.IGNORE_CASE)
+        private const val TYPED_SCAN_MAX = 3000
+        private const val SAVED_FOR_LATER = "error: not done: that task is saved and does this itself when its time comes, so don't do, check or wait for any of it now. " +
+            "End with a reply that says when it runs. Only if the user also asked for something else to be done now, run this command again"
         private val NOT_IN_BATCH = setOf("ask", "done", "fail", "when", "once", "every", "cancel", "remember", "intent", "link")
         private const val NO_RUN = "error: no task is running"
         private const val CALL_YES = "a call needs its own yes first: `phone ask call \"<who>\"`, or `phone ask join \"<meeting>\"` for a meeting (no other question allows one), and that yes allows one call within a minute"
@@ -173,9 +185,14 @@ class MittenService : AccessibilityService() {
             "com.samsung.android.dialer", "com.samsung.android.incallui", "com.android.contacts", "com.google.android.contacts",
             "com.samsung.android.app.contacts",
         )
+        private const val NO_ROW_SWIPE = "error: not swiped: in a mail or chat app a sideways swipe can archive, delete or mark a row; " +
+            "use swipe up or down to scroll, and to see the next email, chat or photo go back and tap it, or tap the screen's own next button"
         private val IN_CALL_UI = setOf("com.android.incallui", "com.samsung.android.incallui", "com.android.server.telecom")
         private const val MAX_CALLEE = 60
         private const val MAX_DELETE = 80
+        private const val MAX_SEND_SHOWN = 500
+        private const val MIN_SWIPE_ROOM = 0.3
+        private const val KEYBOARD_GONE_MS = 1000L
         private const val CALL_POLL_MS = 300L
         // A call that goes live this soon after the run's own input is the run's; otherwise the user placed it.
         private const val BLAME_MS = 3000L
@@ -192,8 +209,9 @@ class MittenService : AccessibilityService() {
         private val STOPPED_NOTICE = "Mitten stopped a task" to "a call started while a task was running. if you didn't start it, hang up."
         private val AFTER_NOTICE = "A call started after a task" to "a call started just after a task. if you didn't start it, hang up."
         private const val RINGING = "error: not done: the phone is ringing and a run never touches a ringing call; run `phone wait 10`, then try again"
-        private const val PHONE_VERSION = 5
+        private const val PHONE_VERSION = 6
         private const val OLD_ASK_PHONE = "error: this phone command is too old to ask about a link; tell the user to run scripts/install.sh to update the phone command, and stop"
+        private const val OLD_SEND_PHONE = "error: this phone command is too old to ask about a send; tell the user to run scripts/install.sh to update the phone command, and stop"
         private const val OLD_CALL_PHONE = "error: this phone command is too old to ask for a call; tell the user to run scripts/install.sh to update the phone command, and stop"
         private const val ENDED = "error: this task has ended"
         const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
@@ -788,7 +806,7 @@ class MittenService : AccessibilityService() {
         "/notifs" -> Agent.readThirdParty().let { NotifReader.list(
             p.int("n").takeIf { it > 0 } ?: 15, mask = Agent.running && !Agent.interactive,
             reveal = Agent.running && Agent.interactive && Memory.keyword(Agent.task),
-        ) }
+        ) }.also { Agent.sawMessageText(it) }
         // rules, schedules and unschedule are the old verbs, kept working for prompts written before saved and cancel.
         "/saved", "/rules", "/schedules" -> SavedTasks.list(this)
         "/cancel" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
@@ -805,8 +823,8 @@ class MittenService : AccessibilityService() {
         "/ping" -> "ok"
         "/brief" -> runCatching { Skills.brief(this, inApp = run >= 0 && Agent.inApp) }.getOrElse { "error: could not build the brief: ${it.message}" }
         "/skill" -> runCatching { Skills.card(this, p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }
-        "/intent", "/link" -> (typingHold() ?: ringHold() ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run)).also { endHandBack(run) }
-        else -> ((if (path in ACTIONS && path != "/wait" || path == "/screen") typingHold() else null) ?: (if (path in ACTIONS) ringHold() else null)
+        "/intent", "/link" -> (typingHold() ?: ringHold() ?: laterHold(run) ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run)).also { endHandBack(run) }
+        else -> ((if (path in ACTIONS && path != "/wait" || path == "/screen") typingHold() else null) ?: (if (path in ACTIONS) ringHold() ?: laterHold(run) else null)
             ?: synchronized(nodes) { screenRoute(path, p, pairs.filter { it.first == "s" }.map { it.second }) }).also { endHandBack(run) }
     }
 
@@ -841,12 +859,14 @@ class MittenService : AccessibilityService() {
     private fun ask(q: String, kind: String?, rawWho: String, run: Int): String {
         if (kind == null && oldPhone.get() == true && Regex("^(?:video )?(?:call|join)\\b", RegexOption.IGNORE_CASE).containsMatchIn(q)) return OLD_CALL_PHONE
         if (kind == null && oldPhone.get() == true && Regex("^link\\s", RegexOption.IGNORE_CASE).containsMatchIn(q)) return OLD_ASK_PHONE
+        if (kind == null && oldPhone.get() == true && q.trim().equals("send", ignoreCase = true)) return OLD_SEND_PHONE
         if (kind == null) return Agent.ask(this, q.ifBlank { "Continue?" }, 180, run).also {
             if (it != "approved") Agent.answerOrder(run, false) else if (Gate.orderQuestion(q)) Agent.answerOrder(run, true)
         }
         if (kind == "delete") return askDelete(rawWho, run)
         if (kind == "link") return askLink(rawWho, run)
-        if (kind != "call" && kind != "join") return "error: use phone ask call \"NAME\", phone ask join \"MEETING\", phone ask delete \"WHAT\" or phone ask link \"URL\""
+        if (kind == "send") return askSend(run)
+        if (kind != "call" && kind != "join") return "error: use phone ask call \"NAME\", phone ask join \"MEETING\", phone ask delete \"WHAT\", phone ask link \"URL\" or phone ask send"
         // One short line, so padding can't push anything else into the question.
         val who = clip(rawWho.trim().lineSequence().first().replace(Regex("\\s+"), " ").trim().trimEnd('.', '?', '!').trim(), MAX_CALLEE)
         val join = kind == "join"
@@ -927,6 +947,8 @@ class MittenService : AccessibilityService() {
         val action = if (link) Intent.ACTION_VIEW else p["action"].orEmpty().trim()
         if (action.isEmpty()) return "error: intent needs an action, such as android.intent.action.SET_ALARM"
         Gate.skipUi(action, a.extras)?.let { return it }
+        // A share names nobody on screen, and one aimed at a chat can send by itself.
+        if ("SEND" in action.uppercase() && action != Intent.ACTION_SENDTO && TestRecipients.on(this)) TestRecipients.refusal(this)?.let { return it }
         val i = Intent(action)
         val uri = a.data?.let { android.net.Uri.parse(it) }
         when {
@@ -978,6 +1000,7 @@ class MittenService : AccessibilityService() {
             if (Agent.halted()) return STOPPED
             if (answer != "approved") return "${AgentLoop.DECLINE} opening it ($answer)"
         }
+        Gate.intentWords(a).filter { !Agent.fromMessageLink(it) }.forEach(Agent::noteWrote)
         // Android can rebind this service while the user decides; only the live instance can still read the screen.
         return (instance ?: this).start(i, app, pkg)
     }
@@ -1057,6 +1080,19 @@ class MittenService : AccessibilityService() {
 
     private val conditionTold = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
+    private val limitTold = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+
+    // Both the text and the user's words must ask to send: a save once dropped "show it to me", and the run sent the mail.
+    private fun maySend(task: String, run: Int): Any {
+        if (Sends.asked(this, task) != true) return false
+        val agreed = Sends.agreed(this, task, Agent.userWords)
+        if (agreed == false) {
+            if (limitTold.size > 50) limitTold.clear()
+            if (limitTold.add(run)) return Sends.LIMIT_LOST
+        }
+        return agreed == true
+    }
+
     private fun addSchedule(p: Map<String, String>, run: Int, once: Boolean): String {
         val task = p["task"].orEmpty().trim()
         // A task started by a notification could be steered by its text, so only the user's own requests may set up schedules.
@@ -1073,10 +1109,12 @@ class MittenService : AccessibilityService() {
         val kind = if (Schedules.parse(plan.spec) is Schedules.When.Once) "one-time task" else "routine"
         val say = p["say"] == "1"
         unsaid(task, say, run)?.let { return it }
+        val sends = maySend(task, run).let { it as? Boolean ?: return it.toString() }
         val q = "Save a $kind that runs by itself? ${plan.text}: $task" + Wording.aloud(say)
         val ask = Prefs.askFirst(this)
         if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run, kind = "save").let { if (it != "approved") return "${AgentLoop.DECLINE} this $kind ($it)" }
-        val out = Schedules.add(this, plan, task, say)
+        val out = Schedules.add(this, plan, task, say, sends)
+        if (!out.startsWith("error")) savedIn = run
         if (!ask && !out.startsWith("error")) Schedules.load(this).lastOrNull()?.let { Rules.savedSchedule(this, it) }
         return out
     }
@@ -1128,6 +1166,7 @@ class MittenService : AccessibilityService() {
         if (!Agent.interactive) return "error: rules can only be set up in a task the user started"
         Rules.invalid(this, app, match, task, from)?.let { return it }
         unconditioned(app, match, from, cond, run)?.let { return it }
+        val sends = maySend(task, run).let { it as? Boolean ?: return it.toString() }
         val any = app.trim().equals("any", true)
         val q = "Save a rule? " + Wording.spoken(Rules.Rule(app.ifBlank { "?" }, if (any) "*" else "", match.trim(), task, from = from, cond = cond))
             .replaceFirstChar { it.uppercase() } + ": $task" + Wording.aloud(say)
@@ -1139,14 +1178,17 @@ class MittenService : AccessibilityService() {
             val rule = Wording.spoken(twin) + ", " + told
             // Without spoken answers a saved flag stays stored but counts as off, so nothing here changes it.
             val aloud = Features.SPEECH && twin.say
+            // A repeat whose checks failed or came back no mustn't change the saved rule's answer, or set one an older rule lacks.
+            val keep = if (sends) true else twin.sends
             // An exact copy shares the saved rule's identity, so it would run nothing new and pausing or deleting one would hit both.
             val (title, warn, picks) = when (Alike.offer(twin, Rules.Rule(twin.app, twin.pkg, match.trim(), task.trim(), from = from.trim(), cond = cond.trim()))) {
                 Alike.Offer.ALREADY_ON -> {
+                    if (keep == true && twin.sends != true) Rules.setSends(this, twin.id, true)
                     if (say == aloud) return "You already have this rule, and it's on: $rule Nothing new was saved.\n" + Rules.asleep(this) + SavedTasks.list(this)
                     // Only reading aloud changes: a change like any other, so "ask before acting" asks first.
                     val change = if (say) "read its answer aloud" else "stop reading its answer aloud"
                     if (ask) Agent.ask(this, "Change your rule to $change? $rule", 180, run, kind = "change").let { if (it != "approved") return "${AgentLoop.DECLINE} this change ($it)" }
-                    return Rules.retask(this, twin, twin.task, say)
+                    return Rules.retask(this, twin, twin.task, say, keep)
                 }
                 Alike.Offer.RESUME -> Triple("turn it back on?", "You already have this rule, but it's paused: $rule Turn it back on?", listOf("resume" to "turn it back on"))
                 Alike.Offer.ADD_AGAIN -> Triple("add it again?", "You already have this rule: $rule" + (if (twin.paused) " It's paused." else "") + " Add it again?", listOf("add" to "add anyway"))
@@ -1160,13 +1202,17 @@ class MittenService : AccessibilityService() {
             }
             when (val a = Agent.ask(this, warn.replace(Regex("\\s+"), " "), 180, run, picks, title, kind = "rule")) {
                 // The new request says whether to read aloud; turning a paused rule back on keeps what it had.
-                "update" -> return Rules.retask(this, twin, task, if (Features.SPEECH) say else twin.say)
-                "resume" -> return Rules.resume(this, twin)
+                "update" -> return Rules.retask(this, twin, task, if (Features.SPEECH) say else twin.say, sends)
+                "resume" -> {
+                    if (keep == true && twin.sends != true) Rules.setSends(this, twin.id, true)
+                    return Rules.resume(this, twin)
+                }
                 "add" -> {}
                 else -> return "${AgentLoop.DECLINE} this rule (${if (a == "denied") "cancelled" else a})"
             }
         } else if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run, kind = "rule").let { if (it != "approved") return "${AgentLoop.DECLINE} this rule ($it)" }
-        val out = Rules.add(this, app, match, task, from, cond, say)
+        val out = Rules.add(this, app, match, task, from, cond, say, sends)
+        if (!out.startsWith("error")) savedIn = run
         if (!ask && twin == null && !out.startsWith("error")) Rules.load(this).lastOrNull()?.let { Rules.savedRule(this, it) }
         return out
     }
@@ -1194,6 +1240,16 @@ class MittenService : AccessibilityService() {
             ringing() -> RINGING
             else -> null
         }
+    }
+
+    @Volatile
+    private var savedIn = -1
+
+    // A run that saved "at 18:00 check if she replied" went on to check at once; told once, as a request can also want something now.
+    private fun laterHold(run: Int): String? {
+        if (savedIn != run || run < 0) return null
+        savedIn = -1
+        return SAVED_FOR_LATER
     }
 
     private fun ringing() = Agent.running && !Agent.callApproved() &&
@@ -1433,7 +1489,7 @@ class MittenService : AccessibilityService() {
             // Quick settings are the phone's own; a notification row under them is someone else's words.
             if (inShade && n.viewIdResourceName?.let { NOTIFICATION_ROW.containsMatchIn(it) } == true) Agent.readThirdParty()
             if (readingMessages) sawMessageLinks(n)
-            val own = (if (n.isCheckable) toggleName(n, path) else null) ?: label(n)
+            val own = (if (n.isCheckable) toggleName(n, path) else null) ?: label(n, described = true)
             val tappable = n.isClickable || n.isCheckable || n.isLongClickable
             val slider = isSlider(n)
             if (tappable || n.isEditable || slider) {
@@ -1441,7 +1497,7 @@ class MittenService : AccessibilityService() {
                 childAbsorbed = false
                 if (text.isEmpty() && tappable) {
                     val pieces = ArrayList<String>()
-                    collect(n, pieces, 0)
+                    collect(n, pieces, 0, described = true)
                     val joined = pieces.joinToString(" · ")
                     // A list that is itself tappable (a chat's messages) would lose all but its first words, so list its texts one by one.
                     if (pieces.size <= MAX_ABSORBED_PIECES && joined.length <= MAX_LABEL) {
@@ -1454,7 +1510,7 @@ class MittenService : AccessibilityService() {
                 out.add(Printed(n, own))
                 childAbsorbed = false
             } else if (own.isNotEmpty() && !absorbed) {
-                out.add(Printed(n, label(n, MAX_TEXT), plain = true))
+                out.add(Printed(n, label(n, MAX_TEXT, described = true), plain = true))
             }
         }
         path.add(n)
@@ -1462,13 +1518,14 @@ class MittenService : AccessibilityService() {
         path.removeAt(path.lastIndex)
     }
 
-    private fun collect(n: AccessibilityNodeInfo, pieces: MutableList<String>, depth: Int) {
+    // described: only for what `phone screen` prints; the guards match whole labels as main gives them.
+    private fun collect(n: AccessibilityNodeInfo, pieces: MutableList<String>, depth: Int, described: Boolean = false) {
         if (depth > 12 || pieces.size > MAX_ABSORBED_PIECES) return
         for (i in 0 until n.childCount) {
             val c = n.getChild(i) ?: continue
             if (!c.isVisibleToUser || c.isClickable || c.isCheckable || c.isEditable) continue
-            label(c).takeIf { it.isNotEmpty() }?.let { pieces.add(it) }
-            collect(c, pieces, depth + 1)
+            label(c, described = described).takeIf { it.isNotEmpty() }?.let { pieces.add(it) }
+            collect(c, pieces, depth + 1, described)
         }
     }
 
@@ -1664,11 +1721,13 @@ class MittenService : AccessibilityService() {
         }
     }
 
-    private fun label(n: AccessibilityNodeInfo, max: Int = MAX_LABEL): String {
+    private fun label(n: AccessibilityNodeInfo, max: Int = MAX_LABEL, described: Boolean = false): String {
         if (n.isPassword) return "(password field)"
         val raw = n.text?.takeIf { it.isNotEmpty() } ?: n.contentDescription ?: supplemental(n) ?: return ""
         val s = clip(raw.toString().replace(Regex("\\s+"), " ").trim(), max)
-        return if (n.isEditable && n.isShowingHintText) "(hint) $s" else s
+        if (n.isEditable) return if (n.isShowingHintText) "(hint) $s" else s
+        val parts = if (described && !n.isCheckable && !n.text.isNullOrEmpty()) Labels.around(n.text.toString(), n.contentDescription?.toString()) else null
+        return parts?.let { (before, after) -> listOf(clip(before, max), s, clip(after, max)).filter { it.isNotEmpty() }.joinToString(" · ") } ?: s
     }
 
     // On Android 16 (API 36) AndroidX writes it to the platform's own field, which this compileSdk can't name, so it's read by reflection.
@@ -1713,8 +1772,14 @@ class MittenService : AccessibilityService() {
             key = sendCheck(n)
             if (key?.startsWith("error") == true) return key!!
         }
+        val box = if (key != null && nodeAt(x, y)?.window?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) focusedInput() else null
         val out = gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 60, done, "error: tap failed")
         if (out == done) tapped()
+        // A keyboard key that only added a line sent nothing; an emptied box shows it sent.
+        if (out == done && box != null) {
+            Thread.sleep(IME_EFFECT_MS)
+            if (!(box.refresh() && boxText(box).isEmpty())) key = null
+        }
         return if (out == done) out + sent(key) else out
     }
 
@@ -1723,10 +1788,31 @@ class MittenService : AccessibilityService() {
     // box counts. Returns the send's key, the refusal, or null when the tap sends nothing.
     private fun sendCheck(tapped: AccessibilityNodeInfo?): String? {
         val n = tapped ?: return null
+        if (!Agent.running || n.isEditable) return null
+        // The keyboard's action key acts on the focused box as `phone key` does (#266 tracks the draft-only guard for it).
+        if (n.window?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+            val k = imeKeyWord(n) ?: return null
+            return focusedInput()?.let { imeSend(it, k) }
+        }
         val pkg = n.packageName?.toString()
-        if (!Agent.running || n.isEditable || !Gate.messagingApp(pkg, smsApp())) return null
-        // Messages puts "Send SMS" on the button and "SMS" in a child, so the labels come from the tapped node up to the
-        // control that takes the click, and from inside that control.
+        if (!Gate.messagingApp(pkg, smsApp()) || !sendControl(n)) return null
+        // A long-press menu or Gmail's "Schedule send" sits in its own window, over the one with the message.
+        val own = windowRoot(n)
+        val roots = listOfNotNull(own) + windows.mapNotNull { it.root }.filter { it.packageName == n.packageName && it.windowId != own?.windowId }
+        var capped = false
+        val (root, field) = roots.firstNotNullOfOrNull { r -> composeField(r, n)?.let { r to it }.also { capped = capped || flattenCapped } }
+            // A screen too big to read whole may hide the box, so what it sends can't be checked.
+            ?: return if (capped) notChecked() else null
+        val key = sendKey(root, pkg) ?: return null
+        if (!ownMessage(root, pkg)) return notWritten(boxText(field), root)
+        // Which box a popup's control sends is a guess, and a send noted from a guess would refuse the real one later as already sent.
+        if (root.windowId != own?.windowId) return if (Agent.sentBefore(key)) alreadySent(boxText(field)) else null
+        if (!Gate.sendButton(sendLabels(n), n.viewIdResourceName)) return null
+        return if (Agent.sentBefore(key)) alreadySent(boxText(field)) else key
+    }
+
+    // Messages puts "Send SMS" on the button and "SMS" in a child, so the labels run from the tapped node up to the control that takes the click.
+    private fun sendLabels(n: AccessibilityNodeInfo): List<String> {
         val chain = ArrayList<AccessibilityNodeInfo>()
         var t: AccessibilityNodeInfo? = n
         while (t != null && chain.size < 8) {
@@ -1736,15 +1822,126 @@ class MittenService : AccessibilityService() {
         }
         val labels = chain.flatMap { listOfNotNull(it.text?.toString(), it.contentDescription?.toString()) }.toMutableList()
         if (chain.last().isClickable) collect(chain.last(), labels, 0)
-        if (!Gate.sendButton(labels.filter { it.isNotBlank() }, chain.firstNotNullOfOrNull { it.viewIdResourceName })) return null
-        val root = windowRoot(n) ?: return null
-        val field = composeField(root, n) ?: return null
-        if (Gate.notAMessage(field.viewIdResourceName, listOfNotNull(field.hintText?.toString(), field.contentDescription?.toString()))) return null
-        val text = field.takeIf { !it.isShowingHintText }?.text?.toString().orEmpty()
-        // With nothing typed the button sends nothing.
-        if (text.isBlank()) return null
-        val key = Gate.sendKey(pkg, chat(root, field), text)
-        return if (Agent.sentBefore(key)) alreadySent(text) else key
+        return labels.filter { it.isNotBlank() }
+    }
+
+    // The word `phone key` would use for a keyboard key, or null when the key types rather than acts.
+    private fun imeKeyWord(n: AccessibilityNodeInfo): String? {
+        var t: AccessibilityNodeInfo? = n
+        repeat(3) {
+            val node = t ?: return null
+            val labels = listOfNotNull(node.contentDescription, node.text).map { it.toString() }
+            if (Gate.sendsMessage(labels, null)) return "send"
+            labels.firstOrNull { Keys.isAction(it) }?.let { label ->
+                return Keys.IME.firstOrNull { label.trim().lowercase().startsWith(it) } ?: "enter"
+            }
+            t = node.parent
+        }
+        return null
+    }
+
+    private fun boxText(f: AccessibilityNodeInfo): String {
+        val t = f.text?.toString().orEmpty()
+        val empty = Gate.emptyBox(
+            f.isShowingHintText, f.textSelectionStart, f.textSelectionEnd, f.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_SELECTION },
+            f.inputType, t, hints(f), f.packageName?.toString(), f.viewIdResourceName,
+        )
+        return if (empty) "" else t
+    }
+
+    private fun fieldKey(f: AccessibilityNodeInfo) = f.viewIdResourceName ?: hints(f).firstOrNull { it.isNotBlank() }?.trim() ?: "?"
+
+    private fun isMail(all: List<AccessibilityNodeInfo>, pkg: String?) = pkg in Gate.GMAIL || all.any { it.isEditable && recipientField(it) }
+
+    // A mail sends every field, scrolled out of sight or not; a chat sends the box on screen. A reply's own subject isn't the run's to write.
+    private fun messageFields(root: AccessibilityNodeInfo, pkg: String?): List<AccessibilityNodeInfo> {
+        val all = flatten(root)
+        val mail = isMail(all, pkg)
+        return all.filter {
+            it.isEditable && (mail || it.isVisibleToUser) && boxText(it).isNotBlank() && !notAMessage(it) && !recipientField(it) &&
+                !(mail && hints(it).any { h -> SUBJECT.containsMatchIn(h) } && Gate.replySubject(boxText(it)))
+        }
+    }
+
+    // Every field that goes must be the run's words; a mail may carry a signature after them.
+    private fun ownMessage(root: AccessibilityNodeInfo, pkg: String?): Boolean {
+        val mail = isMail(flatten(root), pkg)
+        val fields = messageFields(root, pkg)
+        return !flattenCapped && fields.isNotEmpty() && fields.all { ownField(it, mail) }
+    }
+
+    private fun ownField(f: AccessibilityNodeInfo, mail: Boolean) = if (mail) Agent.wroteHead(boxText(f), fieldKey(f)) else Agent.wroteIt(boxText(f))
+
+    // The window the last send was refused in, so `phone ask send` asks about what that send would have sent.
+    @Volatile
+    private var refusedIn = -1
+
+    private fun notWritten(text: String, root: AccessibilityNodeInfo): String {
+        Log.i("mitten", "refused a send of text this run didn't write")
+        refusedIn = root.windowId
+        val shown = clip(text.replace(Regex("\\s+"), " ").trim(), 60)
+        return if (Agent.watched) "error: not sent: the message box holds \u201c$shown\u201d, which this task didn't type. If the task asks to send what is " +
+            "already there, run `phone ask send`, then tap send again only if it prints approved; otherwise don't send it and carry on"
+        else "error: not sent: the message box holds \u201c$shown\u201d, which this task didn't type, and nobody is here to approve it. Never send text " +
+            "you didn't write for this task. If the task asks you to send a message, type it with phone type, then send; if it doesn't, send nothing and carry on"
+    }
+
+    private fun notChecked(): String {
+        Log.i("mitten", "refused a send on a screen too big to read")
+        return "error: not sent: this screen is too long for me to read whole, so I can't check what this sends. Scroll so the message box shows, then try again"
+    }
+
+    // Mitten words it from the screen, so the user sees exactly what goes and to whom; a yes makes that text the run's own.
+    private fun askSend(run: Int): String {
+        if (!Agent.watched) return "error: nobody is here to approve a send in this task; don't send text you didn't type, and carry on"
+        val (who, others) = synchronized(nodes) {
+            val root = windows.firstOrNull { it.id == refusedIn }?.root ?: return "error: no send was refused; phone ask send is only for a send that says to run it"
+            val pkg = root.packageName?.toString()
+            val mail = isMail(flatten(root), pkg)
+            val fields = messageFields(root, pkg)
+            if (flattenCapped) return notChecked()
+            sendTo(root, pkg) to fields.filter { !ownField(it, mail) }.map { boxText(it) }
+        }
+        if (others.isEmpty()) return "error: nothing to ask about: the message box holds only text you typed, or nothing; tap send"
+        val a = Agent.ask(this, sendQuestion(who, others), 180, run, kind = "send")
+        if (Agent.halted()) return STOPPED
+        if (a != "approved") return "${AgentLoop.DECLINE} sending it ($a)"
+        others.forEach { Agent.noteWrote(it) }
+        return a
+    }
+
+    private fun sendQuestion(who: List<String>, texts: List<String>): String {
+        fun one(t: String) = t.replace(Regex("\\s+"), " ").trim()
+        val quoted = texts.joinToString("\n") { t -> one(t).let { if (it.length > MAX_SEND_SHOWN) "\u201c${it.take(MAX_SEND_SHOWN)}\u2026\u201d (cut short here)" else "\u201c$it\u201d" } }
+        val names = one(who.joinToString(", "))
+        val head = when {
+            who.isEmpty() -> "Send this message?"
+            names.length <= MAX_CALLEE -> "Send this to $names?"
+            who.size > 1 -> "Send this to ${who.size} recipients (${clip(names, MAX_CALLEE)})?"
+            else -> "Send this to ${clip(names, MAX_CALLEE)}?"
+        }
+        return "$head\n$quoted\nI didn't type it. It was already in the message box."
+    }
+
+    // A mail's top bar reads "Compose", so only its recipients name who it goes to.
+    private fun sendTo(root: AccessibilityNodeInfo, pkg: String?): List<String> {
+        val all = flatten(root)
+        // A chip often repeats its name in its text and its description.
+        val words = recipientWords(all, pkg).map { it.replace(Regex("\\s+"), " ").trim() }.filter { it.isNotEmpty() }
+            .map { w ->
+                val t = w.split(Regex("[\\s\u00A0]+"))
+                val k = (t.size / 2 downTo 1).firstOrNull { k -> t.take(k).map { it.trimEnd(',') } == t.subList(k, 2 * k).map { it.trimEnd(',') } }
+                if (k == null) w else t.drop(k).joinToString(" ")
+            }
+        return words.ifEmpty { if (isMail(all, pkg)) emptyList() else listOfNotNull(chatTitle(root)) }
+    }
+
+    private fun recipientWords(all: List<AccessibilityNodeInfo>, pkg: String?): List<String> {
+        val to = all.filter { it.isEditable && !it.isShowingHintText && recipientField(it) }
+        // Gmail drops a row's input once focus leaves its chip, so the chips are read on their own.
+        val chips = if (pkg in Gate.CHAT_APPS || pkg == smsApp()) emptyList()
+            else Gate.recipientChips(all.filter { !it.isEditable && it.childCount == 0 }.map { it.viewIdResourceName to words(it) })
+        return to.map { words(it) } + chips
     }
 
     private fun sent(key: String?): String {
@@ -1763,28 +1960,48 @@ class MittenService : AccessibilityService() {
     // Send, enter and done fire the same keyboard action, so any of them in a chat or mail app's message box may send what it
     // holds. A search, recipient or address field only looks someone up, and turning a name into a chip empties it too.
     // Returns the send's key, or the refusal.
-    private fun imeSend(field: AccessibilityNodeInfo): String? {
+    private fun imeSend(field: AccessibilityNodeInfo, k: String): String? {
         val pkg = field.packageName?.toString()
-        if (!Agent.running || !Gate.messagingApp(pkg, smsApp()) || field.isShowingHintText) return null
-        val text = field.text?.toString().orEmpty()
-        if (text.isBlank() || Gate.notAMessage(field.viewIdResourceName, listOfNotNull(field.hintText?.toString(), field.contentDescription?.toString()))) return null
+        if (!Agent.running || !Gate.messagingApp(pkg, smsApp())) return null
+        val text = boxText(field)
+        if (text.isBlank() || notAMessage(field) || recipientField(field)) return null
         val root = windowRoot(field) ?: return null
-        val key = Gate.sendKey(pkg, chat(root, field), text)
+        val key = sendKey(root, pkg) ?: return null
+        val subject = k != "send" && hints(field).any { SUBJECT.containsMatchIn(it) }
+        if (!subject && !ownMessage(root, pkg)) return notWritten(text, root)
         return if (Agent.sentBefore(key)) alreadySent(text) else key
     }
 
-    // The message box a send button sends: the focused field, else the one nearest the button.
+    // Focus often stays in Gmail's emptied To input once the address becomes a chip, so only a field with text counts.
     private fun composeField(root: AccessibilityNodeInfo, button: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val fields = flatten(root).filter { it.isEditable && it.isVisibleToUser }
+        val all = flatten(root).filter { it.isEditable }
+        // Gmail's suggestions cover Subject and the body while an address is still typed out, and Send works all the same.
+        val email = all.any { recipientField(it) }
+        val mail = email || root.packageName?.toString() in Gate.GMAIL
+        // A reply with only an attachment has nothing but its own subject, which messageFields leaves out too.
+        val fields = all.filter {
+            (email || it.isVisibleToUser) && boxText(it).isNotBlank() && !notAMessage(it) && !recipientField(it) &&
+                !(mail && hints(it).any { h -> SUBJECT.containsMatchIn(h) } && Gate.replySubject(boxText(it)))
+        }
         fields.firstOrNull { it.isFocused }?.let { return it }
         val b = Rect().also { button.getBoundsInScreen(it) }
         return fields.minByOrNull { f -> Rect().also { f.getBoundsInScreen(it) }.let { Math.abs(it.centerY() - b.centerY()) } }
     }
 
-    // Who a message goes to: the chat's title, plus the other fields' text (an email's To and Subject, whose title is only "Compose").
-    private fun chat(root: AccessibilityNodeInfo, field: AccessibilityNodeInfo): String {
-        val others = flatten(root).filter { it.isEditable && it != field && !it.isShowingHintText }.mapNotNull { it.text?.toString()?.trim() }
-        return (listOfNotNull(chatTitle(root)) + others).joinToString("\u0001")
+    // Gmail's To, Cc and Bcc inputs have no id or hint, only a label pointing at them, and in a reply just the chip row around them.
+    // Only the send-once note skips a chip row's field; the guards that refuse a send still read it as a possible message box.
+    private fun recipientField(f: AccessibilityNodeInfo) =
+        Gate.recipientField(f.viewIdResourceName, hints(f)) || Gate.chip(f.parent?.viewIdResourceName)
+
+    // Who it goes to and every field's text. Null when Gmail's recipient inputs name nobody, since that sends nothing; another
+    // app's chips may just be unreadable, so there the title stands in.
+    private fun sendKey(root: AccessibilityNodeInfo, pkg: String?): String? {
+        val all = flatten(root)
+        val (to, fields) = all.filter { it.isEditable && !it.isShowingHintText }.partition { recipientField(it) }
+        val people = Gate.recipientKey(recipientWords(all, pkg))
+        if (people.isEmpty() && to.isNotEmpty() && pkg in Gate.GMAIL) return null
+        // An email's top line changes as it scrolls ("From", "To"), so the title counts only where no recipient shows.
+        return Gate.sendKey(pkg, people.ifEmpty { chatTitle(root) }, fields.mapNotNull { it.text?.toString()?.trim() }.joinToString("\u0001"))
     }
 
     // A chat's name sits in its top bar: the first line of text in the top fifth of the window, read top to bottom.
@@ -1811,7 +2028,10 @@ class MittenService : AccessibilityService() {
     // The deepest element under a point in the topmost window there, which is what a tap at that point lands on.
     private fun nodeAt(x: Int, y: Int): AccessibilityNodeInfo? {
         val r = Rect()
+        // The keyboard's window reaches above its keys, where a tap lands on the app (#266).
+        val kb = keyboardTop()?.first
         val ws = windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }.sortedByDescending { it.layer }
+            .filter { kb == null || it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD || y >= kb }
         var n = ws.firstOrNull { it.getBoundsInScreen(r); r.contains(x, y) }?.root ?: rootInActiveWindow ?: return null
         while (true) {
             val child = (0 until n.childCount).mapNotNull { n.getChild(it) }
@@ -1852,7 +2072,93 @@ class MittenService : AccessibilityService() {
     private fun tapGuard(n: AccessibilityNodeInfo?): String? {
         orderTap = null
         handedBack()?.let { return it }
-        return blindTap(n) ?: callGuard(n) ?: deleteGuard(n) ?: orderGuard(n)
+        return blindTap(n) ?: testGuard(n) ?: callGuard(n) ?: deleteGuard(n) ?: orderGuard(n) ?: draftGuard(n)
+    }
+
+    // Holds a test to its own recipients (TestRecipients, debug builds); in an open chat every tap counts, since a sticker or a suggested reply goes at once.
+    private fun testGuard(target: AccessibilityNodeInfo?, sends: () -> Boolean = { false }): String? {
+        if (!TestRecipients.on(this)) return null
+        // A key the keyboard draws (send, a GIF) acts on the focused field, as `phone key` does, so only a search or address box lets it through.
+        val ime = target?.window?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+        val n = if (ime) focusedInput() else target
+        val pkg = n?.packageName?.toString()
+        val root = n?.let(::windowRoot)
+        val nodes = root?.let(::flatten).orEmpty()
+        if (flattenCapped) return TestRecipients.refusal(this)
+        val box = root == null || nodes.any { it.isEditable && it.isVisibleToUser && !notAMessage(it) }
+        val chat = Gate.messagingApp(pkg, smsApp()) && TestRecipients.chatOpen(pkg, nodes, box)
+        val lookup = n != null && (notAMessage(n) || n.viewIdResourceName?.let { ADDRESS_BAR.containsMatchIn(it) } == true)
+        // The shade's suggested replies send their own words at once; measured on the Android 15 emulator only: Buttons without an id in a notification.
+        val smart = pkg == SYSTEM_UI && n?.viewIdResourceName == null && n?.className == "android.widget.Button" &&
+            generateSequence(n.parent) { it.parent }.any { it.viewIdResourceName?.endsWith("expandableNotificationRow") == true }
+        if (n != null && (!ime || lookup) && !chat && !smart && !TestRecipients.shareSheet(this, pkg) && !sends() && (n.isEditable || !sendControl(n))) return null
+        return TestRecipients.refusal(this, pkg, pkg == smsApp(), root?.let(::chatTitle), nodes)
+    }
+
+    private fun sendControl(n: AccessibilityNodeInfo): Boolean {
+        val (at, own) = tapLabels(n)
+        val labels = own.ifEmpty { mutableListOf<String>().also { collect(at, it, 0) } }
+        return Gate.sendsMessage(labels, at.viewIdResourceName) || Gate.sendsMessage(emptyList(), n.viewIdResourceName)
+    }
+
+    // A money app's send moves money, which orderGuard has judged already.
+    private fun draftGuard(n: AccessibilityNodeInfo?): String? {
+        val pkg = n?.packageName?.toString()
+        if (n == null || n.isEditable || Agent.startedByUser() || Gate.moneyApp(pkg)) return null
+        if (!sendControl(n)) return null
+        // A form's "Enviar" sends nothing to anyone; outside chat apps and the shade only a typed message makes it a send.
+        if (pkg != SYSTEM_UI && !Gate.messagingApp(pkg, smsApp()) && !typedMessage(n)) return null
+        return keepDraft(n)
+    }
+
+    // Any filled field but an address, search or URL box may be the message: a mail's body can be filled while To has focus.
+    private fun typedMessage(button: AccessibilityNodeInfo): Boolean {
+        val pkg = button.packageName
+        val roots = windows.mapNotNull { it.root }.filter { it.packageName == pkg }.ifEmpty { listOfNotNull(windowRoot(button)) }
+        val queue = ArrayDeque(roots)
+        var seen = 0
+        while (queue.isNotEmpty()) {
+            val n = queue.removeFirst()
+            // A screen too big to read whole may hold the body further down, so it counts as typed.
+            if (++seen > TYPED_SCAN_MAX) return true
+            if (n.isEditable && !n.isShowingHintText && !n.text.isNullOrBlank() && !(n.viewIdResourceName?.let { ADDRESS_BAR.containsMatchIn(it) } ?: false) &&
+                !notAMessage(n)
+            ) return true
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.addLast(it) }
+        }
+        return false
+    }
+
+    private fun draftKey(field: AccessibilityNodeInfo, key: String): String? {
+        if (Agent.startedByUser() || boxText(field).isBlank()) return null
+        val pkg = field.packageName?.toString()
+        if (key != "send" && pkg != SYSTEM_UI && !Gate.messagingApp(pkg, smsApp())) return null
+        if (key != "send" && hints(field).any { SUBJECT.containsMatchIn(it) }) return null
+        return if (notAMessage(field)) null else keepDraft(field)
+    }
+
+    // A draft-only Telegram run found the user's half-written reply in the box, where its label is the text, so "Message" matched
+    // nothing and it typed over it by number, despite the card saying not to.
+    private fun userTextGuard(field: AccessibilityNodeInfo): String? {
+        if (Agent.startedByUser()) return null
+        val pkg = field.packageName?.toString()
+        if (pkg != SYSTEM_UI && !Gate.messagingApp(pkg, smsApp())) return null
+        // A mail body may start with the app's signature, which isn't the user's draft.
+        if (isMail(windowRoot(field)?.let(::flatten).orEmpty(), pkg)) return null
+        val text = boxText(field)
+        if (text.isBlank() || notAMessage(field) || recipientField(field) || hints(field).any { SUBJECT.containsMatchIn(it) }) return null
+        if (ownField(field, false) || Agent.maySend()) return null
+        Log.i("mitten", "refused typing over the user's text in $pkg: the saved task may not send")
+        return "error: not typed: the message box already holds the user's own unsent text \u201c${clip(text.trim(), 60)}\u201d. " +
+            "Leave it as it is: don't type over it, clear it or add to it. Don't type your draft anywhere else; put it in your reply to the user instead, " +
+            "and say that the box held their text, so you left it"
+    }
+
+    private fun keepDraft(n: AccessibilityNodeInfo): String? {
+        if (Agent.maySend()) return null
+        Log.i("mitten", "refused a send in ${n.packageName}: the saved task didn't ask for one")
+        Agent.keptDraft()
+        return Sends.REFUSED
     }
 
     // The clickable a tap on n lands on, and its own short label: never a row's text or a field's contents.
@@ -2376,12 +2682,47 @@ class MittenService : AccessibilityService() {
         return if (ok) done else failed
     }
 
+    // Mail and chat apps act on a row swiped sideways, so only a part that itself scrolls sideways is safe; anything unclear counts as a list.
+    private fun rowSwipe(n: AccessibilityNodeInfo?): String? {
+        if (!Agent.running) return null
+        fun covered(m: AccessibilityNodeInfo?) = Gate.swipesRows(m?.packageName?.toString(), smsApp())
+        // Mid-transition the node can be missing or from another window, such as the closing sheet's, which can keep the app under it unlisted.
+        var t = n?.takeIf(::covered) ?: run {
+            val top = topApp()?.packageName?.toString()
+            if (n == null || n.packageName?.toString() != top) Log.i("mitten", "row swipe: judged by the app in front; node from ${n?.packageName}, top app $top, last app $lastApp")
+            // Unknown, as right after the service reconnects, counts as covered.
+            val front = top ?: lastApp
+            return if (front == null || Gate.swipesRows(front, smsApp())) NO_ROW_SWIPE else null
+        }
+        while (true) {
+            val rows = t.collectionInfo
+            val type = t.className?.toString().orEmpty()
+            // A RadioGroup is one row too, but doesn't scroll; Compose lazy rows can report -1 columns.
+            if ("ViewPager" in type || "HorizontalScrollView" in type || rows != null && rows.rowCount == 1 && (rows.columnCount > 1 || rows.columnCount == -1) && t.isScrollable) return null
+            if (t.isScrollable || rows != null) return NO_ROW_SWIPE
+            t = t.parent ?: return NO_ROW_SWIPE
+        }
+    }
+
     private fun swipe(dir: String): String {
         val dm = realMetrics()
+        // A swipe that starts on the keyboard glide-types a word ("To") into the focused box, so it stays above the keyboard, which is closed when there's no room.
+        var kb = keyboardTop()
+        if (kb != null) Log.i("mitten", "swipe: the keyboard starts at y=${kb.first}")
+        if (kb != null && kb.second && kb.first < dm.heightPixels * MIN_SWIPE_ROOM) {
+            injected()
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            val until = SystemClock.elapsedRealtime() + KEYBOARD_GONE_MS
+            while (keyboardTop() != null && SystemClock.elapsedRealtime() < until) Thread.sleep(POLL_MS)
+            kb = keyboardTop()
+        }
+        val top = kb?.first?.takeIf { it >= dm.heightPixels * MIN_SWIPE_ROOM }
+        if (kb != null && top == null) return "error: not swiped: the keyboard covers too much of the screen, and a swipe on it types; close it with phone back, then swipe again"
+        val h = (top ?: dm.heightPixels).toFloat()
         val cx = dm.widthPixels / 2f
-        val cy = dm.heightPixels / 2f
+        val cy = h / 2f
         val dx = dm.widthPixels * 0.3f
-        val dy = dm.heightPixels * 0.22f
+        val dy = h * 0.22f
         val (x0, y0, x1, y1) = when (dir) {
             "up" -> listOf(cx, cy + dy, cx, cy - dy)
             "down" -> listOf(cx, cy - dy, cx, cy + dy)
@@ -2389,12 +2730,26 @@ class MittenService : AccessibilityService() {
             "right" -> listOf(cx - dx, cy, cx + dx, cy)
             else -> return "error: swipe needs up, down, left or right"
         }
-        swipeRule(nodeAt(x0.toInt(), y0.toInt()), dir == "left" || dir == "right")?.let {
+        val at = nodeAt(x0.toInt(), y0.toInt())
+        val sideways = dir == "left" || dir == "right"
+        ((if (sideways) rowSwipe(at) else null) ?: swipeRule(at, sideways))?.let {
             Log.i("mitten", "refused a swipe: ${it.substringBefore(';')}")
             return it
         }
         val path = Path().apply { moveTo(x0, y0); lineTo(x1, y1) }
         return gesture(path, x0, y0, 300, "swiped $dir", "error: swipe failed")
+    }
+
+    // Gboard's window spans the whole screen (2337 of 2400 px on the emulator), so its keys say where it starts; false when none were read.
+    private fun keyboardTop(): Pair<Int, Boolean>? {
+        val ws = windows.filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        if (ws.isEmpty()) return null
+        val keys = ws.mapNotNull { w ->
+            val win = Rect().also { w.getBoundsInScreen(it) }
+            w.root?.let(::flatten).orEmpty().filter { it.isVisibleToUser }.map { n -> Rect().also { n.getBoundsInScreen(it) } }
+                .filter { it.height() in 1 until win.height() * 3 / 4 }.minOfOrNull { it.top }
+        }.minOrNull()
+        return keys?.let { it to true } ?: (ws.minOf { w -> Rect().also { w.getBoundsInScreen(it) }.top } to false)
     }
 
     private fun type(id: Int?, text: String?): String {
@@ -2405,15 +2760,22 @@ class MittenService : AccessibilityService() {
         } else {
             focusedInput()
         } ?: return "error: no text field has focus; tap the field first or give its element number"
+        // The screen may be older than the box: an app can restore a saved draft after it was read.
+        // A focused field gone mid-transition answers "typing failed" so typeFocused retries it.
+        if (!target.refresh()) return if (id == null) "error: typing failed" else "error: that field is gone; run `phone screen` first"
         blocked(target)?.let { return it }
         handedBack()?.let { return it }
         secret(target)?.let { return it }
         if (!target.isEditable) return "error: that element is not a text input"
         typeGuard(target, text)?.let { return it }
+        testGuard(target)?.let { return it }
+        userTextGuard(target)?.let { return it }
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        return if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) "typed" else "error: typing failed"
+        if (!target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return "error: typing failed"
+        Agent.noteWrote(text, fieldKey(target))
+        return "typed"
     }
 
     private fun key(k: String): String {
@@ -2479,14 +2841,19 @@ class MittenService : AccessibilityService() {
         callGuard(n)?.let { return it }
         orderKey(n)?.let { return it }
         if (!n.isShowingHintText) typeGuard(n, n.text?.toString().orEmpty())?.let { return it.replace("type it again", "press it again") }
-        val send = imeSend(n)
+        testGuard(n) {
+            val pkg = n.packageName?.toString()
+            !notAMessage(n) && (k == "send" || pkg == SYSTEM_UI || Gate.messagingApp(pkg, smsApp()) || pkg in browsers() && Gate.webmail(shownAddress(n)))
+        }?.let { return it }
+        draftKey(n, k)?.let { return it }
+        val send = imeSend(n, k)
         if (send?.startsWith("error") == true) return send
         injected()
         if (Build.VERSION.SDK_INT < 30) {
             val out = imeKeyTap()
             if (send == null || out.startsWith("error")) return out
             Thread.sleep(IME_EFFECT_MS)
-            return if (n.refresh() && (n.isShowingHintText || n.text.isNullOrEmpty())) out + sent(send) else out
+            return if (n.refresh() && boxText(n).isEmpty()) out + sent(send) else out
         }
         val before = Look(n)
         if (!n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return "error: the field did not take the $k key; check the screen"
@@ -2515,7 +2882,7 @@ class MittenService : AccessibilityService() {
         val windowsSeen = windows.filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }.map { it.id }.toSet()
         val keyboard = windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         val focused = field.refresh() && field.isFocused
-        val fieldText = if (field.isShowingHintText) "" else field.text?.toString().orEmpty()
+        val fieldText = boxText(field)
         val texts: Set<String> = windowRoot(field)?.let { r ->
             flatten(r).filter { it != field }.mapNotNull { (it.text ?: it.contentDescription)?.toString()?.trim() }.toSet()
         }.orEmpty()
@@ -2589,7 +2956,7 @@ class MittenService : AccessibilityService() {
         val s = raw.trim()
         if (quoted) return Target(text = s)
         if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) return Target(text = s.substring(1, s.length - 1))
-        s.toIntOrNull()?.let { return Target(num = it) }
+        PhoneCommand.number(s)?.let { return Target(num = it) }
         if (s.length > 1 && s.startsWith('#')) return Target(id = s.substring(1))
         return Target(text = s)
     }

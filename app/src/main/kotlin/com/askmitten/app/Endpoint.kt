@@ -133,12 +133,21 @@ object Endpoint {
     @Volatile
     private var net: android.net.Network? = null
 
-    fun open(ctx: Context, url: String): HttpURLConnection {
+    // Each Network object has its own connection pool, so a spare opened through a new one never reuses a socket that went dead.
+    fun fresh(ctx: Context): android.net.Network? = ctx.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork
+
+    fun adopt(n: android.net.Network) {
+        net = n
+    }
+
+    fun open(ctx: Context, url: String, via: android.net.Network? = null): HttpURLConnection {
         val u = URL(url)
         // The debug stand-ins on this phone are reached over loopback, which needs no network.
         if (u.host == "127.0.0.1" || u.host == "localhost") return u.openConnection() as HttpURLConnection
-        val active = ctx.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork ?: throw IOException("no network connection")
-        val n = net?.takeIf { it == active } ?: active.also { net = it }
+        val n = via ?: run {
+            val active = fresh(ctx) ?: throw IOException("no network connection")
+            net?.takeIf { it == active } ?: active.also { net = it }
+        }
         return n.openConnection(u) as HttpURLConnection
     }
 

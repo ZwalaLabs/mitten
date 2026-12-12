@@ -497,7 +497,7 @@ class AskActivity : Activity() {
             val nid = i.getIntExtra(EXTRA_NOTIFICATION, -1)
             val prompt = i.getStringExtra(EXTRA_PROMPT).orEmpty()
             val source = RunSource.entries.firstOrNull { it.name == i.getStringExtra(EXTRA_SOURCE) }
-            val r = Agent.Retry(prompt, i.getStringExtra(EXTRA_TEXT) ?: prompt, i.getStringExtra(EXTRA_ORIGIN), i.getBooleanExtra(EXTRA_TRUSTED, false), source)
+            val r = Agent.Retry(prompt, i.getStringExtra(EXTRA_TEXT) ?: prompt, i.getStringExtra(EXTRA_ORIGIN), i.getBooleanExtra(EXTRA_TRUSTED, false), source, i.getStringExtra(EXTRA_SENDS)?.toBoolean())
             // Posted so it starts after onResume, as a task sent from an open sheet does. Each nonce starts one run; one that
             // couldn't start (busy, setup) keeps its nonce and its notification.
             if (prompt.isNotBlank()) sheet.post {
@@ -1153,7 +1153,7 @@ class AskActivity : Activity() {
             return false
         }
         AgentLoop.submitAt = at
-        val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, voice = voice)
+        val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, voice = voice, maySend = r.maySend)
         if (error != null) {
             Log.w(TAG, "could not start: $error")
             hideKeyboard()
@@ -1234,6 +1234,7 @@ class AskActivity : Activity() {
         private const val EXTRA_ORIGIN = "origin"
         private const val EXTRA_TRUSTED = "trusted"
         private const val EXTRA_SOURCE = "source"
+        private const val EXTRA_SENDS = "sends"
         private const val EXTRA_NOTIFICATION = "notification"
         const val OPEN_LISTEN = "listen"
         const val OPEN_TYPE = "type"
@@ -1279,6 +1280,6 @@ class AskActivity : Activity() {
         // The task goes in the intent, so Try again works even after this app was restarted; the nonce keeps other apps from starting a task this way.
         fun retry(ctx: Context, r: Agent.Retry, notification: Int = -1): Intent = Intent(ctx, AskActivity::class.java)
             .putExtra(EXTRA_RETRY, Prefs.retryNonce(ctx)).putExtra(EXTRA_PROMPT, r.prompt).putExtra(EXTRA_TEXT, r.display)
-            .putExtra(EXTRA_ORIGIN, r.origin).putExtra(EXTRA_TRUSTED, r.interactive).putExtra(EXTRA_SOURCE, r.source?.name).putExtra(EXTRA_NOTIFICATION, notification)
+            .putExtra(EXTRA_ORIGIN, r.origin).putExtra(EXTRA_TRUSTED, r.interactive).putExtra(EXTRA_SOURCE, r.source?.name).putExtra(EXTRA_SENDS, r.maySend?.toString()).putExtra(EXTRA_NOTIFICATION, notification)
     }
 }

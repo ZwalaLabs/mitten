@@ -15,12 +15,13 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
 
 // Mitten's own agent loop, the part of pi it used: stream a model reply, run its `phone` calls in order through MittenService's
-// router, append the results, repeat. One plain thread per run inside this process; Stop closes the open request.
+// router, append the results, repeat. One plain thread per run inside this process; Stop closes the requests it waits on.
 object AgentLoop {
     const val TAG = "mitten-loop"
     // MobileWorld tasks average about 28 UI steps, so 25 would cut real ones off.
@@ -29,6 +30,10 @@ object AgentLoop {
     private const val MAX_REPEAT = 3
     private const val MAX_RESULT = 8000
     private val RETRY_MS = longArrayOf(500, 1000, 2000)
+    // About 4% of 1,513 logged turns had a gap this long. Some replies still came after 22 s, so the quiet request stays open.
+    private const val QUIET_MS = 6_000L
+    // A body that takes this long to hand over means the uplink is the bottleneck, which a spare would only split.
+    private const val SLOW_WRITE_MS = 1_000L
     private val READS = setOf("/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
     // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s, a batch 60 s, the rest 30 s.
     private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link")
@@ -53,10 +58,14 @@ object AgentLoop {
         @Volatile
         var stoppedAt = 0L
 
-        @Volatile
-        var conn: HttpURLConnection? = null
+        val conns: MutableSet<HttpURLConnection> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
         var sendChecked = false
+
+        // OpenRouter keeps a session on its host even when the host cuts replies off, so a spare or retry gets a new one.
+        var route = 0
+        var routes = 0
+        var spareTurn = 0
 
         val startedAt = SystemClock.elapsedRealtime()
 
@@ -140,15 +149,14 @@ object AgentLoop {
             .onFailure { Log.w(TAG, "run ${r.id}: its end wasn't recorded: ${brief(it)}") }
     }
 
-    // Any thread; returns at once. The request is closed on its own thread, since closing a TLS socket may write to it.
+    // Any thread; returns at once. Each request is closed on its own thread, since closing a TLS socket may write to it.
     fun cancel(id: Int?) {
         val r = current ?: return
         if (id != null && r.id != id) return
         if (r.cancelled) return
         r.cancelled = true
         r.stoppedAt = SystemClock.elapsedRealtime()
-        val c = r.conn ?: return
-        thread(name = "mitten-loop-stop", isDaemon = true) { runCatching { c.disconnect() } }
+        r.conns.forEach { c -> thread(name = "mitten-loop-stop", isDaemon = true) { runCatching { c.disconnect() } } }
     }
 
     // Words the user sent from the sheet during this run; the model reads them before its next turn.
@@ -176,8 +184,11 @@ object AgentLoop {
     private fun loop(ctx: Context, r: Run) {
         val ep = Endpoint.load(ctx)
         val t0 = SystemClock.elapsedRealtime()
-        val messages = JSONArray().put(Chat.system(Skills.brief(ctx, inApp = true))).put(Chat.user(opening(r.task)))
-        Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "")
+        // Matched on the user's own words: a rule's prompt also quotes other people's.
+        val on = Skills.on(ctx)
+        val cards = Skills.upFront(ctx, Agent.task, on)
+        val messages = JSONArray().put(Chat.system(Skills.brief(ctx, inApp = true, on = on))).put(Chat.user(opening(r.task, cards)))
+        Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + (if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "") + cards.joinToString("") { ", card ${it.name}" })
         var format = 0
         val cycles = Cycle.Tracker()
         var warned = false
@@ -416,11 +427,12 @@ object AgentLoop {
         }
     }
 
-    // The time goes in the user message and earlier turns are never edited: hosts cache by prefix.
-    private fun opening(task: String): String {
+    // The time and the cards go in the user message and earlier turns are never edited: hosts cache by prefix.
+    private fun opening(task: String, cards: List<Skills.Skill>): String {
         val now = SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH).format(Date())
         // Small models skip phone fail and phone done --say when they are only in the brief, so the task message repeats them.
         return "Task: $task\n\nOn the phone it is now $now (${TimeZone.getDefault().id}).\n\n" +
+            cards.joinToString("") { "Mitten already ran `phone skill ${it.name}` for you:\n\n${it.card()}\n\n---\n\n" } +
             "If you can't do the task, end with phone fail \"…\" instead of a plain reply." +
             (if (Features.SPEECH) " If the user's own task asks you to read or say the answer aloud, end with phone done --say \"…\"." else "")
     }
@@ -490,7 +502,7 @@ object AgentLoop {
     // One model turn, retried on network errors, 408, 429 and 5xx; the loop has run nothing from a reply until it is whole.
     // On the proxy, a refused token is replaced once, and a spending limit ends the run at once.
     private fun ask(ctx: Context, ep: Endpoint.Config, r: Run, messages: JSONArray, turn: Int): Chat.Reply {
-        val body = Chat.body(messages, r.session, ep.model).toString().toByteArray()
+        fun body(route: Int) = Chat.body(messages, if (route == 0) r.session else "${r.session}~$route", ep.model).toString().toByteArray()
         var attempt = 0
         var bearer = ep.bearer
         var renewed = false
@@ -498,12 +510,13 @@ object AgentLoop {
             check(r)
             try {
                 if (ep.proxy && bearer == null) bearer = Endpoint.token(ctx, ep)
-                return once(ctx, ep, bearer, r, body, turn)
-            } catch (e: IOException) {
-                if (r.cancelled) {
-                    Log.i(TAG, "request closed ${SystemClock.elapsedRealtime() - r.stoppedAt} ms after stop")
-                    throw Cancelled()
-                }
+                val a = race(ctx, ep, bearer, r, ::body, turn)
+                r.route = a.route
+                report(ctx, r, turn, a, attempt)
+                return a.reply
+            } catch (x: IOException) {
+                check(r)
+                val e = unwrap(x)
                 if (e is Endpoint.Http && Endpoint.limited(e)) throw Limited(Endpoint.limitText(e, ZoneId.systemDefault()) { Wording.clockText(ctx, it) })
                 if (e is Endpoint.Http && e.code == 401 && ep.proxy && !renewed && bearer != null) {
                     Log.w(TAG, "turn $turn: the proxy refused this install's token; getting a new one")
@@ -514,12 +527,18 @@ object AgentLoop {
                 val retry = e !is Endpoint.Http || e.code == 408 || e.code == 429 || e.code >= 500
                 if (!retry || attempt >= RETRY_MS.size) throw ModelFailed(e.message ?: e.javaClass.simpleName, e)
                 Log.w(TAG, "turn $turn attempt ${attempt + 1} failed, retrying: ${brief(e)}")
+                if (x !is Unreached && e !is Endpoint.Http) r.route = ++r.routes
                 pause(r, RETRY_MS[attempt++])
             }
         }
     }
 
     private class ModelFailed(message: String, cause: Throwable) : Exception(message, cause)
+
+    // Failed before the body was sent (no network, a connect timeout), so the host isn't to blame and the session stays.
+    private class Unreached(cause: IOException) : IOException(cause.message, cause)
+
+    private fun unwrap(e: Throwable): Throwable = if (e is Unreached) e.cause!! else e
 
     private class Limited(message: String) : Exception(message)
 
@@ -531,11 +550,69 @@ object AgentLoop {
         }
     }
 
-    private fun once(ctx: Context, ep: Endpoint.Config, bearer: String?, r: Run, body: ByteArray, turn: Int): Chat.Reply {
+    private class Race {
+        // Starts once a body is written, so a slow upload doesn't look like a quiet host; SSE comments don't reset it.
+        @Volatile
+        var heard = Long.MAX_VALUE
+
+        @Volatile
+        var won = false
+
+        @Volatile
+        var slowUpload = false
+
+        val conns: MutableSet<HttpURLConnection> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    }
+
+    private class Answer(val reply: Chat.Reply, val via: android.net.Network?, val route: Int, val spare: Boolean, val bytes: Int, val t0: Long, val sent: Long, val headers: Long, val first: Long, val done: Long, val end: Long)
+
+    // One request and, if it goes quiet, a spare on a new connection. Only the first whole reply is returned, so only it can run.
+    private fun race(ctx: Context, ep: Endpoint.Config, bearer: String?, r: Run, body: (Int) -> ByteArray, turn: Int): Answer {
+        val race = Race()
+        val steps = r.steps.toList()
+        val ends = LinkedBlockingQueue<Result<Answer>>()
+        fun send(route: Int, spare: Boolean) {
+            val bytes = body(route)
+            thread(name = "mitten-loop-model", isDaemon = true) { ends.put(runCatching { once(ctx, ep, bearer, r, bytes, turn, steps, race, route, spare) }) }
+        }
+        send(r.route, spare = false)
+        var open = 1
+        while (true) {
+            check(r)
+            val end = ends.poll(50, TimeUnit.MILLISECONDS)
+            if (end != null) {
+                end.onSuccess {
+                    race.won = true
+                    // The loser drains by itself and can't run anything; closing it would cost its whole hold, so Stop and run end leave it.
+                    r.conns -= race.conns
+                    it.via?.let(Endpoint::adopt)
+                    return it
+                }
+                val e = end.exceptionOrNull()!!
+                if (--open == 0) throw e
+                Log.w(TAG, "turn $turn: one of its two requests failed: ${brief(unwrap(e))}")
+            }
+            if (r.spareTurn != turn && !race.slowUpload && SystemClock.elapsedRealtime() - race.heard >= QUIET_MS) {
+                Log.i(TAG, "turn $turn: nothing for $QUIET_MS ms, sending a spare request")
+                r.spareTurn = turn
+                open++
+                send(++r.routes, spare = true)
+            }
+        }
+    }
+
+    private fun once(ctx: Context, ep: Endpoint.Config, bearer: String?, r: Run, body: ByteArray, turn: Int, steps: List<Step>, race: Race, route: Int, spare: Boolean): Answer {
         val t0 = SystemClock.elapsedRealtime()
-        val c = Endpoint.open(ctx, "${ep.base}/chat/completions")
+        val via = if (spare) Endpoint.fresh(ctx) else null
+        val c = try {
+            Endpoint.open(ctx, "${ep.base}/chat/completions", via)
+        } catch (e: IOException) {
+            throw Unreached(e)
+        }
         // Published before connecting, and checked again after, so a Stop at any point closes this request.
-        r.conn = c
+        r.conns += c
+        race.conns += c
+        var sent = 0L
         try {
             check(r)
             c.requestMethod = "POST"
@@ -551,11 +628,21 @@ object AgentLoop {
             c.setRequestProperty("Accept-Encoding", "identity")
             c.setRequestProperty("X-Title", "Mitten")
             bearer?.let { c.setRequestProperty("Authorization", "Bearer $it") }
-            Endpoint.tag(c, ep, r.source, turn, r.steps)
+            Endpoint.tag(c, ep, r.source, turn, steps)
             c.connect()
             check(r)
-            val sent = SystemClock.elapsedRealtime()
+            if (race.won) {
+                runCatching { c.disconnect() }
+                throw IOException("the other request answered first")
+            }
+            val t = SystemClock.elapsedRealtime()
             c.outputStream.use { it.write(body) }
+            sent = t
+            race.heard = SystemClock.elapsedRealtime()
+            if (race.heard - t > SLOW_WRITE_MS && !race.slowUpload) {
+                race.slowUpload = true
+                Log.i(TAG, "turn $turn: the upload took ${race.heard - t} ms, so no spare")
+            }
             val code = c.responseCode
             val headers = SystemClock.elapsedRealtime()
             if (code !in 200..299) {
@@ -563,36 +650,46 @@ object AgentLoop {
             }
             val s = Chat.Stream()
             var first = 0L
+            var done = 0L
             c.inputStream.bufferedReader(Charsets.UTF_8).use { rd ->
                 var open = true
                 while (true) {
                     val line = rd.readLine() ?: break
                     if (open) {
+                        val data = s.data
                         open = s.line(line)
+                        if (s.data != data || !open) race.heard = SystemClock.elapsedRealtime()
+                        if (!open) done = SystemClock.elapsedRealtime()
                         if (first == 0L && s.data > 0) first = SystemClock.elapsedRealtime()
                     }
                 }
             }
             // Nothing from a reply has run yet, so a broken stream is retried whole, even when some text or calls came first.
-            s.failure()?.let { throw if (it.code != null) Endpoint.Http(it.code, null, it.message, null, it.message) else IOException(it.message) }
-            val reply = s.reply()
-            val end = SystemClock.elapsedRealtime()
-            report(ctx, r, turn, t0, sent, headers, first, end, body.size, reply)
-            return reply
+            s.failure()?.let {
+                val got = s.reply()
+                Log.w(TAG, "turn $turn: broken reply from ${got.provider ?: "?"} after ${s.data} chunks: ${got.text.length} characters, ${got.calls.size} calls")
+                throw if (it.code != null) Endpoint.Http(it.code, null, it.message, null, it.message) else IOException(it.message)
+            }
+            return Answer(s.reply(), via, route, spare, body.size, t0, sent, headers, first, done, SystemClock.elapsedRealtime())
+        } catch (e: IOException) {
+            throw if (sent == 0L && e !is Endpoint.Http) Unreached(e) else e
         } finally {
-            r.conn = null
-            if (r.cancelled) runCatching { c.disconnect() }
+            if (r.conns.remove(c) && r.cancelled) {
+                runCatching { c.disconnect() }
+                Log.i(TAG, "request closed ${SystemClock.elapsedRealtime() - r.stoppedAt} ms after stop")
+            }
         }
     }
 
-    private fun report(ctx: Context, r: Run, turn: Int, t0: Long, sent: Long, headers: Long, first: Long, end: Long, bytes: Int, reply: Chat.Reply) {
+    private fun report(ctx: Context, r: Run, turn: Int, a: Answer, retries: Int) {
+        val reply = a.reply
         val u = reply.usage
-        val since = if (turn == 1 && submitAt > 0) " · submit→first byte ${sent - submitAt} ms, submit→first token ${first - submitAt} ms" else ""
-        val line = "model turn $turn · ${reply.model ?: "?"} · ${reply.provider ?: "?"} · connect ${sent - t0} ms, first token ${first - sent} ms, all ${end - sent} ms · " +
-            "${bytes / 1024} KB up · ${u?.prompt ?: "?"} in (${u?.cached ?: 0} cached), ${u?.completion ?: "?"} out" +
+        val since = if (turn == 1 && submitAt > 0) " · submit→first byte ${a.sent - submitAt} ms, submit→first token ${a.first - submitAt} ms" else ""
+        val line = "model turn $turn · ${reply.model ?: "?"} · ${reply.provider ?: "?"} · connect ${a.sent - a.t0} ms, first token ${a.first - a.sent} ms, all ${a.end - a.sent} ms · " +
+            "${a.bytes / 1024} KB up · ${u?.prompt ?: "?"} in (${u?.cached ?: 0} cached), ${u?.completion ?: "?"} out" +
             (u?.cost?.let { " · $" + "%.5f".format(Locale.ROOT, it) } ?: "") + " · ${reply.calls.size} calls, finish ${reply.finish}"
-        Log.i(TAG, line + since + " (headers ${headers - sent} ms)")
-        Analytics.turn(u, first)
+        Log.i(TAG, line + since + " (headers ${a.headers - a.sent} ms, [DONE] ${if (a.done > 0) "${a.done - a.sent} ms" else "never"}, $retries retries${if (a.spare) ", from the spare" else ""})")
+        Analytics.turn(u, a.first)
         // The activity log is the user's, in Mitten's words; model figures go there only on debug builds.
         if (ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) Agent.logId?.let { Runs.step(ctx, it, line) }
     }

@@ -16,6 +16,19 @@ object Labels {
         return letters(text).let { it.isNotEmpty() && it in letters(name) }
     }
 
+    // Google Messages names a bubble's sender and time only in its description ("Kenji Tanaka said  Hi 2:14 PM ."): the words before and after the text there.
+    fun around(text: String, description: String?): Pair<String, String>? {
+        val t = text.replace(Regex("\\s+"), " ").trim()
+        val d = description?.replace(Regex("\\s+"), " ")?.trim()
+        if (t.isEmpty() || d == null || d.length <= t.length) return null
+        val m = Regex("(?<![\\p{L}\\p{M}\\p{N}])" + Regex.escape(t) + "(?![\\p{L}\\p{M}\\p{N}])", RegexOption.IGNORE_CASE).findAll(d).lastOrNull() ?: return null
+        // On the Oppo the shade's clock reads "08:11 null" and launcher badges end in ";".
+        fun part(s: String) = s.trim(' ', '.', ',', ':', ';').takeIf { p -> p.any { it.isLetterOrDigit() } && !p.equals("null", ignoreCase = true) }.orEmpty()
+        val before = part(d.substring(0, m.range.first))
+        val after = part(d.substring(m.range.last + 1))
+        return if (before.isEmpty() && after.isEmpty()) null else before to after
+    }
+
     // ColorOS writes "Bluetooth.,Not connected."; that reads as "Bluetooth", "Not connected", without parts that are only a state.
     fun segments(description: String?, state: (String) -> Boolean): List<String> =
         description.orEmpty().replace(Regex("\\s+"), " ").split(',')

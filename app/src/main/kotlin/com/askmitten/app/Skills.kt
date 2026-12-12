@@ -9,11 +9,12 @@ object Skills {
     const val NOT_ON = "no skill by that name is on; use a name or package from the More skills list"
 
     // AGENTS.md, the engine note and android-basics take 12.25k chars, 12.6k with "ask before acting" (2026-12-09); the index line
-    // for each of the 12 catalogue skills adds 1.7k, so the brief peaks at about 14.3k. CAP keeps the 19.7k that held one full card
-    // before the index-only brief, so about 37 more skills (~145 chars a line) fit before index lines start to drop.
+    // for each of the 13 catalogue skills adds 1.9k, so the brief peaks at about 14.5k. CAP keeps the 19.7k that held one full card
+    // before the index-only brief, so about 36 more skills (~145 chars a line) fit before index lines start to drop.
     // Memories have their own budget outside CAP, so the whole brief stays under CAP + Memory.BUDGET.
     const val CAP = 19_700
 
+    private const val MAX_UP_FRONT = 2
     private const val PREFS = "skills"
     private const val REMOVED = "skills.removed"
     private const val ADDED = "skills.added"
@@ -151,9 +152,23 @@ object Skills {
         return on(ctx).firstOrNull { (s, _) -> s.name.equals(k, ignoreCase = true) || s.packages.any { it.equals(k, ignoreCase = true) } }?.first?.card() ?: NOT_ON
     }
 
+    // The cards a run starts with, which saves it a turn: those for the apps the user's words name, in the order named.
+    fun upFront(ctx: Context, task: String, on: List<Pair<Skill, String>> = on(ctx)): List<Skill> =
+        on.mapNotNull { (s, pkg) -> named(task, label(ctx, pkg), s.name)?.let { it to s } }.sortedBy { it.first }.map { it.second }.take(MAX_UP_FRONT)
+
+    // Labels match in case ("my photos", "7 o'clock" aren't apps) except at a sentence start, which keyboards capitalise; card names in any case.
+    private fun named(task: String, label: String, card: String): Int? {
+        val edge = "[\\p{L}\\p{N}@]"
+        val byCard = Regex("(?<!$edge)(?i:${Regex.escape(card)})(?!$edge)").find(task)?.range?.first
+        val capOnly = label.drop(1) == label.drop(1).lowercase()
+        val byLabel = Regex("(?<!$edge)${Regex.escape(label)}(?!$edge)").findAll(task).map { it.range.first }
+            .firstOrNull { at -> !capOnly || task.substring(0, at).trimEnd().lastOrNull()?.let { it !in ".!?" } == true }
+        return listOfNotNull(byCard, byLabel).minOrNull()
+    }
+
     // AGENTS.md holds what is true for both engines; the short note after it says how this one runs commands.
-    fun brief(ctx: Context, inApp: Boolean = false): String {
-        val entries = on(ctx).map { (s, pkg) -> Entry(s, label(ctx, pkg), pkg) }
+    fun brief(ctx: Context, inApp: Boolean = false, on: List<Pair<Skill, String>> = on(ctx)): String {
+        val entries = on.map { (s, pkg) -> Entry(s, label(ctx, pkg), pkg) }
         val askFirst = Prefs.askFirst(ctx)
         // Swapped rather than appended: a model given both sets of rules follows the first.
         val agents = ACT.replace(read(ctx, "agent/AGENTS.md")) {

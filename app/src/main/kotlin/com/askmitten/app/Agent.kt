@@ -53,6 +53,7 @@ object Agent {
     const val ID_CALL = 9
     private const val ID_CONSENT = 11
     private const val HALT_MS = 40_000L
+    private const val SENDS_WAIT_MS = 15_000L
     private const val TYPING_MS = 15_000L
     private const val TYPING_MAX_MS = 60_000L
     private val KILL_RETRIES_MS = longArrayOf(3_000L, 20_000L)
@@ -216,7 +217,70 @@ object Agent {
     var sends = 0
         private set
 
+    // A task saved before Sends existed is judged as its run starts, and the answer is kept with it.
+    @Volatile
+    private var sendsOk: java.util.concurrent.FutureTask<Boolean?> = settled(true)
+
+    private fun settled(v: Boolean?) = java.util.concurrent.FutureTask<Boolean?> { v }.apply { run() }
+
+    fun startedByUser() = !running || source == RunSource.USER
+
+    // Waits in slices so a Stop isn't held up behind the check.
+    fun maySend(): Boolean {
+        if (startedByUser()) return true
+        val until = SystemClock.elapsedRealtime() + SENDS_WAIT_MS
+        while (!halted() && SystemClock.elapsedRealtime() < until) {
+            try {
+                return sendsOk.get(250, TimeUnit.MILLISECONDS) == true
+            } catch (_: java.util.concurrent.TimeoutException) {
+            } catch (_: Exception) {
+                return false
+            }
+        }
+        return false
+    }
+
+    private fun judgeSends(ctx: Context, task: String, known: Boolean?, keep: (Boolean) -> Unit) {
+        if (known != null) {
+            sendsOk = settled(known)
+            return
+        }
+        val f = java.util.concurrent.FutureTask<Boolean?> { Sends.asked(ctx, task)?.also { v -> runCatching { keep(v) } } }
+        sendsOk = f
+        kotlin.concurrent.thread(name = "mitten-sends", isDaemon = true) { f.run() }
+    }
+
+    // A send was refused in this run, so its answer ends by saying nothing went out, whatever the model says.
+    @Volatile
+    private var draftKept = false
+
+    fun keptDraft() {
+        if (running) draftKept = true
+    }
+
     fun sentBefore(key: String) = running && key in sent
+
+    // Text this run typed or put in an intent; a message box holding anything else isn't this run's message.
+    private val wrote: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    // What the run typed into each field, by the field's id or hint; null for words from an intent, which may fill any field.
+    private val typedIn = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+
+    fun noteWrote(text: String, field: String? = null) {
+        if (!running || text.isBlank()) return
+        wrote.add(text)
+        typedIn.getOrPut(field ?: "") { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(text)
+    }
+
+    fun wroteIt(text: String) = Gate.ownWords(text, wrote)
+
+    fun wroteHead(text: String, field: String) =
+        wroteIt(text) || Gate.ownHead(text, typedIn[field].orEmpty() + typedIn[""].orEmpty())
+
+    // Text inside sms:, mailto: and chat links in messages this run read; an intent built from one carries someone else's words.
+    private val linkedWords: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    fun fromMessageLink(text: String) = Gate.ownWords(text, linkedWords)
 
     fun noteSend(key: String?) {
         if (!running) return
@@ -263,7 +327,10 @@ object Agent {
     }
 
     fun sawMessageText(text: CharSequence?) {
-        if (running && !text.isNullOrEmpty()) Gate.links(text.toString()).mapNotNullTo(messageHosts) { Gate.looseHost(it) }
+        if (running && !text.isNullOrEmpty()) {
+            Gate.links(text.toString()).mapNotNullTo(messageHosts) { Gate.looseHost(it) }
+            linkedWords.addAll(Gate.composeLinkWords(text.toString()))
+        }
     }
 
     fun fromMessage(url: String) = Gate.looseHost(url)?.let { it in messageHosts || it in NotifReader.linkHosts() } == true
@@ -428,7 +495,7 @@ object Agent {
 
     // Everything Try again needs to run a task exactly as it ran: the same words, origin and trust.
     // source too, since a one-time task is gone once it has run.
-    class Retry(val prompt: String, val display: String, val origin: String?, val interactive: Boolean, val source: RunSource? = null)
+    class Retry(val prompt: String, val display: String, val origin: String?, val interactive: Boolean, val source: RunSource? = null, val maySend: Boolean? = null)
 
     @Volatile
     var source = RunSource.USER
@@ -664,7 +731,7 @@ object Agent {
     }
 
     @Synchronized
-    fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null, watched: Boolean = interactive, from: RunSource? = null, voice: Boolean = false): String? {
+    fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null, watched: Boolean = interactive, from: RunSource? = null, voice: Boolean = false, maySend: Boolean? = null): String? {
         val ctx = context.applicationContext
         if (running) return "the agent is still working on the last task"
         // Mitten is tapping through its own setup; its end starts what waited.
@@ -715,6 +782,9 @@ object Agent {
         seenCodes.clear()
         claims.clear()
         sent.clear()
+        wrote.clear()
+        typedIn.clear()
+        linkedWords.clear()
         sends = 0
         linksOk = emptySet()
         userWords = display
@@ -735,6 +805,15 @@ object Agent {
         }
         // Runs only queues the write, so this takes no lock the scheduler could be holding.
         this.source = source
+        draftKept = false
+        val saved = origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN)
+        val rules = if (source == RunSource.RULE) Rules.behind(origin, display) else emptyList()
+        when {
+            source == RunSource.USER -> sendsOk = settled(true)
+            saved != null -> judgeSends(ctx, display, Schedules.load(ctx).firstOrNull { it.id == saved }?.sends ?: maySend) { Schedules.setSends(ctx, saved, it) }
+            // Run from its page a rule is known by its words only, which two rules can share: the stricter one counts.
+            else -> judgeSends(ctx, display, (if (rules.any { it.sends == false }) false else rules.firstOrNull()?.sends) ?: maySend) { v -> rules.forEach { Rules.setSends(ctx, it.id, v) } }
+        }
         Runs.open(ctx, "$id-$now", display, source, origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN), now)
         if (source == RunSource.RULE) Rules.firedBy(origin)?.let { Runs.step(ctx, "$id-$now", it) }
         val session = java.util.UUID.randomUUID().toString()
@@ -762,7 +841,7 @@ object Agent {
     fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false) {
         if (!running || id != runId) return
         // Replies stay in Activity and show as notifications, so a code read this run never comes back in one.
-        val text = Memory.maskSeen(said, HashMap(seenCodes))
+        val text = Memory.maskSeen(said, HashMap(seenCodes)) + if (draftKept) "\n" + Wording.DRAFT_KEPT else ""
         val alone = unattended() && !watched
         val answered = !stopped && alone
         val asked = Features.SPEECH && (aloud || (watched && (voice || Prefs.speakAnswers(ctx) || (say && interactive))))
@@ -785,7 +864,7 @@ object Agent {
         this.outcome = outcome
         Analytics.runEnded(outcome, declined)
         AgentLoop.ended(id, outcome, handedBack = turn != null)
-        val again = Retry(prompt, task, origin, interactive, source)
+        val again = Retry(prompt, task, origin, interactive, source, sendsOk.takeIf { source != RunSource.USER && it.isDone }?.let { runCatching { it.get() }.getOrNull() })
         logId?.let { if (retry) retries[it] = again }
         stopped = false
         pending?.slot?.offer("the task has ended")
@@ -1044,7 +1123,7 @@ object Agent {
 
     fun live(key: String): Int = if (running && key.isNotEmpty() && java.security.MessageDigest.isEqual(key.toByteArray(), runKey.toByteArray())) runId else -1
 
-    // kind names the question for analytics only: ask, call, delete, link, intent, save, change or rule.
+    // kind names the question for analytics only: ask, call, delete, link, send, intent, save, change or rule.
     fun ask(ctx: Context, asked: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null, kind: String = "ask"): String = synchronized(askLock) {
         val question = Memory.maskSeen(asked, HashMap(seenCodes))
         var log: String? = null

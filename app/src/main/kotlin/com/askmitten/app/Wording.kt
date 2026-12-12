@@ -111,6 +111,8 @@ object Wording {
     // A rule or schedule saved to read its answer aloud says so wherever it is shown.
     const val ALOUD = "reads aloud"
 
+    const val DRAFT_KEPT = "I didn't send it: it's a draft for you to send."
+
     fun aloud(say: Boolean) = if (say && Features.SPEECH) " · $ALOUD" else ""
 
     fun match(r: Rules.Rule) = listOfNotNull(

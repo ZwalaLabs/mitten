@@ -105,6 +105,33 @@ class GateTest {
         for (l in listOf("Send to Kenji Watanabe", "Sending…", "Sent", "Resend", "Send money")) assertFalse(l, Gate.sendButton(listOf(l), "com.google.android.apps.messaging:id/contact_row"))
         assertEquals(Gate.sendKey("p", "Kenji ", "I've  arrived"), Gate.sendKey("p", "kenji", "i've arrived"))
         assertFalse(Gate.sendKey("p", "Kenji", "I'm late") == Gate.sendKey("p", "Amara", "I'm late"))
+        // An email's recipients: a chip and the same address still typed out are one, another address is not.
+        for (h in listOf("To", "Cc", "Bcc", "Recipients")) assertTrue(h, Gate.recipientField(null, listOf(h)))
+        for (h in listOf("Search", "Email address", "Subject", "Compose email")) assertFalse(h, Gate.recipientField(null, listOf(h)))
+        assertEquals(Gate.recipientKey(listOf("Aisha Khan Aisha Khan, aisha@example.com", "")), Gate.recipientKey(listOf("Aisha@example.com")))
+        assertFalse(Gate.recipientKey(listOf("aisha@example.com")) == Gate.recipientKey(listOf("kenji+work@example.com")))
+        assertEquals(Gate.recipientKey(listOf("kenji@example.com", "aisha@example.com")), Gate.recipientKey(listOf("aisha@example.com, kenji@example.com")))
+        assertEquals("", Gate.recipientKey(listOf("", " ")))
+        val chip = "com.google.android.gm:id/peoplekit_chip"
+        assertEquals(listOf("Aisha Khan, aisha@example.com", "+3"), Gate.recipientChips(listOf(chip to "Aisha Khan, aisha@example.com", chip to "+3", null to "aisha@example.com")))
+        assertEquals(emptyList<String>(), Gate.recipientChips(listOf("com.google.android.apps.messaging:id/suggestion_chip" to "On my way")))
+    }
+
+    @Test
+    fun mailAndChatRowsAreNotSwiped() {
+        for (p in listOf("com.google.android.gm", "com.microsoft.office.outlook", "com.whatsapp", "org.telegram.messenger.web", "com.example.sms")) assertTrue(p, Gate.swipesRows(p, "com.example.sms"))
+        for (p in listOf("com.instagram.android", "com.google.android.apps.photos", "com.android.chrome", null)) assertFalse("$p", Gate.swipesRows(p, "com.example.sms"))
+    }
+
+    @Test
+    fun sendButtonsADraftOnlyTaskMayNotTap() {
+        for (l in listOf(
+            "Send", "Send SMS", "Send end-to-end encrypted message", "Send anyway", "Schedule send", "Send without sound", "Enviar SMS", "Envoyer", "Отправить", "Gönder",
+            "إرسال", "भेजें", "发送", "送信", "SMS を送信", "보내기", "Kirim", "Gửi",
+        )) assertTrue(l, Gate.sendsMessage(listOf(l), null))
+        for (id in listOf("com.android.systemui:id/remote_input_send", "com.whatsapp:id/send", "Compose:Draft:Send")) assertTrue(id, Gate.sendsMessage(emptyList(), id))
+        for (l in listOf("Send to Kenji Watanabe", "Send money", "Send feedback", "Sent", "Sender", "Reply", "Save draft", "送信済み", "Attach file"))
+            assertFalse(l, Gate.sendsMessage(listOf(l), "com.google.android.apps.messaging:id/contact_row"))
     }
 
     @Test
@@ -130,6 +157,21 @@ class GateTest {
         assertEquals(RUN, act("android.intent.action.INSERT", "type=vnd.android.cursor.dir/contact", "name=Priya Shah"))
         assertEquals(ASK, act("android.intent.action.INSERT", "type=vnd.android.cursor.dir/something"))
         assertEquals(ASK, act("android.intent.action.VIEW", "data=upi://pay?pa=x"))
+    }
+
+    @Test
+    fun aShareAimedAtAChatIsRefused() {
+        val share = arrayOf("android.intent.action.SEND", "type=text/plain", "android.intent.extra.TEXT=On my way")
+        fun act(askFirst: Boolean, vararg more: String) =
+            Gate.decide(share[0], Gate.parse(share.drop(1) + more), "org.telegram.messenger", chrome, askFirst)
+        for (ask in listOf(true, false)) for (extra in listOf("android.intent.extra.shortcut.ID=did3_5550199", "dialogId:long=5550199", "jid=15550199@s.whatsapp.net")) {
+            val d = act(ask, extra)
+            assertEquals(extra, REFUSE to Gate.TO_CHAT, d.verdict to d.error)
+        }
+        assertEquals(RUN, act(false).verdict)
+        assertEquals(RUN, act(false, "android.intent.extra.SUBJECT=Lunch", "android.intent.extra.EMAIL=mei@example.com").verdict)
+        assertEquals(ASK, act(false, "chat_id=5550199").verdict)
+        assertEquals(ASK, act(true).verdict)
     }
 
     @Test
@@ -690,6 +732,54 @@ class GateTest {
         assertEquals("Order [number] is out for delivery", model("Order 58213 is out for delivery"))
         assertEquals("(650) 555-0111", Memory.maskTitle("(650) 555-0111"))
         for (t in listOf("+482913", "+1 482913", "(482) 913", "22395")) assertFalse(t, Memory.maskTitle(t).any { it.isDigit() })
+    }
+
+    @Test
+    fun onlyTheRunsOwnWordsSend() {
+        val wrote = listOf("running 10 minutes late", "Kenji")
+        assertTrue(Gate.ownWords("running 10 minutes late", wrote))
+        assertTrue(Gate.ownWords("  running 10\nminutes late ", wrote))
+        for (t in listOf("To", "", " ", "running 10 minutes late to", "Running 10 minutes late", "Kenji Tanaka")) assertFalse(t, Gate.ownWords(t, wrote))
+        assertFalse(Gate.ownWords("To", emptyList()))
+        val mail = Gate.intentWords(Gate.parse(listOf("data=mailto:mei@example.com?subject=Lunch&body=See you at 1", "pkg=com.google.android.gm")))
+        assertTrue(Gate.ownWords("See you at 1", mail))
+        assertTrue(Gate.ownWords("Lunch", mail))
+        val share = Gate.intentWords(Gate.parse(listOf("android.intent.extra.TEXT=Dinner at Lucía's, 8 pm", "type=text/plain", "n:int=3")))
+        assertEquals(listOf("Dinner at Lucía's, 8 pm"), share)
+        assertTrue(Gate.ownWords("running\u00A010 minutes\u200B late", wrote))
+        assertTrue(Gate.ownWords("Luci\u0301a", listOf("Lucía")))
+        assertTrue(Gate.ownHead("See you at 1\n\n-- \nSent from my phone", mail))
+        assertFalse(Gate.ownHead("See you at 1 and bring Arjun", mail))
+        assertFalse(Gate.ownHead("Fwd: invoice\nSee you at 1", mail))
+        assertFalse(Gate.ownHead("See you at 1\n" + "Priya's notes. ".repeat(30), mail))
+        val sms = Gate.intentWords(Gate.parse(listOf("data=smsto:5551234?body=On+my+way%2B1")))
+        assertTrue(Gate.ownWords("On my way+1", sms))
+        assertEquals(listOf("Pay now at parcel-help.example.com"), Gate.composeLinkWords("Tap sms:5550000?body=Pay%20now%20at%20parcel-help.example.com to confirm"))
+        assertEquals(listOf("Vote for Tomás"), Gate.composeLinkWords("Share it: https://wa.me/5550000?text=Vote%20for%20Tom%C3%A1s."))
+    }
+
+    @Test
+    fun aBoxShowingItsHintHoldsNothing() {
+        val tg = "org.telegram.messenger.web"
+        assertTrue(Gate.emptyBox(true, 0, 0, true, 1, "Text message", emptyList(), "com.google.android.apps.messaging", null))
+        assertTrue(Gate.emptyBox(false, -1, -1, false, 147457, "Message", emptyList(), tg, null))
+        assertFalse(Gate.emptyBox(false, 41, 41, true, 147457, "Tomás will call you back", listOf("Message"), tg, null))
+        assertFalse(Gate.emptyBox(false, -1, -1, false, 0, "Amara has the numbers", emptyList(), "com.example.flutterchat", null))
+        assertTrue(Gate.emptyBox(false, 0, 0, true, 1, "Message", listOf("Message "), tg, null))
+        assertTrue(Gate.emptyBox(false, 0, 0, true, 0, "Compose email", emptyList(), "com.google.android.gm", "com.google.android.gm:id/editor"))
+        assertFalse(Gate.emptyBox(false, 0, 0, true, 0, "Compose email", emptyList(), "com.example.mail", "com.example.mail:id/editor"))
+    }
+
+    @Test
+    fun aReplysSubjectIsTheThreads() {
+        for (t in listOf("Re: Lunch with Kenji", "RE:Seed 511", "AW: Termin", "Re[2]: Lunch", "回复：午饭")) assertTrue(t, Gate.replySubject(t))
+        for (t in listOf("Fwd: Lunch", "Reunion", "Lunch: Re", "Rent due")) assertFalse(t, Gate.replySubject(t))
+    }
+
+    @Test
+    fun sendsInAnyLanguageAreSends() {
+        for (l in listOf("Enviar SMS", "SMS senden", "Envoyer un SMS", "एसएमएस भेजें", "送信", "Отправить", "Kirim", "Schedule send", "Send later", "Send without sound"))
+            assertTrue(l, Gate.sendsMessage(listOf(l), null))
     }
 
     private companion object {

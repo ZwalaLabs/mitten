@@ -35,6 +35,8 @@ object Schedules {
         // The shop app (and site, in a browser) and task a yes to this routine's order was given for (orderKey): later runs may
         // order there without one.
         val orderOk: String? = null,
+        // Whether its runs may send messages (Sends); null in one saved before that was decided, until its next run.
+        val sends: Boolean? = null,
     ) {
         // A one-time task, which the user sees apart from a routine; the spec is the only place that says which.
         val once get() = parse(spec) is When.Once
@@ -167,6 +169,7 @@ object Schedules {
                     o.optString("handled").ifEmpty { null },
                     o.optBoolean("say"),
                     o.optString("orderOk").ifEmpty { null },
+                    if (o.has("sends")) o.optBoolean("sends") else null,
                 )
             }
         }.getOrElse { emptyList() }
@@ -184,7 +187,8 @@ object Schedules {
                     .apply { s.last?.let { put("last", JSONObject().put("at", it.at).put("title", it.title).put("text", it.text)) } }
                     .apply { s.handled?.let { put("handled", it) } }
                     .apply { if (s.say) put("say", true) }
-                    .apply { s.orderOk?.let { put("orderOk", it) } },
+                    .apply { s.orderOk?.let { put("orderOk", it) } }
+                    .apply { s.sends?.let { put("sends", it) } },
             )
         }
         val f = file(ctx)
@@ -237,16 +241,19 @@ object Schedules {
     fun describe(s: Schedule) = parse(s.spec)?.let(::sentence) ?: s.spec
 
     // Scheduler.plan is always called after this object's lock is released: the scheduler holds its own lock while it reads schedules.
-    fun add(ctx: Context, plan: Plan, task: String, say: Boolean = false): String {
+    fun add(ctx: Context, plan: Plan, task: String, say: Boolean = false, sends: Boolean): String {
         val s = synchronized(this) {
             if (!plan.first.isAfter(now())) return "error: that time passed while waiting for the user; ask again with a later time"
-            Schedule(UUID.randomUUID().toString().take(6), plan.spec, task.trim(), anchor = plan.anchor?.toString(), handled = now().toString(), say = say)
+            Schedule(UUID.randomUUID().toString().take(6), plan.spec, task.trim(), anchor = plan.anchor?.toString(), handled = now().toString(), say = say, sends = sends)
                 .also { save(ctx, load(ctx) + it) }
         }
         Scheduler.plan(ctx)
         Analytics.capture("saved_task_created", "kind" to if (s.once) "once" else "routine", "from" to "agent", "say" to say)
-        return "saved ${Wording.noun(s)} ${s.id}: ${describe(s)}: ${s.task}\n" + Rules.promise(ctx, s.task, routine = !s.once) + SavedTasks.list(ctx)
+        return "saved ${Wording.noun(s)} ${s.id}: ${describe(s)}: ${s.task}\n" + Rules.promise(ctx, s.task, sends, routine = !s.once) + SavedTasks.list(ctx)
     }
+
+    @Synchronized
+    fun setSends(ctx: Context, id: String, sends: Boolean) = save(ctx, load(ctx).map { if (it.id == id) it.copy(sends = sends) else it })
 
     fun remove(ctx: Context, id: String): String {
         synchronized(this) {

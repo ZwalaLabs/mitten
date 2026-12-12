@@ -24,6 +24,10 @@ const GLOBAL = "global";
 // A task admitted under the daily cap may finish past it, but not past this multiple of the cap.
 const SESSION_HARD_CAP = 2;
 
+// The app sends a spare or a retry as `SESSION~N` so OpenRouter may pick another host; it is still the same run.
+const runSession = (sid: unknown) =>
+	typeof sid === "string" ? sid.replace(/~\d+$/, "") : undefined;
+
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 export type Tracer = { lf: Langfuse; log: DurableObjectNamespace<TraceLog> };
 
@@ -205,9 +209,8 @@ export async function chat(
 			try {
 				// The install first: a capped install never touches the global object.
 				const cap = num(env.DAILY_CAP_USD, 0.5);
-				const sid = shaped.body.session_id;
-				const session =
-					typeof sid === "string" ? { id: sid, hardCap: cap * SESSION_HARD_CAP } : undefined;
+				const sid = runSession(shaped.body.session_id);
+				const session = sid ? { id: sid, hardCap: cap * SESSION_HARD_CAP } : undefined;
 				const mine = await meter.allow(id, cap, amount, session);
 				if (!mine.ok) {
 					status = 429;
@@ -335,8 +338,7 @@ export async function chat(
 						{
 							install: id,
 							who,
-							session:
-								typeof shaped.body.session_id === "string" ? shaped.body.session_id : undefined,
+							session: runSession(shaped.body.session_id),
 							labels: said,
 							build: (env as TraceEnv).BUILD ?? "prod",
 							maxChars: maxChars(env as TraceEnv),

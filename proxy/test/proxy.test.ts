@@ -196,7 +196,8 @@ it("refuses a new task once the install is at its cap, but lets a started task f
 	expect(b.status).toBe(429);
 	expect(b.code()).toBe("daily_limit");
 	expect(JSON.parse(b.text).error.resets_at).toMatch(/T00:00:00\.000Z$/);
-	expect((await turn("A")).status).toBe(200);
+	// A spare or retry the app sends under another session suffix is still task A.
+	expect((await turn("A~1")).status).toBe(200);
 	// Not past twice the cap, though: at $1.20 even task A stops.
 	expect((await turn("A")).status).toBe(429);
 	expect(sent).toHaveLength(3);
@@ -465,6 +466,16 @@ it("traces each turn of a run, masked, without changing the stream, and only for
 		JSON.stringify({ total: 0.001 }),
 	);
 	extra = [];
+
+	// A spare or retry under `~N` stays in the run's session and trace.
+	const spare = await ask(
+		t,
+		{ messages: turn1, session_id: `${run}~1` },
+		{ ...app, "X-Mitten-Turn": "1" },
+	);
+	expect(spare.text).toBe(stream(0.001));
+	expect(attrs(traced[6].body).span.traceId).toBe(one.span.traceId);
+	expect(attrs(traced[6].body).a["langfuse.session.id"]).toBe(run);
 
 	// At 89 days the daily sweep deletes the traces by id, once.
 	const ids = new Set(traced.map((x) => attrs(x.body).span.traceId as string));

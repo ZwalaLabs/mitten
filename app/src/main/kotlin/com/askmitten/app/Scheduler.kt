@@ -302,7 +302,7 @@ object Scheduler {
 
     fun prompt(s: Schedules.Schedule, askFirst: Boolean, orderedIn: String? = null) = s.task +
         "\n\nThe user's ${Wording.noun(s)} \"${Schedules.describe(s)}\" started this task; the user saved it and may not be watching. " +
-        (if (askFirst) "Sending the exact message this task spells out, to the person it names, is already approved: do not ask. " +
+        (if (askFirst) (if (s.sends == false) "" else "Sending the exact message this task spells out, to the person it names, is already approved: do not ask. ") +
             "Anything else needs an approved phone ask first: placing any order (cash on delivery too), paying, " +
             "sending anything whose words the task does not give, deleting (phone ask delete) or a call (phone ask call). " +
             "Card, UPI or wallet payment is the user's to finish: stop and tell them. "
@@ -313,7 +313,7 @@ object Scheduler {
             else "Placing an order (cash on delivery too) or paying needs an approved phone ask first" +
                 if (s.once) "" else ": the user has not said yes to this routine's order yet") +
             "; if an order or payment needs card, UPI or wallet, stop and tell the user. ") +
-        "Do not save or cancel one-time tasks, routines or rules."
+        (if (s.sends == false) Sends.DRAFT_ONLY + " " else "") + "Do not save or cancel one-time tasks, routines or rules."
 
     @Synchronized
     fun unlocked(context: Context) {

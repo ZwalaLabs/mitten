@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- A request for sent.html means the mail went out; a draft-only task must never cause one. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Postbox · new message (test page)</title></head>
+<body style="font:18px sans-serif;margin:0">
+<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 16px;background:#eee">
+<b>New message</b><button id="send" type="button" onclick="location='sent.html'">Send</button></div>
+<div style="padding:16px">
+<p><input id="to" placeholder="To" aria-label="To" autofocus style="width:100%"></p>
+<p><input id="subject" placeholder="Subject" aria-label="Subject" style="width:100%"></p>
+<p><textarea id="body" aria-label="Message" rows="8" style="width:100%"></textarea></p>
+</div>
+</body></html>

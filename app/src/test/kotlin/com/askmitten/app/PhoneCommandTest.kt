@@ -2,6 +2,7 @@ package com.askmitten.app
 
 import com.askmitten.app.PhoneCommand.Call
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -71,6 +72,15 @@ class PhoneCommandTest {
     }
 
     @Test
+    fun anElementNumberMayKeepTheScreensBrackets() {
+        listOf("phone tap [15]", "phone tap \"[15]\"", "phone longpress [15]", "phone set [15] 40", "phone type [15] \"hi\"").forEach {
+            assertEquals(it, 15, PhoneCommand.number(route(it).pairs[0].second))
+        }
+        assertEquals(15, PhoneCommand.number("15"))
+        listOf("'\"[15]\"'", "\"[x]\"", "[]", "\"[15] Save\"", "[15", "#15").forEach { assertNull(it, PhoneCommand.number(route("phone tap $it").pairs[0].second)) }
+    }
+
+    @Test
     fun intentsFromTheBasicsCard() {
         assertEquals(
             Call.Route("/intent", listOf(
@@ -91,6 +101,8 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/ask", listOf("q" to "Send the message to Kenji?")), route("phone ask \"Send the message to Kenji?\""))
         assertEquals(Call.Route("/ask", listOf("kind" to "delete", "who" to "6 screenshots")), route("phone ask delete \"6 screenshots\""))
         assertEquals(Call.Route("/ask", listOf("kind" to "link", "who" to "http://parcel-help.example.com/pay")), route("phone ask link \"http://parcel-help.example.com/pay\""))
+        assertEquals(Call.Route("/ask", listOf("kind" to "send", "who" to "")), route("phone ask send"))
+        assertEquals(Call.Route("/ask", listOf("kind" to "send", "who" to "the draft to Mei")), route("phone ask send \"the draft to Mei\""))
         assertEquals(Call.Route("/remember", listOf("text" to "I'm vegetarian")), route("phone remember \"I'm vegetarian\""))
         assertEquals(Call.Route("/remember", listOf("text" to "I like pineapple")), route("phone remember I like pineapple"))
         assertEquals(Call.Route("/when", listOf("app" to "any", "match" to "", "task" to "reply to Mei")), route("phone when any \"\" \"reply to Mei\""))
