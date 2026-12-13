@@ -1278,6 +1278,8 @@ object Agent {
         main.post { Rules.ended(ctx, from) }
         origin = null
         MittenService.keepAwake(false)
+        // Its apps go with it, so nothing the agent opened shows up on the user's screen afterwards.
+        SecondScreen.close()
         interactive = false
         if (watched) {
             watched = false

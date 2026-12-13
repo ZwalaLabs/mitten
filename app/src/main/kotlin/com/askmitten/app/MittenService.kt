@@ -222,6 +222,8 @@ class MittenService : AccessibilityService() {
         private val RUN_SCOPED = setOf("/ask", "/fail", "/intent", "/link", "/chat", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
+        private const val EMPTY_SCREEN = "nothing is open yet on the screen i work on, which the user doesn't see; open an app with phone open or a link"
+        private const val NOT_ON_SCREEN = "isn't on the screen i work on, which only has the app i opened; read notifications with phone notifs, and open apps with phone open"
         private const val OWN_SCREEN = "Mitten's own screen is showing; use phone home or phone open to continue."
         private const val TERMUX_SCREEN = "Termux is showing and is off limits; use phone home or phone open to continue."
         private const val LEFT_TERMUX = "Termux is off limits during a task, so Mitten pressed Home."
@@ -640,10 +642,53 @@ class MittenService : AccessibilityService() {
     private fun leaveTermux(): Boolean {
         if (!Agent.running) return false
         if (Gate.offLimits(topApp()?.packageName?.toString()) != Gate.TERMUX_OFF) return false
-        performGlobalAction(GLOBAL_ACTION_HOME)
+        press(GLOBAL_ACTION_HOME)
         leftTermuxAt = System.currentTimeMillis()
         Log.i("mitten", "termux came to the front during a run; pressed home")
         return true
+    }
+
+    // On the second screen every read sees only that screen, so the user's own screen and keyboard are never read as the agent's.
+    override fun getWindows(): List<AccessibilityWindowInfo> {
+        val d = SecondScreen.id
+        return if (d == android.view.Display.DEFAULT_DISPLAY) super.getWindows() else getWindowsOnAllDisplays().get(d).orEmpty()
+    }
+
+    override fun getRootInActiveWindow(): AccessibilityNodeInfo? =
+        if (!SecondScreen.on) super.getRootInActiveWindow() else windows.firstOrNull { it.isActive }?.root ?: topApp()
+
+    // The service-wide focus can be the user's own field on their screen.
+    override fun findFocus(focus: Int): AccessibilityNodeInfo? =
+        if (!SecondScreen.on) super.findFocus(focus) else windows.sortedByDescending { it.layer }.firstNotNullOfOrNull { it.root?.findFocus(focus) }
+
+    private fun userApps(): Set<String> = if (!SecondScreen.on) emptySet()
+    else getWindowsOnAllDisplays().get(android.view.Display.DEFAULT_DISPLAY).orEmpty().mapNotNull { it.root?.packageName?.toString() }.toSet()
+
+    // Android reuses the user's own task of an app for a link into it, or for an app that keeps one task, and that task then
+    // comes up over what they are doing. A launcher start gets a copy of its own otherwise.
+    private fun sharedApp(i: Intent, pkg: String?, launcher: Boolean): String? {
+        if (!SecondScreen.on || pkg == null) return null
+        val mode = packageManager.resolveActivity(i, 0)?.activityInfo?.launchMode
+        val single = mode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK || mode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_INSTANCE
+        if (launcher && !single) return null
+        if (SecondScreen.userTasks()?.contains(pkg) != true) return null
+        Log.i("mitten-screen", "not opened: $pkg has a task on the user's screen" + if (launcher) "" else ", and this was a link into it")
+        return if (launcher) "error: not opened: ${appName(pkg)} is open on the user's screen and keeps a single copy, so opening it here would take it from them; do the task another way or tell the user"
+        else "error: not opened: ${appName(pkg)} is open on the user's screen, and a link into it would take it from them; open it with phone open \"${appName(pkg)}\" and use its own screens"
+    }
+
+    // The last net for a launch the two checks above didn't foresee, such as an app's own trampoline.
+    private fun leaked(pkg: String?, before: Set<String>): String? {
+        if (!SecondScreen.on || pkg == null || pkg in before || pkg !in userApps()) return null
+        Log.w("mitten-screen", "$pkg came up on the user's screen")
+        return "error: ${appName(pkg)} came up on the user's screen, not on mine, over what they were doing. Don't act in it: stop and tell the user"
+    }
+
+    private fun press(action: Int): Boolean = when {
+        !SecondScreen.on -> performGlobalAction(action)
+        action == GLOBAL_ACTION_BACK -> SecondScreen.key(android.view.KeyEvent.KEYCODE_BACK)
+        action == GLOBAL_ACTION_HOME -> SecondScreen.key(android.view.KeyEvent.KEYCODE_HOME)
+        else -> false
     }
 
     override fun onInterrupt() {}
@@ -653,6 +698,7 @@ class MittenService : AccessibilityService() {
         runCatching { unregisterReceiver(unlocked) }
         runCatching { unregisterReceiver(screenOff) }
         awake(false)
+        SecondScreen.close()
         instance = null
         runCatching { server?.close() }
         // Some phones rebind the service mid-run; a `phone ask` still waiting must get its answer on its open connection.
@@ -801,7 +847,12 @@ class MittenService : AccessibilityService() {
             }.getOrNull()
         }
 
-    private fun route(path: String, p: Map<String, String>, pairs: List<Pair<String, String>>, run: Int): String = when (path) {
+    private fun route(path: String, p: Map<String, String>, pairs: List<Pair<String, String>>, run: Int): String {
+        if (Agent.running && (path in ACTIONS || path == "/screen") && path != "/reply") SecondScreen.ensure(this, Agent.logId)
+        return routed(path, p, pairs, run)
+    }
+
+    private fun routed(path: String, p: Map<String, String>, pairs: List<Pair<String, String>>, run: Int): String = when (path) {
         "/ask" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else ask(p["q"].orEmpty().trim(), p["kind"], p["who"].orEmpty(), run)
         // pi exits non-zero when it never got going (no key, no network); 124 and 143 are the timeout and the stop, worded already.
         // The Termux engine's `phone fail`; the in-app loop ends the run itself.
@@ -1133,14 +1184,17 @@ class MittenService : AccessibilityService() {
                 snap()
             }
             val before = topApp()?.packageName?.toString()
+            sharedApp(i, pkg, launcher = false)?.let { return it }
+            val users = userApps()
             try {
-                startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                SecondScreen.launch(this, i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (e: RuntimeException) {
                 return "error: could not open it: ${e.message ?: e.javaClass.simpleName}"
             }
             val quiet = i.getBooleanExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)
             if (!quiet) launched("opened", before, pkg)
             Thread.sleep(SETTLE_MS)
+            leaked(pkg, users)?.let { return it }
             // An unchanged screen after a SKIP_UI alarm looked like a failure, and the agent went into Clock to "fix" alarms it hadn't made.
             // Only an alarm or timer whose handler stayed out of sight counts: one that ignores SKIP_UI comes to the front with its own screen.
             // Not "front == before": with the sheet up nothing else may be in front before, and the launcher shows once the sheet steps aside.
@@ -1341,7 +1395,7 @@ class MittenService : AccessibilityService() {
     // The user is writing an addition in the open sheet. An action would close the sheet under them, so it isn't done, and the
     // answer comes at once: waiting here could outlast the command's own time limit and fire late.
     private fun typingHold(): String? {
-        if (!Agent.running || Agent.sheet == null || !Agent.typing()) return null
+        if (!Agent.running || Agent.sheet == null || !Agent.typing() || SecondScreen.on) return null
         Agent.holding()
         return TYPING
     }
@@ -1425,6 +1479,7 @@ class MittenService : AccessibilityService() {
 
     // False when the user started writing an addition in the sheet meanwhile: the sheet stays and the action isn't done.
     private fun moveSheet(): Boolean {
+        if (SecondScreen.on) return true
         val sheet = Agent.sheet ?: return true
         // Someone who opened the sheet mid-run gets a moment to read it or press stop before the agent's taps close it.
         if (sheet.userOpened) {
@@ -1515,7 +1570,9 @@ class MittenService : AccessibilityService() {
 
     private fun openApp(app: String): String {
         val before = topApp()?.packageName?.toString()
-        return launched(open(app), before)
+        val users = userApps()
+        val out = launched(open(app), before)
+        return out.removePrefix("opened ").takeIf { out.startsWith("opened ") }?.let { leaked(it, users) } ?: out
     }
 
     private fun then(result: String): String {
@@ -1536,7 +1593,7 @@ class MittenService : AccessibilityService() {
         blockedScreen = null
         val pulled = shade()
         if (pulled == null) shadeOpened = false
-        var root = pulled ?: topApp() ?: rootInActiveWindow ?: return (if (hiddenApp()) hiddenScreen() else "screen unavailable (no active window)").also { shown = it }
+        var root = pulled ?: topApp() ?: rootInActiveWindow ?: return (if (hiddenApp()) hiddenScreen() else if (SecondScreen.on) EMPTY_SCREEN else "screen unavailable (no active window)").also { shown = it }
         if (blocked(root) == Gate.TERMUX_OFF && leaveTermux()) {
             Thread.sleep(SETTLE_MS)
             root = topApp() ?: rootInActiveWindow ?: return "screen unavailable (no active window)".also { shown = it }
@@ -1548,6 +1605,7 @@ class MittenService : AccessibilityService() {
             return shown
         }
         val dm = realMetrics()
+        if (SecondScreen.on) Log.i("mitten-screen", "read display ${SecondScreen.id}: ${root.packageName}")
         val sb = StringBuilder("app: ${root.packageName} | screen ${dm.widthPixels}x${dm.heightPixels}\n")
         val pkg = root.packageName?.toString()
         readingMessages = Agent.running && (Gate.messagingApp(pkg, smsApp()) || pkg == SYSTEM_UI)
@@ -2951,7 +3009,8 @@ class MittenService : AccessibilityService() {
     private fun gesture(path: Path, x: Float, y: Float, durationMs: Long, done: String, failed: String): String {
         blockedAt(x, y)?.let { return it }
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
+            .apply { if (Build.VERSION.SDK_INT >= 30) setDisplayId(SecondScreen.id) }.build()
         injected()
         val ok = dispatchGesture(g, null, null)
         Thread.sleep(durationMs + 100)
@@ -2988,7 +3047,7 @@ class MittenService : AccessibilityService() {
         if (kb != null) Log.i("mitten", "swipe: the keyboard starts at y=${kb.first}")
         if (kb != null && kb.second && kb.first < dm.heightPixels * MIN_SWIPE_ROOM) {
             injected()
-            performGlobalAction(GLOBAL_ACTION_BACK)
+            press(GLOBAL_ACTION_BACK)
             val until = SystemClock.elapsedRealtime() + KEYBOARD_GONE_MS
             while (keyboardTop() != null && SystemClock.elapsedRealtime() < until) Thread.sleep(POLL_MS)
             kb = keyboardTop()
@@ -3072,9 +3131,10 @@ class MittenService : AccessibilityService() {
             "tab" -> return nextField()
             else -> return "error: unknown key $k; use ${KEY_WORDS.joinToString(", ")}"
         }
+        if (SecondScreen.on && action != GLOBAL_ACTION_BACK && action != GLOBAL_ACTION_HOME) return "error: $k $NOT_ON_SCREEN"
         injected()
         val collapse = k == "back" && shadeOpened && shade() != null
-        if (!performGlobalAction(action)) return "error: $k failed"
+        if (!press(action)) return "error: $k failed"
         if (collapse) closeShade()
         // A slow shade can take seconds to open, longer than a `do` step waits for its target.
         if (k == "notifications" || k == "quicksettings") {
@@ -3501,7 +3561,8 @@ class MittenService : AccessibilityService() {
 
     private fun launch(pkg: String): String? {
         val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return null
-        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        sharedApp(intent, pkg, launcher = true)?.let { return it }
+        SecondScreen.launch(this, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         return "opened $pkg"
     }
 
