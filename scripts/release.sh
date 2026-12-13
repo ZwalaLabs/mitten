@@ -59,7 +59,7 @@ if [ ! -f "$APK" ]; then
 fi
 
 TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-"$TOOLS/apksigner" verify --min-sdk-version 26 "$APK"
+"$TOOLS/apksigner" verify --min-sdk-version 34 "$APK"
 certs=$("$TOOLS/apksigner" verify --print-certs "$APK")
 signer=$(printf '%s\n' "$certs" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1)
 [ -n "$signer" ] || { echo "apksigner printed no signer SHA-256; refusing to write or compare the pin" >&2; exit 1; }
@@ -70,6 +70,7 @@ code=$(printf '%s\n' "$badging" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | 
 name=$(printf '%s\n' "$badging" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
 [ "$pkg" = com.askmitten.app ] || { echo "package is '$pkg', not com.askmitten.app" >&2; exit 1; }
 [ "$name" = "$VERSION" ] || { echo "versionName is '$name', expected $VERSION" >&2; exit 1; }
+printf '%s\n' "$badging" | grep -qE "^(minS|s)dkVersion:'34'" || { echo "minSdkVersion is not 34" >&2; exit 1; }
 if printf '%s\n' "$badging" | grep -q application-debuggable; then echo "the APK is debuggable" >&2; exit 1; fi
 
 # First release means no version tag yet: the pin file appears on the first run, before anything is published.
@@ -93,7 +94,7 @@ cp "$APK" "$DEST"
 sha=$(shasum -a 256 "$DEST" | cut -d' ' -f1)
 commit=$(git rev-parse HEAD)
 # The prompts are what Chrome, Android 15 and Play Protect showed for a sideloaded release on 9 Dec 2026 (see #146).
-steps="Install on your Android phone:
+steps="Install on your Android phone (Android 14 and up):
 
 1. Download mitten-$VERSION.apk. If your browser says the file might be harmful, tap **Download anyway**.
 2. Open the file. If Android asks, let your browser install apps.

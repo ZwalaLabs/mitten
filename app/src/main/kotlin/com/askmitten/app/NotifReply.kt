@@ -102,6 +102,22 @@ object NotifReply {
         if (TestRecipients.on(ctx)) TestRecipients.chatRefusal(ctx, c.pkg, sms, c.title, c.numbers)?.let { return it }
         val key = Gate.sendKey(c.pkg, name(c), text)
         if (Agent.sentBefore(key)) return "error: not sent: you already sent \u201c${text.take(60)}\u201d to ${their(c)} in this task, and sending it again would text them twice"
+        // The app never opens on this route, so the model can't see the earlier send in the chat; the hold is the only brake.
+        Agent.repeatAgo(key)?.let { ago ->
+            val again = Agent.resendAsked(key)
+            if (Agent.halted()) return STOPPED
+            if (!again) {
+                Agent.heldRepeat()
+                Log.i("mitten", "held back a notification reply that repeats one from an earlier task ${ago / 1000} s ago")
+                if (!Agent.watched) return "error: not sent: \u201c${text.take(60)}\u201d already went to ${their(c)} ${Gate.ago(ago)}, in an earlier task, " +
+                    "and sending it again would text them twice. Don't send it; say in your answer that it went earlier"
+                val a = Agent.ask(ctx, "you sent ${label(c)} \u201c$text\u201d in ${c.app} ${Gate.ago(ago)}. send it again?", 180, run, kind = "send")
+                if (Agent.halted()) return STOPPED
+                if (a != "approved") return "${AgentLoop.DECLINE} sending it again ($a)"
+                Agent.approveRepeat(key)
+                return go(ctx, c, text, key, run, words, wait = false)
+            }
+        }
         // Settings promise that ask-first mode waits for the user's ok on every message; only the user's own span, as they
         // typed it, needs none: "I'll pay him $500" for "i'll pay him 500", or an added emoji, is Mitten's wording.
         val asked = own == null && Prefs.askFirst(ctx)

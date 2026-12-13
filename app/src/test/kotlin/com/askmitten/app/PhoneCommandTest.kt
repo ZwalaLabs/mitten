@@ -122,6 +122,7 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/ask", listOf("kind" to "delete", "who" to "6 screenshots")), route("phone ask delete \"6 screenshots\""))
         assertEquals(Call.Route("/ask", listOf("kind" to "link", "who" to "http://parcel-help.example.com/pay")), route("phone ask link \"http://parcel-help.example.com/pay\""))
         assertEquals(Call.Route("/ask", listOf("kind" to "send", "who" to "")), route("phone ask send"))
+        assertEquals(Call.Route("/ask", listOf("kind" to "change", "who" to "")), route("phone ask change"))
         assertEquals(Call.Route("/ask", listOf("kind" to "send", "who" to "the draft to Mei")), route("phone ask send \"the draft to Mei\""))
         assertEquals(Call.Route("/remember", listOf("text" to "I'm vegetarian")), route("phone remember \"I'm vegetarian\""))
         assertEquals(Call.Route("/remember", listOf("text" to "I like pineapple")), route("phone remember I like pineapple"))

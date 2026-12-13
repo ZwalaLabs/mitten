@@ -1,13 +1,13 @@
 #!/bin/bash
 # Builds and installs Mitten Dev (com.askmitten.app.dev), the debug build, which runs beside a release install. If Termux is on the device, also pairs it through a fresh token and installs the
-# phone command there, for the "Termux" engine; the built-in engine needs neither.
+# phone command there, for the "Termux" engine; the built-in engine needs neither. MITTEN_MIN_SDK=29 builds it for an Android 10 test phone.
 set -euo pipefail
 : "${ANDROID_SERIAL:?set ANDROID_SERIAL to the target device (see adb devices)}"
 cd "$(dirname "$0")/.."
 JAVA_HOME="${MITTEN_JAVA_HOME:-$(/usr/libexec/java_home -v 17)}"
 export JAVA_HOME
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-(cd app && ./gradlew -q assembleDebug)
+(cd app && ./gradlew -q assembleDebug ${MITTEN_MIN_SDK:+-Pmitten.minSdk=$MITTEN_MIN_SDK})
 PKG=com.askmitten.app.dev
 SVC=$PKG/com.askmitten.app.MittenService
 a11y_before=$(adb -s "$ANDROID_SERIAL" shell settings get secure enabled_accessibility_services | tr -d '\r')

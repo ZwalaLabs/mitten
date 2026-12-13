@@ -1214,7 +1214,7 @@ class AskActivity : Activity() {
 
     // A link question's domain line is what the user must check, so it stands out; a link whose site can't be seen has none.
     private fun linkShown(q: String): CharSequence {
-        val r = Gate.domainLine(q) ?: return q
+        val r = Links.domainLine(q) ?: return q
         return android.text.SpannableString(q).apply {
             val flags = android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
             // The question is already at emphasis weight, so the line stands out by one type step and colour, not a third weight.

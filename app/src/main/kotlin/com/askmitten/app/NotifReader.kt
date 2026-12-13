@@ -71,7 +71,7 @@ class NotifReader : NotificationListenerService() {
             if (on && n.category == Notification.CATEGORY_CALL && (sbn.isOngoing || n.fullScreenIntent != null)) calls[sbn.key] = sbn else calls.remove(sbn.key)
         }
 
-        // Notification.EXTRA_CALL_TYPE, CallStyle.CALL_TYPE_ONGOING and EXTRA_ANSWER_INTENT, by value, as the constants are newer than minSdk.
+        // Notification.EXTRA_CALL_TYPE, CallStyle.CALL_TYPE_ONGOING and EXTRA_ANSWER_INTENT, by value, as the constants are newer than the Android 10 test build's minSdk.
         private const val EXTRA_CALL_TYPE = "android.callType"
         private const val CALL_TYPE_ONGOING = 2
         private const val EXTRA_ANSWER_INTENT = "android.answerIntent"
@@ -114,22 +114,6 @@ class NotifReader : NotificationListenerService() {
         }
 
         private const val MASKED = "(hidden in a task the user isn't watching: it looks like a one-time code or password)"
-
-        // Hosts of links in notifications from the last day, kept after a notification is dismissed, so a link question
-        // can say it came from a message; whether it asks at all doesn't depend on this.
-        private const val LINK_MS = 24 * 60 * 60_000L
-        private val links = LinkedHashMap<String, Long>()
-
-        fun sawLinks(texts: List<String?>) = synchronized(links) {
-            val now = System.currentTimeMillis()
-            for (t in texts) for (u in Gate.links(t)) Gate.looseHost(u)?.let { links.remove(it); links[it] = now }
-            while (links.size > 200) links.remove(links.keys.first())
-        }
-
-        fun linkHosts(): Set<String> = synchronized(links) {
-            val since = System.currentTimeMillis() - LINK_MS
-            links.filterValues { it >= since }.keys.toSet()
-        }
 
         // Android 15 can give this listener a placeholder for a notification it judges sensitive (on some phones every SMS),
         // while the accessibility event for the same notification carries its words; MittenService passes those here.
@@ -307,7 +291,6 @@ class NotifReader : NotificationListenerService() {
             }
         }
         val hidden = redacted(title, text, app, placeholder)
-        sawLinks(listOf(title, text) + messages(n).orEmpty().map { it.text })
         // A code Android hid stays out of rule runs whenever its words name one, even if it isn't shaped like one.
         val keyed = recovered && (Memory.keyword(title) || Memory.keyword(text))
         val line = line(time, app, title, text, placeholder)

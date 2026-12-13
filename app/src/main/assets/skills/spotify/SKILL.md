@@ -26,7 +26,7 @@ Liked Songs: `phone do 'open Spotify' 'tap "Your Library, Tab 3 of 5"' 'tap "Lik
 
 ## Gotchas
 
-- `spotify:` and open.spotify.com links need the user's yes; search instead.
+- `spotify:` links need the user's yes; search instead.
 - Full-screen Premium offers: "Dismiss", "dismiss" or "tertiaryCtaDismiss". Never "primaryCta", a trial or payment.
 - "Add … to My Library" and "Follow" by search rows save things: only when asked.
 - It reopens where it was left (a page, the full player): tabs are at the bottom of every page but the full player and an open search box.

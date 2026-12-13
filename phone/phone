@@ -3,7 +3,7 @@
 TOKEN=$(cat "$HOME/.phone_token" 2>/dev/null)
 # Sends neither the token nor the command until whatever holds the port proves it knows the token: another app can take the port while Mitten Dev is down.
 ours() { local n want; n=$(head -c 16 /dev/urandom | sha256sum); n=${n%% *}; want=$(printf %s "$TOKEN:$n" | sha256sum); [ -n "$TOKEN" ] && [ ${#want} -ge 64 ] && [ "$(curl -s --max-time 5 "http://127.0.0.1:8766/prove?n=$n")" = "${want%% *}" ]; }
-call() { ours && curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -H "X-Phone: 6" -G "http://127.0.0.1:8766/$1" "${@:2}" || echo "error: Mitten Dev is not reachable; is Mitten Dev on in Accessibility settings? If it is, run scripts/install.sh again"; }
+call() { ours && curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -H "X-Phone: 7" -G "http://127.0.0.1:8766/$1" "${@:2}" || echo "error: Mitten Dev is not reachable; is Mitten Dev on in Accessibility settings? If it is, run scripts/install.sh again"; }
 case "${1:-}" in
   screen|apps|brief|ping) call "$1" ;;
   skill) call skill --data-urlencode "name=${2:-}" ;;
@@ -24,7 +24,7 @@ case "${1:-}" in
     call chat --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[1]:-}" --data-urlencode "text=${a[*]:2}" --data-urlencode "name=$n" ;;
   wait) if [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
-  ask) if [ $# -eq 2 ] && [ "$2" = send ]; then WAIT=200 call ask --data-urlencode "kind=send"; elif [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ] || [ "$2" = delete ] || [ "$2" = link ] || [ "$2" = send ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else WAIT=200 call ask --data-urlencode "q=${*:2}"; fi ;;
+  ask) if [ $# -eq 2 ] && { [ "$2" = send ] || [ "$2" = change ] || [ "$2" = link ]; }; then WAIT=200 call ask --data-urlencode "kind=$2"; elif [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ] || [ "$2" = delete ] || [ "$2" = link ] || [ "$2" = send ] || [ "$2" = change ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else WAIT=200 call ask --data-urlencode "q=${*:2}"; fi ;;
   when) a=(); k=; f=; c=; s=; for x in "${@:2}"; do if [ "$k" = --from ]; then f=$x; k=; elif [ "$k" = --if ]; then c=$x; k=; elif [ "$x" = --from ] || [ "$x" = --if ]; then k=$x; elif [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done
     WAIT=200 call when --data-urlencode "app=${a[0]:-}" --data-urlencode "match=${a[1]:-}" --data-urlencode "task=${a[*]:2}" --data-urlencode "from=$f" --data-urlencode "if=$c" --data-urlencode "say=$s" ;;
   saved) call saved ;;
@@ -74,9 +74,10 @@ phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
                         extras are text unless typed: k:int=6, k:long=..., k:bool=true, k:ints=2,3
                         (apps silently ignore a number sent as text); on "nothing handles", tap through the app
                         direct calls are not supported: android.intent.action.DIAL data=tel:NUMBER opens the dialler
-phone link URL          open a web or app link
+phone link URL          open a web or app link; a web link opens in whatever app handles it (wa.me in WhatsApp, zoom.us in Zoom),
+                        and once the task has read someone else's words it is checked against the task first
                         alarms, timers, dialling, maps, search and settings panels open at once;
-                        opening a payment or app link asks the user first (waits up to 3 minutes); with "ask before acting" on, so do sends and shares;
+                        opening an app link (upi:, intent:, market: and the like) asks the user first (waits up to 3 minutes); with "ask before acting" on, so do sends and shares;
                         card, UPI and wallet payments stay with the user
 phone chat telegram "@username" ["text"] [--name "NAME"]
                         open a Telegram chat by an @username the user gave (never a guessed one) and type the text
@@ -91,8 +92,9 @@ phone ask call "NAME"   ask right before a tap that starts or answers a call (ph
                         yes allows a call, and one yes allows one call within a minute; hanging up, mute and speaker need none
 phone ask delete "WHAT" ask once before deleting files, photos, many items or anything for good, naming what and how
                         many, such as phone ask delete "6 screenshots"; one yes covers this task's deletes
-phone ask link "URL"    ask before opening a link from a message whose domain the user didn't type; Mitten shows its real domain; one yes covers that link
+phone ask link          right after a link was refused because it needs the user's yes; Mitten asks about that link; a yes allows it for this task
 phone ask send          ask before sending text already in a message box that you didn't type, when a send says so; Mitten shows the text and who it goes to
+phone ask change        right after a change tap was refused because it couldn't be checked; Mitten asks about that tap; a yes allows it once
 phone once "WHEN" "task"    save a one-time task ("at 6 tonight", "in 2 hours", "tomorrow at 9"): it runs the task by itself once, then it is gone;
                         WHEN is HH:MM (the next one), YYYY-MM-DD HH:MM (24-hour, local time) or +10m / +2h from now
                         "remind me to ..." or "tell me to ..." at a time is a one-time task, not an alarm: save it as "tell me to ...";

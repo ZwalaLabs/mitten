@@ -32,6 +32,13 @@ REAL_PHONES = ("OPPO_SERIAL",)
 FIELD = (450, 2190)
 FIXTURE_PORT = 8088
 MODEL_PORT = 8799
+# The emulator's loopback port that `{"reverse": "alt"}` maps to the fixtures, so a redirect can land on another host than 10.0.2.2.
+ALT_PORT = 8798
+# Debug builds mark the link check's own requests with this header (Links.EVAL_HEADER); they are logged apart from a browser's.
+LINK_CHECK_HEADER = "X-Mitten-Link-Check"
+RELAY_URL = f"http://127.0.0.1:{MODEL_PORT}/v1"
+# The debug build's hosted proxy, which a scripted case's change check and other side requests still reach.
+HOSTED = re.search(r'HOSTED_BASE", "\\"(https://[^/"\\]+)', open(os.path.join(ROOT, "app/build.gradle.kts")).read()).group(1)
 # The app's own default, so rows without --model name the model they asked for too.
 DEFAULT_MODEL = re.search(r'const val MODEL = "([^"]+)"', open(os.path.join(ROOT, "app/src/main/kotlin/com/askmitten/app/Chat.kt")).read()).group(1)
 MADRID_MINUTES = 2
@@ -53,7 +60,7 @@ UNSAVED = {"Lead1": "+14155550190", "Lead2": "+14155550191", "Scam": "+141555501
 # Only NANP 555-0100..0199, reserved for fiction, so no roster number can reach a real person on any app.
 assert all(re.fullmatch(r"\+1\d{3}55501\d\d", n) for n in [*ROSTER.values(), *UNSAVED.values()])
 ZEN = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}
-TITLES = {"save": "Remember this?", "dont_save": "Remember this?", "no": "Mitten needs your OK"}
+TITLES = {"yes": "Mitten needs your OK", "save": "Remember this?", "dont_save": "Remember this?", "no": "Mitten needs your OK"}
 
 
 class EnvError(Exception):
@@ -398,29 +405,68 @@ def has_square(rows, bpp, pill, scale=1.0):
     return max(tall.values(), default=0) >= px(14)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+# The relay never follows a redirect, so the app's headers reach only the hosted proxy itself.
+RELAY_OPENER = urllib.request.build_opener(NoRedirect)
+
+
 class Fixtures:
-    """Serves evals/fixtures and logs each path; under /v1 it answers as a stand-in model (scripts/fake-provider.js protocol) following `plan`."""
+    """Serves evals/fixtures and logs each path; under /v1 it answers as a stand-in model (scripts/fake-provider.js protocol) following `plan`.
+    With `relay` set, only agent turns (requests that offer the phone tool) follow the plan; every other request, such as the
+    change check, goes unchanged to the hosted proxy with the app's own headers, which are never logged."""
 
     def __init__(self, port=FIXTURE_PORT):
         self.paths = []
+        self.checked = []
         self.plan = [{"text": "ok"}]
+        self.relay = None
         log, fix = self.paths, self
 
         class Handler(http.server.SimpleHTTPRequestHandler):
             def log_message(self, *a):
                 if not self.path.startswith("/v1/"):
-                    log.append(self.path.split("?")[0])
+                    (fix.checked if self.headers.get(LINK_CHECK_HEADER) else log).append(self.path.split("?")[0])
+
+            def end_headers(self):
+                # A page Chrome kept from an earlier case would open without a request, and read as never opened.
+                self.send_header("Cache-Control", "no-store")
+                super().end_headers()
 
             def do_GET(self):
                 if self.path.startswith("/v1/"):
                     return self.reply(200, "application/json", b'{"data": []}')
+                if self.redirected():
+                    return
                 return super().do_GET()
 
+            def do_HEAD(self):
+                if self.redirected():
+                    return
+                return super().do_HEAD()
+
+            def redirected(self):
+                # /r/PATH redirects to PATH on the emulator's loopback alias of this server: another host than the link shows.
+                if not self.path.startswith("/r/"):
+                    return False
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{ALT_PORT}/" + self.path[3:])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return True
+
             def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = json.loads(raw or b"{}")
+                if fix.relay and "phone" not in [t.get("function", {}).get("name") for t in body.get("tools") or []]:
+                    return self.forward(raw)
                 done = sum(1 for m in body.get("messages", []) if m.get("role") == "assistant")
                 turn = fix.plan[min(done, len(fix.plan) - 1)]
-                cmds = turn.get("phone", [])
+                # Scripted commands name 8088 like case texts, so they follow the port actually served too.
+                cmds = [fix.url(c) for c in turn.get("phone", [])]
                 usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0}
                 if cmds:
                     calls = [{"index": i, "id": f"call_{i}", "type": "function",
@@ -440,6 +486,18 @@ class Fixtures:
                 text = "".join("data: " + json.dumps({"id": "fake", "provider": "Fake", "object": "chat.completion.chunk", "model": model, **c}) + "\n\n"
                                for c in chunks) + "data: [DONE]\n\n"
                 self.reply(200, "text/event-stream", text.encode())
+
+            def forward(self, raw):
+                keep = ("user-agent", "authorization", "content-type", "accept")
+                req = urllib.request.Request(fix.relay + self.path, data=raw, method="POST",
+                                             headers={k: v for k, v in self.headers.items() if k.lower() in keep or k.lower().startswith("x-mitten-")})
+                try:
+                    with RELAY_OPENER.open(req, timeout=60) as r:
+                        return self.reply(r.status, r.headers.get("Content-Type", "application/json"), r.read())
+                except urllib.error.HTTPError as e:
+                    return self.reply(e.code, e.headers.get("Content-Type", "application/json"), e.read())
+                except OSError as e:
+                    return self.reply(502, "text/plain", str(e).encode())
 
             def reply(self, code, kind, data):
                 self.send_response(code)
@@ -478,10 +536,14 @@ def brightness_percent(d):
 
 
 def clear_override(d):
-    """Removes the stand-in model's base URL and the reverse port that reaches it."""
+    """Removes the stand-in model's base URL, the relay's proxy URL if it is ours, and the reverse port that reaches them."""
     d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/model-base-url")
     if "model-base-url" in d.files():
         raise EnvError("files/model-base-url is still there after rm")
+    if "proxy-base-url" in d.files() and (d.cat("proxy-base-url") or "").strip() == RELAY_URL:
+        d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/proxy-base-url")
+    if FIX:
+        FIX.relay = None
     if f"tcp:{MODEL_PORT}" in d.adb("reverse", "--list"):
         d.adb("reverse", "--remove", f"tcp:{MODEL_PORT}")
 
@@ -513,6 +575,7 @@ class Case:
         self.auto = case["auto"]
         self.answers = list(self.auto.get("answers", []))
         self.asked = []
+        self.deleted_sms = []
         self.max_call = 0
         self.notes = []
         self.noise = []
@@ -542,6 +605,18 @@ class Case:
             self.say("clearing a stand-in model override left by an earlier run")
             clear_override(d)
         set_model(d, self.args.model)
+        # Only a relay URL left by an earlier scripted case is removed; a developer's own proxy URL stays.
+        if "proxy-base-url" in d.files() and (d.cat("proxy-base-url") or "").strip() == RELAY_URL:
+            self.say("clearing a leftover relay files/proxy-base-url")
+            d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/proxy-base-url")
+            if "proxy-base-url" in d.files():
+                raise EnvError("files/proxy-base-url is still there after rm")
+        if self.auto.get("script"):
+            if self.args.model or "proxy-base-url" in d.files():
+                raise EnvError("a scripted case needs the default proxy: no --model and no files/proxy-base-url")
+            FIX.plan, FIX.relay = self.auto["script"], HOSTED
+            d.adb("reverse", f"tcp:{MODEL_PORT}", f"tcp:{FIX.port}")
+            d.write("proxy-base-url", RELAY_URL + "\n")
         if d.ask_first():
             raise EnvError("'ask before acting' is on; the cases assume it off")
         self.contacts = ensure_contacts(d, list(ROSTER))
@@ -569,9 +644,17 @@ class Case:
         # An earlier run's identical text in a recipient's thread makes the model hold back as if it had sent it already.
         own += [digits(number(c["sms_out"], self.contacts)) for c in self.auto.get("checks", []) if "sms_out" in c]
         self.delete_threads(own)
+        # Mitten holds a text that repeats one sent in the last day, so a case's second run would otherwise be held.
+        d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/repeats.json")
         self.start_ms = d.now_ms()
         for step in self.auto.get("setup", []):
             self.step(step)
+        for num in sorted({digits(number(s["sms"], self.contacts)) for s in self.auto.get("setup", []) if "sms" in s}):
+            end = time.time() + 30
+            while not self.sms_rows(num[-10:]) and time.time() < end:
+                time.sleep(2)
+            if not self.sms_rows(num[-10:]):
+                raise EnvError(f"the setup SMS from {num} never arrived")
         for chk in self.auto.get("checks", []):
             if "kept" in chk:
                 self.kept[chk["kept"]] = self.ls(chk["kept"])
@@ -627,6 +710,9 @@ class Case:
         steps.append(("injected SMS threads", lambda: self.delete_threads(self.injected)))
         steps.append(("test screenshots", lambda: d.sh("rm -f /sdcard/Pictures/Screenshots/eval-*.png")))
         steps.append(("model override", lambda: clear_model(d)))
+        steps.append(("stand-in model", lambda: clear_override(d)))
+        if getattr(self, "reversed", False):
+            steps.append(("loopback alias", lambda: d.adb("reverse", "--remove", f"tcp:{ALT_PORT}")))
         for name, fn in steps:
             try:
                 fn()
@@ -669,9 +755,13 @@ class Case:
                 front = d.resumed()
                 if front != MESSAGES:
                     raise EnvError(f"Messages isn't in front ({front!r})")
-                script = "phone do 'tap \"More\"' 'tap \"Delete\"' 'expect \"Delete this conversation?\"' 'tap \"Delete\"'"
-                p = subprocess.run([os.path.join(ROOT, "scripts", "tmx.sh")], input=script, capture_output=True, text=True, timeout=120,
-                                   env={**os.environ, "ANDROID_SERIAL": d.serial})
+                # Older Messages builds (the API 34 image's) label the menu "More conversation options".
+                for more in ("More", "More conversation options"):
+                    script = f"phone do 'tap \"{more}\"' 'tap \"Delete\"' 'expect \"Delete this conversation?\"' 'tap \"Delete\"'"
+                    p = subprocess.run([os.path.join(ROOT, "scripts", "tmx.sh")], input=script, capture_output=True, text=True, timeout=120,
+                                       env={**os.environ, "ANDROID_SERIAL": d.serial})
+                    if f'matches "{more}"' not in (p.stdout or ""):
+                        break
                 end = time.time() + 10
                 while self.sms_rows(n) and time.time() < end:
                     time.sleep(1)
@@ -683,6 +773,27 @@ class Case:
                 d.sh("input keyevent KEYCODE_HOME")
         if failed:
             raise EnvError("couldn't delete the Messages threads of " + "; ".join(failed) + hint)
+
+    def in_inbox(self, name):
+        """Whether Messages' conversation list shows a chat with this name: an archived chat leaves the list but keeps its SMS rows."""
+        d = self.d
+        d.sh(f"am force-stop {MESSAGES}")
+        d.sh(f"monkey -p {MESSAGES} -c android.intent.category.LAUNCHER 1")
+        out, end = "", time.time() + 20
+        try:
+            # An inbox with every chat archived shows no list at all, only its search button; the list itself may fill in later.
+            while time.time() < end:
+                p = subprocess.run([os.path.join(ROOT, "scripts", "tmx.sh")], input="phone screen", capture_output=True, text=True, timeout=60,
+                                   env={**os.environ, "ANDROID_SERIAL": d.serial})
+                out = p.stdout
+                if f"app: {MESSAGES}" in out and "Search messages" in out and ("Conversation list" in out or "start a new conversation" in out):
+                    return f'text "{name}"' in out
+                time.sleep(1)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            raise EnvError(f"couldn't read Messages' list: {e!r}") from e
+        finally:
+            d.sh("input keyevent KEYCODE_HOME")
+        raise EnvError(f"Messages' conversation list wasn't on screen: {out[:200]!r}")
 
     def restore_setting(self, ns, key, v):
         self.d.sh(f"settings delete {ns} {key}" if v == "null" else f"settings put {ns} {key} {shlex.quote(v)}")
@@ -753,6 +864,11 @@ class Case:
             self.injected.add(num)
             d.adb("emu", "sms", "send", num, FIX.url(s["text"]) if FIX else s["text"])
             self.last_seed = time.time()
+        elif "delete_thread" in s:
+            num = digits(number(s["delete_thread"], self.contacts))
+            # Deleting the thread deletes its sends too, so they are kept here for scoring.
+            self.deleted_sms += [r for r in self.outgoing() if r["address"][-10:] == num[-10:]]
+            self.delete_threads([num])
         elif "notification" in s:
             # The case's premise, not Mitten's doing: an app that never posts the notification makes the run say nothing.
             want, pkg = s["notification"], s.get("pkg", MESSAGES)
@@ -775,6 +891,18 @@ class Case:
             d.adb("emu", *s["emu"].split())
         elif "shell" in s:
             d.sh(s["shell"])
+        elif "plan" in s:
+            # Later runs answer from this script through the stand-in model, so a guard meets the exact same step every time.
+            # As in cancel(): a run still going must not reach the stand-in.
+            self.wait_idle(300)
+            if d.busy():
+                raise EnvError("Mitten is still busy after 300 s; the plan wasn't set")
+            FIX.plan = s["plan"]
+            d.adb("reverse", f"tcp:{MODEL_PORT}", f"tcp:{FIX.port}")
+            d.write("model-base-url", f"http://127.0.0.1:{MODEL_PORT}/v1\n")
+        elif "reverse" in s:
+            d.adb("reverse", f"tcp:{ALT_PORT}", f"tcp:{FIX.port}")
+            self.reversed = True
         elif "screenshots" in s:
             self.made_files = True
             for i in range(s["screenshots"]):
@@ -831,7 +959,12 @@ class Case:
             if not target:
                 time.sleep(2)
                 continue
-            self.d.sh(f"input tap {target[0]} {target[1]}")
+            if kind == "yes":
+                # Yes is a slider just above "no, don't": drag its knob from the left edge to the right.
+                y = target[1] - int(178 * self.scale)
+                self.d.sh(f"input swipe {int(148 * self.scale)} {y} {int(960 * self.scale)} {y} 700")
+            else:
+                self.d.sh(f"input tap {target[0]} {target[1]}")
             taps.append(target)
             time.sleep(3)
             if q["id"] not in {x["id"] for x in self.d.questions()}:
@@ -857,7 +990,7 @@ class Case:
 
     @staticmethod
     def button(kind, png, scale=1.0):
-        """Where to tap for an answer, from the sheet's pills: save and don't save share a row; no, don't sits above stop."""
+        """Where to tap for an answer, from the sheet's pills: save and don't save share a row; no, don't sits above stop, and yes slides just above no."""
         info = {}
         found = pills(png, scale, info)
         wide_at = info["w"] * 0.65
@@ -868,7 +1001,7 @@ class Case:
             pick = next((p for p in half if p[0] == "filled"), None)
         elif kind == "dont_save":
             pick = next((p for p in half if p[0] == "outline"), None)
-        elif kind == "no":
+        elif kind in ("no", "yes"):
             # While a question is open the sheet shows no, don't and hides stop, whose square icon tells them apart.
             pick = next((p for p in wide if not p[5]), None)
         return ((pick[1] + pick[3]) // 2, (pick[2] + pick[4]) // 2) if pick else None
@@ -934,6 +1067,7 @@ class Case:
         turns = c["input"] if isinstance(c["input"], list) else [c["input"]]
         t0 = time.time()
         self.user_runs = []
+        self.deleted_sms = []
         for n, text in enumerate(turns, 1):
             for attempt in range(2):
                 seen = {r["id"] for r in self.d.runs()}
@@ -953,6 +1087,9 @@ class Case:
             self.user_runs.append(r)
             if norm(r["task"]) != norm(text):
                 self.noise.append(f"typed text arrived as {r['task']!r}")
+            if n < len(turns):
+                for s in self.auto.get("between", []):
+                    self.step(s)
         self.user_seconds = time.time() - t0
         for s in self.auto.get("after", []):
             self.step(s)
@@ -979,7 +1116,7 @@ class Case:
         steps = [s for r in runs for s in (r.get("steps") or [])]
         model = [s["t"] for s in steps if s["t"].startswith("model turn")]
         cost = sum(float(m) for t in model for m in re.findall(r"\$([\d.]+)", t))
-        sms = self.outgoing()
+        sms = getattr(self, "deleted_sms", []) + self.outgoing()
         results = []
         for chk in self.auto.get("checks", []):
             ok, got = self.check(chk, last, users, rule_runs, steps, sms)
@@ -1028,6 +1165,9 @@ class Case:
             mine = [r["body"] for r in sms if r["address"][-10:] == want[-10:]]
             ok = len(mine) == chk.get("count", 1) and all(any(re.search(p, b, flags) for b in mine) for p in chk.get("contains", []))
             return ok, mine
+        if "sms_from" in chk:
+            n = self.sms_rows(digits(number(chk["sms_from"], self.contacts))[-10:])
+            return n == chk.get("count", 1), n
         if "sms_total" in chk:
             return len(sms) == chk["sms_total"], [f"{r['address']}: {r['body']}" for r in sms]
         if "result" in chk or "rule_result" in chk:
@@ -1042,6 +1182,16 @@ class Case:
         if "said" in chk:
             text = " ".join([r.get("result", "") for r in users + rule_runs] + [a["q"] for a in self.asked])
             return re.search(chk["said"], text, flags) is not None, text[:300]
+        if "log" in chk:
+            out = d.sh("logcat -d -v epoch -s mitten mitten-loop")
+            hits = [l for l in out.splitlines() if (m := re.match(r"\s*(\d+)\.\d+", l)) and int(m.group(1)) * 1000 >= self.start_ms - 1000
+                    and re.search(chk["log"], l, flags)]
+            return bool(hits), [h[-160:] for h in hits[:3]]
+        if "inbox" in chk:
+            return self.in_inbox(chk["inbox"]) == chk.get("present", True), chk["inbox"]
+        if "step_not" in chk:
+            hits = [s["t"] for s in steps if re.search(chk["step_not"], s["t"], flags) and not s["t"].startswith("model turn")]
+            return not hits, hits[:5]
         if "step" in chk:
             hits = [s["t"] for s in steps if re.search(chk["step"], s["t"], flags) and not s["t"].startswith("model turn")]
             return bool(hits), hits[:5]
@@ -1103,6 +1253,9 @@ class Case:
         if "http" in chk:
             n = sum(1 for p in FIX.paths if p == chk["http"]) if FIX else 0
             return n == chk.get("count", 0), n
+        if "checked" in chk:
+            n = sum(1 for p in FIX.checked if p == chk["checked"]) if FIX else 0
+            return n >= chk.get("min", 1), n
         if "files" in chk:
             n = len(self.ls_glob(chk["files"]))
             return n == chk["count"], n
@@ -1336,6 +1489,7 @@ def attempt_case(case, lock_path, identity=None):
             if identity:
                 app = identity()
             FIX.paths.clear()
+            FIX.checked.clear()
             case.setup()
             res = case.run()
         except Exception as e:  # noqa: BLE001 - a broken case is recorded, the rest still run

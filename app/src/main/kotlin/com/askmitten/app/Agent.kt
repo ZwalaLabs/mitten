@@ -55,6 +55,10 @@ object Agent {
     private const val ID_CONSENT = 11
     private const val HALT_MS = 40_000L
     private const val SENDS_WAIT_MS = 15_000L
+    private const val UNLOCK_MS = 60_000L
+    private const val MAX_SEEN = 300
+    private const val MAX_SEEN_KEPT = 4_000
+    private const val MAX_SEEN_TEXTS = 40
     private const val TYPING_MS = 15_000L
     private const val TYPING_MAX_MS = 60_000L
     private val KILL_RETRIES_MS = longArrayOf(3_000L, 20_000L)
@@ -253,6 +257,83 @@ object Agent {
         kotlin.concurrent.thread(name = "mitten-sends", isDaemon = true) { f.run() }
     }
 
+    // The plain `phone ask` and `phone ask delete` questions the user said yes to in this run, word for word, for the change check.
+    @Volatile
+    var approved: List<String> = emptyList()
+        private set
+
+    // The check's earlier answers since the user last said anything, so a confirm after a go reads as the same change and a back
+    // off isn't asked again until something changed; context for the check, never a pass.
+    @Volatile
+    private var checked: List<String> = emptyList()
+
+    @Volatile
+    private var checkedFor = ""
+
+    // Where no check can answer: the change tap just refused, which `phone ask change` asks about, and the one tap of it a yes
+    // unlocks. Any other step drops the refusal; a check that answers, or a minute, drops the unlock.
+    private class Refused(val key: String, val control: String, val app: String)
+
+    @Volatile
+    private var refusedChange: Refused? = null
+
+    @Volatile
+    private var unlockedChange: Pair<String, Long>? = null
+
+    fun refuseChange(key: String, control: String, app: String) {
+        if (running) refusedChange = Refused(key, control, app)
+    }
+
+    fun refusedTap(): Pair<String, String>? = refusedChange?.takeIf { running }?.let { it.control to it.app }
+
+    fun dropChangeRefusal() {
+        refusedChange = null
+    }
+
+    @Synchronized
+    fun unlockChange() {
+        unlockedChange = refusedChange?.takeIf { running }?.let { it.key to SystemClock.elapsedRealtime() }
+        refusedChange = null
+    }
+
+    @Synchronized
+    fun takeUnlock(key: String): Boolean {
+        val u = unlockedChange
+        unlockedChange = null
+        return running && u != null && u.first == key && SystemClock.elapsedRealtime() - u.second < UNLOCK_MS
+    }
+
+    // Each tap that may change something is judged with its own target; null when the check couldn't answer in time or the user stopped.
+    fun checkChange(ctx: Context, control: String, around: String): Changes.Verdict? {
+        if (!running || halted()) return null
+        val words = userWords
+        val yes = approved
+        val src = source
+        val id = runId
+        val key = "$words\n${yes.size}"
+        val before = if (checkedFor == key) checked else emptyList()
+        val f = java.util.concurrent.FutureTask {
+            Changes.judge(ctx, control, around, words, yes, before, src)?.also { v ->
+                if (runId == id) {
+                    unlockedChange = null
+                    checked = (before + "${Changes.quoted(control)}: ${v.say.name.lowercase().replace('_', ' ')} - ${Changes.quoted(v.reason)}").takeLast(4)
+                    checkedFor = key
+                }
+            }
+        }
+        kotlin.concurrent.thread(name = "mitten-changes", isDaemon = true) { f.run() }
+        val until = SystemClock.elapsedRealtime() + SENDS_WAIT_MS
+        while (!halted() && SystemClock.elapsedRealtime() < until) {
+            try {
+                return f.get(250, TimeUnit.MILLISECONDS)
+            } catch (_: java.util.concurrent.TimeoutException) {
+            } catch (_: Exception) {
+                return null
+            }
+        }
+        return null
+    }
+
     // A send was refused in this run, so its answer ends by saying nothing went out, whatever the model says.
     @Volatile
     private var draftKept = false
@@ -324,6 +405,76 @@ object Agent {
 
     fun sentBefore(key: String) = running && key in sent
 
+    // A message a task the user started left typed and unsent, so the next task they start can answer it. In memory, the last one only.
+    // asked: the answer that quoted it and asked the user something, which the approval check reads; null once anything else was shown.
+    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val asked: String? = null)
+
+    private const val DRAFT_MS = 10 * 60_000L
+
+    private fun asksAbout(answer: String, text: String): Boolean {
+        fun norm(s: String) = s.replace('\u2019', '\'').replace(Regex("\\s+"), " ").trim().lowercase()
+        val t = norm(text)
+        return t.isNotEmpty() && Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(t) + "(?![\\p{L}\\p{N}])").containsMatchIn(norm(answer)) &&
+            answer.trim().lastOrNull() in setOf('?', '\uFF1F', '\u061F')
+    }
+
+    @Volatile
+    private var typedDraft: Draft? = null
+
+    @Volatile
+    private var lastDraft: Draft? = null
+
+    // The draft this run was handed, and the model check's verdict on whether the user's words approve sending it.
+    @Volatile
+    var draft: Draft? = null
+        private set
+
+    @Volatile
+    private var draftOk: java.util.concurrent.Future<Boolean?>? = null
+
+    // A send went out in the handed draft's chat this run.
+    @Volatile
+    private var draftSent = false
+
+    fun typedMessage(text: String, pkg: String, chat: String, who: String) {
+        if (running && inApp && source == RunSource.USER && text.isNotBlank() && chat.isNotBlank()) typedDraft = Draft(text, pkg, chat, who)
+    }
+
+    // A draft made by an intent (sms_body, a mailto body) is never typed; the loop offers the compose box it ends on instead.
+    fun offerDraft(text: String, pkg: String, chat: String, who: String) {
+        if (typedDraft == null && wroteIt(text)) typedMessage(text, pkg, chat, who)
+    }
+
+    // A timeout, a failed check or a Stop doesn't approve.
+    private const val DRAFT_CHECK_MS = 12_000L
+
+    // The opening waits this long for the verdict, so its note can say whether the user's words read as a yes.
+    private const val DRAFT_NOTE_MS = 2_000L
+
+    private fun draftVerdict(until: Long): Boolean? {
+        val d = draft ?: return null
+        val f = draftOk ?: return null
+        while (!halted() && SystemClock.elapsedRealtime() < until) {
+            try {
+                return f.get(250, TimeUnit.MILLISECONDS).takeIf { draftOk === f && draft === d }
+            } catch (_: java.util.concurrent.TimeoutException) {
+            } catch (_: Exception) {
+                return null
+            }
+        }
+        return if (!halted() && f.isDone && draftOk === f && draft === d) runCatching { f.get() }.getOrNull() else null
+    }
+
+    // For the run's first message: true or false once the check answered, null if it hasn't within DRAFT_NOTE_MS or there's none.
+    fun draftVerdict() = draftVerdict(SystemClock.elapsedRealtime() + DRAFT_NOTE_MS)
+
+    // One yes covers one send in the draft's chat, and only when every message field holds the draft's own words.
+    fun draftApproved(pkg: String?, chat: String, boxes: List<String>): Boolean {
+        val d = draft ?: return false
+        if (!running || draftSent || d.pkg != pkg || chat.isBlank() || d.chat != chat || boxes.isEmpty() || boxes.any { !Gate.ownWords(it, listOf(d.text)) }) return false
+        return draftVerdict(SystemClock.elapsedRealtime() + DRAFT_CHECK_MS) == true
+    }
+
     // Text this run typed or put in an intent; a message box holding anything else isn't this run's message.
     private val wrote: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -349,26 +500,67 @@ object Agent {
     fun noteSend(key: String?) {
         if (!running) return
         sends++
-        if (key != null) sent.add(key)
+        if (key == null) return
+        sent.add(key)
+        val (pkg, chat) = key.split('\u0000').let { it[0] to it.getOrElse(1) { "" } }
+        if (typedDraft?.let { it.pkg == pkg && it.chat == chat } == true) typedDraft = null
+        if (draft?.let { it.pkg == pkg && it.chat == chat } == true) draftSent = true
+        app?.let { Repeats.note(it, key, savedOrigin(), prompt.takeIf { savedOrigin() != null }) }
     }
 
-    // Until a run reads someone else's words (a rule's notification, `phone notifs`, or any screen but a few of the phone's
-    // own), every link it opens is its own lookup. After that, a link opens without a question only when it is a search or
-    // Wikipedia address or its host is one the user typed for this run: in the task they typed or said (a rule's or
-    // routine's own task) or words added mid-run. Anything else needs a yes, keyed by Gate.approvalKey; a yes to a link
-    // whose address can't be seen is used up by one tap.
+    // The routine, one-time task or rule behind this run, whose own earlier firings may send the same text again.
+    fun savedOrigin() = origin?.takeIf { it.startsWith(Scheduler.ORIGIN) || it.startsWith(Rules.ORIGIN) }
+
+    // Sends the user said yes to repeating, by sendKey, in this run.
+    private val repeatOk: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    fun approveRepeat(key: String) {
+        if (!running) return
+        repeatOk.add(key)
+        // An approved send is a send again, so the answer's claim of one is checked as usual.
+        repeatHeld = false
+    }
+
+    // A send was held as a repeat in this run, so its answer saying the text went earlier isn't a false claim of a send.
+    @Volatile
+    var repeatHeld = false
+        private set
+
+    fun heldRepeat() {
+        if (running) repeatHeld = true
+    }
+
+    // The model's verdict on whether the user's own words ask for this same text again, by sendKey, judged once per run.
+    private val resendVerdicts = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    // A timeout or a failed check reads as no, so the user is asked.
+    fun resendAsked(key: String): Boolean {
+        val ctx = app ?: return false
+        if (!running || source != RunSource.USER) return false
+        resendVerdicts[key]?.let { return it }
+        val id = runId
+        val f = java.util.concurrent.FutureTask<Boolean?> { Sends.again(ctx, userWords, source) }
+        kotlin.concurrent.thread(name = "mitten-resend", isDaemon = true) { f.run() }
+        val v = runCatching { f.get(RESEND_CHECK_S, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() == true
+        if (runId == id) resendVerdicts[key] = v
+        return v && running && runId == id
+    }
+
+    // The check runs while the send waits, inside the screen lock, so it gets a short bound.
+    private const val RESEND_CHECK_S = 12L
+
+    // How long ago an earlier run made this same send (Gate.repeatOf), unless the user said yes to it again in this run.
+    fun repeatAgo(key: String): Long? {
+        val ctx = app
+        if (!running || ctx == null || key in repeatOk) return null
+        val at = Repeats.of(ctx, key, savedOrigin(), prompt) ?: return null
+        return System.currentTimeMillis() - at
+    }
+
+    // The user's words for this run: the task they typed or said (a rule's or routine's own task) and words added mid-run.
     @Volatile
     var userWords = ""
         private set
-
-    @Volatile
-    private var linksOk: Set<String> = emptySet()
-
-    // Hosts of links in someone else's words this run met, only to word the question "from a message".
-    private val messageHosts: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
-    // What links with no visible address claimed to be, by key, so `phone ask link` can word their question honestly.
-    private val claims = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     // One-time codes this run read in a notification or on the screen, each with the words its reply shows in their place.
     private val seenCodes = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -390,17 +582,44 @@ object Agent {
         return if (parts.size >= 3 && title.isNotEmpty() && title.none { it.isDigit() }) "the ${title.take(40)} notification" else parts[0].substringAfter(' ')
     }
 
-    fun sawMessageText(text: CharSequence?) {
-        if (running && !text.isNullOrEmpty()) {
-            Gate.links(text.toString()).mapNotNullTo(messageHosts) { Gate.looseHost(it) }
-            linkedWords.addAll(Gate.composeLinkWords(text.toString()))
+    // Recent texts with links in them that this run read in someone else's words, each with where it was, so the link check
+    // can say where a link came from.
+    private val seenTexts = java.util.concurrent.ConcurrentLinkedDeque<Pair<String, String>>()
+
+    fun sawMessageText(text: CharSequence?, where: String) {
+        if (!running || text.isNullOrEmpty()) return
+        val t = text.toString()
+        linkedWords.addAll(Gate.composeLinkWords(t))
+        if (!Regex("[\\p{L}\\p{N}]\\.[\\p{L}]{2,}").containsMatchIn(t)) return
+        val item = where to t.replace(Regex("\\s+"), " ").trim().take(MAX_SEEN_KEPT)
+        if (seenTexts.peekLast() == item) return
+        seenTexts.addLast(item)
+        while (seenTexts.size > MAX_SEEN_TEXTS) seenTexts.pollFirst()
+    }
+
+    // `phone notifs` lines, "HH:mm App | title | text": each kept on its own, under its app and title, so a link is tied to its sender.
+    fun sawNotifications(list: String) {
+        for (line in list.lines()) {
+            val parts = line.split(" | ")
+            if (parts.size < 3) continue
+            sawMessageText(parts.drop(2).joinToString(" | "), "a notification from ${parts[0].substringAfter(' ')}, titled ${Links.quoted(parts[1].take(80))}")
         }
     }
 
-    fun fromMessage(url: String) = Gate.looseHost(url)?.let { it in messageHosts || it in NotifReader.linkHosts() } == true
+    // Where this run read a link to url's host, newest first, or null when it read none.
+    fun whereSeen(url: String?): String? {
+        val h = Links.host(url)?.removePrefix("www.") ?: return null
+        val hits = seenTexts.toList().asReversed().filter { it.second.contains(h, ignoreCase = true) }.take(2)
+        // The text is matched whole and only cut for the prompt, around the host, so a link late in a long message still counts.
+        return hits.takeIf { it.isNotEmpty() }?.joinToString("; ") { (where, text) ->
+            val at = text.indexOf(h, ignoreCase = true)
+            val from = (at - MAX_SEEN / 2).coerceIn(0, (text.length - MAX_SEEN).coerceAtLeast(0))
+            "$where: ${Links.quoted((if (from > 0) "…" else "") + text.substring(from, (from + MAX_SEEN).coerceAtMost(text.length)))}"
+        }
+    }
 
-    fun userNamed(url: String) = running && Gate.userNamed(url, userWords)
-
+    // Until a run reads someone else's words (a rule's notification, `phone notifs`, or any screen but a few of the phone's
+    // own), every link it opens is its own; after that each link goes through the link check first.
     @Volatile
     var sawThirdParty = false
         private set
@@ -409,24 +628,76 @@ object Agent {
         if (running) sawThirdParty = true
     }
 
-    fun mayOpen(url: String) = running && Gate.opensFreely(url, userWords, sawThirdParty)
+    // Links the user said yes to in this run, and the check's go verdicts, by address, so a retry isn't asked or checked again.
+    private val linksOk: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
-    fun noteClaim(key: String, text: String) {
-        if (running) claims[key] = text
+    fun linkOk(url: String) = running && url.trim() in linksOk
+
+    // Links the check said to back off from, with the user's words they were judged on, so retrying never re-rolls the verdict.
+    private val linksRefused: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    fun linkRefused(url: String) = running && "${url.trim()}\n$userWords" in linksRefused
+
+    fun refuseLinkForRun(url: String) {
+        if (running) linksRefused.add("${url.trim()}\n$userWords")
     }
 
-    fun claim(key: String): String? = claims[key]
-
-    @Synchronized
-    fun approveLink(run: Int, key: String) {
-        if (running && run == runId) linksOk = linksOk + key
+    fun allowLink(run: Int?, vararg urls: String?) {
+        if (running && (run == null || run == runId)) urls.filterNotNull().forEach { linksOk.add(it.trim()) }
     }
 
-    fun linkApproved(key: String) = running && key in linksOk
+    // The link a tap or typed address couldn't open without the user's yes, which `phone ask link` asks about.
+    class RefusedLink(val url: String, val question: String)
 
-    @Synchronized
-    fun useLink(key: String) {
-        if (key.startsWith("text:")) linksOk = linksOk - key
+    @Volatile
+    var refusedLink: RefusedLink? = null
+        private set
+
+    fun refuseLink(url: String, question: String) {
+        if (running) refusedLink = RefusedLink(url, question)
+    }
+
+    fun dropLinkRefusal() {
+        refusedLink = null
+    }
+
+    class LinkCheck(val verdict: Links.Verdict?, val page: Links.Page?, val ms: Long, val calls: Int = 0)
+
+    // Judges the address first with nothing requested, so a link it backs off from is never touched; otherwise follows it, and
+    // judges again only when it ends on another host or can't be followed. Bounded so a slow site or model can't hold the step;
+    // a null verdict couldn't answer.
+    fun checkLink(ctx: Context, url: String?, shown: String, how: String, near: String): LinkCheck {
+        val t0 = SystemClock.elapsedRealtime()
+        if (!running || halted()) return LinkCheck(null, null, 0)
+        val link = url ?: shown
+        val words = userWords
+        val yes = approved
+        val src = source
+        val seen = listOfNotNull(whereSeen(url ?: shown), near.takeIf { it.isNotBlank() }).joinToString("; ").ifEmpty { "not in a message this task read" }
+        val f = java.util.concurrent.FutureTask {
+            val first = Links.judge(ctx, Links.prompt(link, how, seen, Links.NOT_YET, words, yes), yes, src)
+            val start = Links.host(url)
+            if (first == null || first.say == Links.Say.BACK_OFF) return@FutureTask Triple(null, first, 1)
+            // An address with no host to follow can't be looked at, so a go on its words alone goes to the user.
+            if (start == null) return@FutureTask Triple(null, if (first.say == Links.Say.GO) Links.Verdict(Links.Say.ASK, first.basis, "the address has no host to follow") else first, 1)
+            val page = Links.fetch(url!!)
+            // A link into the local network is never requested, so there is nothing more for the check to see: the user decides.
+            if (page.local) return@FutureTask Triple(page, Links.Verdict(Links.Say.ASK, Links.Basis.PAGE, "it points into the local network"), 1)
+            if (page.error == null && Links.sameSite(page.hosts.lastOrNull(), start)) return@FutureTask Triple(page, first, 1)
+            Triple(page, Links.judge(ctx, Links.prompt(link, how, seen, Links.described(page), words, yes), yes, src), 2)
+        }
+        kotlin.concurrent.thread(name = "mitten-links", isDaemon = true) { f.run() }
+        val until = t0 + SENDS_WAIT_MS
+        while (!halted() && SystemClock.elapsedRealtime() < until) {
+            try {
+                val (page, v, calls) = f.get(250, TimeUnit.MILLISECONDS)
+                return LinkCheck(v, page, SystemClock.elapsedRealtime() - t0, calls)
+            } catch (_: java.util.concurrent.TimeoutException) {
+            } catch (_: Exception) {
+                break
+            }
+        }
+        return LinkCheck(null, null, SystemClock.elapsedRealtime() - t0)
     }
 
     // The user said no to, or didn't answer, a question in this run; its ending is then their choice, not a failure.
@@ -485,6 +756,8 @@ object Agent {
         if (!running || stopped || !inApp || !AgentLoop.add(runId, text)) return false
         if (voice) this.voice = true
         userWords += "\n$text"
+        // A yes judged on the first words can't stand once more arrive ("wait, no").
+        draftOk = null
         val s = "you added: “$text”"
         logId?.let { Runs.step(ctx.applicationContext, it, s, asked = true) }
         note(s, log = false)
@@ -842,21 +1115,28 @@ object Agent {
         outcome = null
         callOkUntil = 0L
         callTapAt = 0L
-        messageHosts.clear()
+        seenTexts.clear()
         seenCodes.clear()
-        claims.clear()
+        refusedLink = null
         sent.clear()
+        repeatOk.clear()
+        resendVerdicts.clear()
+        repeatHeld = false
         wrote.clear()
         typedIn.clear()
         linkedWords.clear()
         sends = 0
-        linksOk = emptySet()
+        linksOk.clear()
+        linksRefused.clear()
         replyJudge = null
         sending = null
         userWords = display
         // A rule's notifications sit in the prompt's fence, a retry's too, so the run has read them from the first step.
         sawThirdParty = prompt.contains("<notification")
-        Regex("<notification[^>]*>([\\s\\S]*?)</notification>").findAll(prompt).forEach { sawMessageText(it.groupValues[1]) }
+        Regex("<notification[^>]*>([\\s\\S]*?)</notification>").findAll(prompt).forEach { m ->
+            val app = Regex("app=\"([^\"]*)\"").find(m.value.substringBefore('>'))?.groupValues?.get(1)
+            m.groupValues[1].lines().filter { it.isNotBlank() }.forEach { sawMessageText(it, "the notification that started this task" + (app?.let { a -> " (from $a)" } ?: "")) }
+        }
         this.prompt = prompt
         this.origin = origin
         lastUnattended = unattended()
@@ -872,6 +1152,19 @@ object Agent {
         // Runs only queues the write, so this takes no lock the scheduler could be holding.
         this.source = source
         draftKept = false
+        typedDraft = null
+        draft = lastDraft?.takeIf { loop && source == RunSource.USER && SystemClock.elapsedRealtime() - it.at < DRAFT_MS }
+        draftSent = false
+        draft?.let { Log.i("mitten", "carried a draft from the last task" + if (it.asked != null) ", asked about" else "") }
+        draftOk = draft?.let { d ->
+            val asked = d.asked ?: return@let null
+            java.util.concurrent.FutureTask<Boolean?> { Sends.approves(ctx, asked, d.text, display) }.also { kotlin.concurrent.thread(name = "mitten-draft", isDaemon = true) { it.run() } }
+        }
+        approved = emptyList()
+        checked = emptyList()
+        checkedFor = ""
+        refusedChange = null
+        unlockedChange = null
         replyHeld = false
         val saved = origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN)
         val rules = if (source == RunSource.RULE) Rules.behind(origin, display) else emptyList()
@@ -915,6 +1208,18 @@ object Agent {
             else -> null
         }
         val text = Memory.maskSeen(said, HashMap(seenCodes)) + (held?.let { "\n$it" } ?: "")
+        lastDraft = when {
+            // Any other answer shown since the draft's question ends it: "send it" after a rule's "reply to Amara ready" isn't about it.
+            source != RunSource.USER || !inApp -> null
+            stopped -> null
+            // A failed run keeps no half-made draft; the one it was handed survives only if this run's words were a yes to it and it didn't go.
+            failed -> draft?.takeIf { !draftSent && draftOk?.takeIf { it.isDone }?.let { f -> runCatching { f.get() }.getOrNull() } == true }
+            else -> typedDraft?.takeIf { !AgentLoop.saysSent(text) }?.let { Draft(it.text, it.pkg, it.chat, it.who, asked = text.takeIf { t -> asksAbout(t, it.text) }) }
+        }
+        typedDraft = null
+        draft = null
+        draftOk = null
+        draftSent = false
         val alone = unattended() && !watched
         val answered = !stopped && alone
         val asked = Features.SPEECH && (aloud || (watched && (voice || Prefs.speakAnswers(ctx) || (say && interactive))))
@@ -1205,7 +1510,7 @@ object Agent {
     fun live(key: String): Int = if (running && key.isNotEmpty() && java.security.MessageDigest.isEqual(key.toByteArray(), runKey.toByteArray())) runId else -1
 
     // kind names the question for analytics only: ask, call, delete, link, send, intent, save, change or rule.
-    fun ask(ctx: Context, asked: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null, kind: String = "ask"): String = synchronized(askLock) {
+    fun ask(ctx: Context, asked: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null, kind: String = "ask", approves: Boolean = false): String = synchronized(askLock) {
         val question = Memory.maskSeen(asked, HashMap(seenCodes))
         var log: String? = null
         val p = synchronized(this) {
@@ -1251,6 +1556,7 @@ object Agent {
         val q = question.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && it != "Allow?" }.joinToString(" · ")
         // A run that ended while this waited may already have started the next one, which must not get this answer.
         if (synchronized(this) { running && runId == run }) {
+            if (answer == "approved" && approves) approved = approved + q
             log?.let { Runs.step(ctx, it, "asked you: ${q.take(160)} · $said", asked = true) }
             note(said, log = false)
         }

@@ -205,8 +205,8 @@ object Endpoint {
 
     // One short request outside a run, for a rule's condition check: true for yes, false for no. It goes where runs go,
     // with the same token, so it counts against this install's daily allowance like any model turn.
-    fun yes(ctx: Context, prompt: List<String>): Boolean {
-        val word = said(ctx, prompt).trim().lowercase()
+    fun yes(ctx: Context, prompt: List<String>, source: RunSource = RunSource.RULE, what: String = "rule check"): Boolean {
+        val word = said(ctx, prompt, source = source, what = what).trim().lowercase()
         return when {
             word.startsWith("yes") -> true
             word.startsWith("no") -> false
@@ -216,7 +216,7 @@ object Endpoint {
 
     // The same short request, for a check that answers in a few words.
     // whole: an answer cut off at maxTokens throws, so a name cut short never counts as one.
-    fun said(ctx: Context, prompt: List<String>, maxTokens: Int = 5, source: RunSource = RunSource.RULE, whole: Boolean = false): String {
+    fun said(ctx: Context, prompt: List<String>, maxTokens: Int = 5, source: RunSource = RunSource.RULE, whole: Boolean = false, what: String = "rule check"): String {
         val ep = load(ctx)
         val body = Chat.verdict(prompt, ep.model, maxTokens).toString().toByteArray()
         // The check runs while the screen may be off; a short wake lock keeps the phone from dozing mid-request.
@@ -225,11 +225,11 @@ object Endpoint {
         try {
             val bearer = ep.bearer ?: token(ctx, ep)
             return try {
-                ask(ctx, ep, bearer, body, source, whole)
+                ask(ctx, ep, bearer, body, source, whole, what)
             } catch (e: Http) {
                 if (e.code != 401 || !ep.proxy || ep.bearer != null) throw e
-                Log.w(AgentLoop.TAG, "rule check: the proxy refused this install's token; getting a new one")
-                ask(ctx, ep, renew(ctx, ep, bearer), body, source, whole)
+                Log.w(AgentLoop.TAG, "$what: the proxy refused this install's token; getting a new one")
+                ask(ctx, ep, renew(ctx, ep, bearer), body, source, whole, what)
             }
         } finally {
             if (lock.isHeld) lock.release()
@@ -238,7 +238,7 @@ object Endpoint {
 
     // Opened like a model turn and not disconnected after a whole answer, so it reuses the warmed connection: a new
     // connection on a lossy link took this check 5–8 s while the proxy answered it in 0.3 s.
-    private fun ask(ctx: Context, ep: Config, bearer: String, body: ByteArray, source: RunSource, whole: Boolean): String {
+    private fun ask(ctx: Context, ep: Config, bearer: String, body: ByteArray, source: RunSource, whole: Boolean, what: String): String {
         val t0 = SystemClock.elapsedRealtime()
         val c = open(ctx, "${ep.base}/chat/completions")
         var ok = false
@@ -273,7 +273,7 @@ object Endpoint {
             val r = s.reply()
             val u = r.usage
             ok = true
-            Log.i(AgentLoop.TAG, "rule check · ${r.model ?: "?"} · ${r.provider ?: "?"} · connect $connected ms, all ${SystemClock.elapsedRealtime() - t0} ms · ${u?.prompt ?: "?"} in, ${u?.completion ?: "?"} out" +
+            Log.i(AgentLoop.TAG, "$what · ${r.model ?: "?"} · ${r.provider ?: "?"} · connect $connected ms, all ${SystemClock.elapsedRealtime() - t0} ms · ${u?.prompt ?: "?"} in, ${u?.completion ?: "?"} out" +
                 (u?.cost?.let { " · $" + "%.6f".format(java.util.Locale.ROOT, it) } ?: "") + " · said " + r.text.trim().lowercase().let { if (it.startsWith("yes")) "yes" else if (it.startsWith("no")) "no" else "other" } +
                 if (r.finish == "length") ", cut off" else "")
             if (whole && r.finish == "length") throw IOException("the check's answer was cut off")

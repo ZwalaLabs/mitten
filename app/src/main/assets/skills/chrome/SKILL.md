@@ -16,8 +16,6 @@ phone link https://en.wikipedia.org/wiki/Mitten
 phone link 'https://www.google.com/search?q=population+of+Lisbon'
 ```
 
-`phone link` opens these at once; once a task has read a message or another app, other links ask unless the user typed that site.
-
 ## Where things are
 
 - Bottom of every screen: the address bar as an `input` labelled with the current address, "New tab", "Switch or close tabs", "Customize and control Google Chrome".

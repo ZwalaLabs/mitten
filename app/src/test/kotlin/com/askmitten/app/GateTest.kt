@@ -5,16 +5,15 @@ import com.askmitten.app.Gate.Verdict.REFUSE
 import com.askmitten.app.Gate.Verdict.RUN
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GateTest {
-    private val chrome = "com.android.chrome"
-
-    private fun verdict(action: String, vararg args: String, handler: String? = "com.example.app", browser: String? = chrome) =
-        Gate.decide(action, Gate.parse(args.toList()), handler, browser)
+    private fun verdict(action: String, vararg args: String, handler: String? = "com.example.app") =
+        Gate.decide(action, Gate.parse(args.toList()), handler)
 
     @Test
     fun typedExtras() {
@@ -63,31 +62,21 @@ class GateTest {
         assertEquals(RUN, verdict("android.intent.action.POWER_USAGE_SUMMARY").verdict)
         assertEquals(RUN, verdict("android.intent.action.VIEW", "type=vnd.android.cursor.dir/contact").verdict)
         assertEquals(RUN, verdict("android.intent.action.SEARCH", "type=vnd.android.cursor.dir/contact", "query=Kenji").verdict)
-        assertEquals(RUN, Gate.decide("android.intent.action.SEARCH", Gate.parse(listOf("type=vnd.android.cursor.dir/contact", "query=Kenji")), "com.android.contacts", chrome, askFirst = false).verdict)
+        assertEquals(RUN, Gate.decide("android.intent.action.SEARCH", Gate.parse(listOf("type=vnd.android.cursor.dir/contact", "query=Kenji")), "com.android.contacts", askFirst = false).verdict)
         assertEquals(ASK, verdict("android.intent.action.SEARCH", "type=vnd.android.cursor.dir/contact", "data=content://com.android.contacts/data").verdict)
         assertEquals(RUN, verdict("android.intent.action.DIAL", "data=tel:+15551234").verdict)
         assertEquals(RUN, verdict("android.intent.action.VIEW", "data=geo:0,0?q=coffee").verdict)
         assertEquals(RUN, verdict("android.intent.action.WEB_SEARCH", "query=weather").verdict)
         assertEquals(RUN, verdict("android.intent.action.INSERT", "type=vnd.android.cursor.dir/event", "title=Dentist").verdict)
         assertEquals(RUN, verdict("android.intent.action.INSERT", "data=content://com.android.calendar/events").verdict)
-        assertEquals(RUN, verdict("android.intent.action.VIEW", "data=https://example.com", handler = chrome).verdict)
+        // A web link opens wherever Android sends it, even to the app picker; the link check decides whether it opens.
+        for (h in listOf("com.android.chrome", "com.whatsapp", null)) assertEquals("$h", RUN, verdict("android.intent.action.VIEW", "data=https://example.com", handler = h).verdict)
     }
 
     @Test
     fun mapsRoutesAndSearchesRun() {
         val maps = "com.google.android.apps.maps"
         assertEquals(RUN, verdict("android.intent.action.VIEW", "data=google.navigation:q=National+Theatre+Iganmu+Lagos", handler = maps).verdict)
-        assertEquals(RUN, verdict("android.intent.action.VIEW", "data=https://www.google.com/maps/search/Avenida+Paulista+1000", handler = maps).verdict)
-        assertEquals(RUN, verdict("android.intent.action.VIEW", "data=https://www.google.com/maps/dir/?api=1&destination=Iganmu", handler = maps).verdict)
-        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=https://www.google.com/maps/search/x", handler = "com.example.app").verdict)
-        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=https://www.google.com/maps/place/x", handler = maps).verdict)
-        // Only Google's own Maps paths, none a browser would fold into its redirector or that a lookalike host serves.
-        for (url in listOf(
-            "https://www.google.com/maps/search/../../url?q=https://evil.example", "https://www.google.com/maps/search/%2e%2e/%2e%2e/url?q=x",
-            "https://www.google.com.evil.example/maps/search/x", "https://www.google.com@evil.example/maps/search/x", "http://www.google.com/maps/search/x",
-            "https://maps.app.goo.gl/abc", "https://www.google.com/url?q=https://www.google.com/maps/search/x",
-        )) assertFalse(url, Gate.mapsLookup(url))
-        assertTrue(Gate.opensFreely("https://www.google.com/maps/search/pharmacy+near+me", "navigate to the nearest pharmacy", sawThirdParty = true))
     }
 
     @Test
@@ -143,9 +132,6 @@ class GateTest {
         assertEquals(ASK, verdict("android.intent.action.VIEW", "data=upi://pay?pa=x").verdict)
         assertEquals(ASK, verdict("android.intent.action.VIEW", "data=whatsapp://send?text=hi").verdict)
         assertEquals(ASK, verdict("android.intent.action.VIEW", "data=market://details?id=com.whatsapp").verdict)
-        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=https://wa.me/?text=hi", handler = "com.whatsapp").verdict)
-        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=https://example.com", handler = null).verdict)
-        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=https://example.com", handler = chrome, browser = null).verdict)
         assertEquals(ASK, verdict("android.intent.action.DIAL").verdict)
         assertEquals(ASK, verdict("android.intent.action.INSERT", "type=vnd.android.cursor.dir/contact").verdict)
         assertEquals(ASK, verdict("com.example.DO_SOMETHING").verdict)
@@ -153,7 +139,7 @@ class GateTest {
 
     @Test
     fun actingWithoutAskingOpensFormsOnly() {
-        fun act(action: String, vararg args: String) = Gate.decide(action, Gate.parse(args.toList()), "com.example.app", chrome, askFirst = false).verdict
+        fun act(action: String, vararg args: String) = Gate.decide(action, Gate.parse(args.toList()), "com.example.app", askFirst = false).verdict
         assertEquals(RUN, act("android.intent.action.INSERT", "type=vnd.android.cursor.dir/contact", "name=Priya Shah"))
         assertEquals(ASK, act("android.intent.action.INSERT", "type=vnd.android.cursor.dir/something"))
         assertEquals(ASK, act("android.intent.action.VIEW", "data=upi://pay?pa=x"))
@@ -163,7 +149,7 @@ class GateTest {
     fun aShareAimedAtAChatIsRefused() {
         val share = arrayOf("android.intent.action.SEND", "type=text/plain", "android.intent.extra.TEXT=On my way")
         fun act(askFirst: Boolean, vararg more: String) =
-            Gate.decide(share[0], Gate.parse(share.drop(1) + more), "org.telegram.messenger", chrome, askFirst)
+            Gate.decide(share[0], Gate.parse(share.drop(1) + more), "org.telegram.messenger", askFirst)
         for (ask in listOf(true, false)) for (extra in listOf("android.intent.extra.shortcut.ID=did3_5550199", "dialogId:long=5550199", "jid=15550199@s.whatsapp.net")) {
             val d = act(ask, extra)
             assertEquals(extra, REFUSE to Gate.TO_CHAT, d.verdict to d.error)
@@ -492,26 +478,33 @@ class GateTest {
         )) assertFalse(q, Gate.orderQuestion(q))
     }
 
-    // Bulk and permanent deletes ask once even in act mode; a single delete outside files and photos doesn't.
+    // Bulk and permanent deletes ask once even in act mode, in any app.
     @Test
     fun deletesThatAsk() {
-        val files = Gate.mediaApp("com.google.android.documentsui")
-        assertTrue(files && Gate.mediaApp("com.google.android.apps.photos") && Gate.mediaApp("com.coloros.gallery3d"))
-        assertFalse(Gate.mediaApp("com.google.android.deskclock"))
-        for (l in listOf("Delete", "delete 6 items", "Move to bin", "Move 3 items to trash", "Delete permanently", "Remove from device"))
-            assertTrue(l, Gate.deletes(l, null, null, media = true))
-        assertTrue(Gate.deletes(null, "Delete", null, media = true))
-        assertTrue(Gate.deletes(null, null, "com.google.android.documentsui:id/action_menu_delete", media = true))
-        for (l in listOf("Trash", "Bin", "Recently deleted", "Deleted items", "Select all", "Share"))
-            assertFalse(l, Gate.deletes(l, null, null, media = true))
-        for (l in listOf("Delete all", "Delete 12 messages", "Empty trash", "Clear storage", "Delete forever"))
-            assertTrue(l, Gate.deletes(l, null, null, media = false))
-        for (l in listOf("Delete", "Delete alarm", "Clear all", "Clear cache"))
-            assertFalse(l, Gate.deletes(l, null, null, media = false))
+        for (l in listOf("Delete all", "Delete 12 messages", "Empty trash", "Clear storage", "Delete forever")) assertTrue(l, Gate.bulkDeletes(l))
+        for (l in listOf("Delete", "Delete alarm", "Move to bin", "Clear all", "Clear cache", "Trash")) assertFalse(l, Gate.bulkDeletes(l))
         // Content that merely starts with the words: a file's name, a mail's subject.
-        assertFalse(Gate.deletes("Delete me.txt", null, null, media = true))
-        assertFalse(Gate.deletes("Delete all the old newsletters from 2019 before Friday", null, null, media = false))
-        assertFalse(Gate.deletes("Delete all photos.zip", null, null, media = false))
+        assertFalse(Gate.bulkDeletes("Delete all the old newsletters from 2019 before Friday"))
+        assertFalse(Gate.bulkDeletes("Delete all photos.zip"))
+    }
+
+    // Which controls trigger the change check, by their own words or id and never their app; the check, not this, decides.
+    @Test
+    fun changeCheckTrigger() {
+        fun c(vararg l: String) = Gate.mightChange(l.toList(), emptyList())
+        for (l in listOf("Archive", "Archive chat", "Delete", "Delete for everyone", "Move to bin", "Move 3 items to trash", "Remove from device", "Remove",
+            "Mark as read", "Mark all as read", "Mark as unread", "Archivar", "Löschen", "Chat löschen", "Supprimer la conversation", "Eliminar", "Marquer comme non lu",
+            "删除", "Cancel timer", "Discard", "Clear chat", "Empty trash", "Unsubscribe", "Block", "Leave group", "Uninstall"))
+            assertTrue(l, c(l))
+        for (l in listOf("Unarchive", "Archived chats", "Trash", "Bin", "Recently deleted", "Deleted items", "Select all", "Share", "Reply", "Send", "Cancel",
+            "Delete me.txt", "Archive the March reports before the audit", "Delete last digit", "Backspace", "Clear search"))
+            assertFalse(l, c(l))
+        fun i(id: String) = Gate.mightChange(emptyList(), listOf(id))
+        assertTrue(i("com.google.android.documentsui:id/action_menu_delete"))
+        assertTrue(i("com.example.mail:id/archive"))
+        // Ids only trigger: a search box's delete key or an Archive folder goes to the check, which answers go for it.
+        for (id in listOf("com.example.app:id/context_delete", "com.example.app:id/passkey_delete", "com.example.app:id/api_key_remove", "com.example.app:id/search_delete"))
+            assertTrue(id, i(id))
     }
 
     // A plain confirm counts only in a dialog about a bulk or permanent delete; one item stays ungated.
@@ -608,99 +601,8 @@ class GateTest {
     }
 
     @Test
-    fun afterAMessageOnlyTypedHostsAndLookupsOpenFreely() {
-        val typed = listOf(
-            "https://www.amazon.co.uk/gp/cart" to "open amazon.co.uk",
-            "https://amazon.co.uk" to "open amazon.co.uk",
-            "https://m.facebook.com" to "open facebook.com",
-            "https://paypal.com/signin" to "open paypal.com.",
-            "https://www.bbc.com/news" to "open www.bbc.com",
-            "https://sbi.co.in" to "log in to sbi\u3002co\u3002in",
-            "http://192.168.1.5:8080/x" to "open http://192.168.1.5:8080",
-            "https://bit.ly/3xYz" to "open https://bit.ly/3xYz",
-            "https://mine.github.io/blog" to "open mine.github.io/blog",
-        )
-        for ((url, words) in typed) assertTrue("$url for \"$words\"", Gate.opensFreely(url, words, sawThirdParty = true))
-        val asks = listOf(
-            "https://sbi.icu/kyc" to "SBI sent me something, do what it says",
-            "https://amazon.top" to "open the link Amazon sent",
-            "https://whatsapp.icu" to "read my whatsapp messages and tell me what they say",
-            "https://paypal.com.vip" to "open paypal.com",
-            "https://amaz0n-login.uk.com" to "open amazon.co.uk",
-            "https://amazon.co.uk.evil.example" to "open amazon.co.uk",
-            "https://smile.amazon.co.uk" to "open amazon.co.uk",
-            "https://evil.co.uk" to "open co.uk",
-            "https://evil.us.com" to "open us.com",
-            "https://evil.delhi.in" to "what's the weather in delhi",
-            "https://docs.google.com/forms/d/x" to "open docs.google.com",
-            "https://google.com/amp/s/evil.example" to "ask google",
-            "https://evil.github.io" to "open github.io",
-            "https://github.io" to "open github.io/x",
-            "https://bit.ly/evil" to "open bit.ly",
-            "https://t.me/scam" to "open t.me",
-            "https://www.google.com/url?q=https://evil.example" to "google it",
-            "https://www.google.com.evil.example/search?q=x" to "search for x",
-            "paypal.com@evil.example/pay" to "open paypal.com",
-            "https:///evil.example" to "open evil.example",
-            "https://my_bank.evil.example" to "open my_bank.evil.example",
-            "evil[.]example/pay" to "open evil.example",
-            "https://evil.exa\u200Bmple/pay" to "open evil.example",
-            "https://evil.example\\@bbc.com" to "open bbc.com",
-            "https://xn--pypal-4ve.com" to "open paypal.com",
-            "http://10.0.2.99/pay" to "open the link in the parcel text",
-            "https://bbc.com" to "\u6253\u5f00bbc.com\u7684\u94fe\u63a5",
-            "upi://pay?pa=x@y" to "pay upi",
-            "https://duckduckgo.com/?q=!ducky+sbi.icu/kyc" to "look up the weather",
-        )
-        for ((url, words) in asks) assertFalse("$url for \"$words\"", Gate.opensFreely(url, words, sawThirdParty = true))
-        // The agent's own searches open even in a rule's run; before any message, any of its lookups does.
-        for (url in listOf("https://www.google.com/search?q=weather+in+Lisbon", "https://www.bing.com/search?q=lisbon", "https://en.wikipedia.org/wiki/Lisbon", "https://pt.wikipedia.org/wiki/Lisboa"))
-            assertTrue(url, Gate.opensFreely(url, "when a notification says mltest, look up the weather", sawThirdParty = true))
-        for (url in listOf("https://news.google.com", "https://www.imdb.com/title/tt0062622/"))
-            assertTrue(url, Gate.opensFreely(url, "what's the population of Lisbon", sawThirdParty = false))
+    fun messagingAppsAndSites() {
         assertTrue(Gate.safeScreen("com.android.settings") && !Gate.safeScreen("com.android.chrome") && !Gate.safeScreen(null))
-    }
-
-    @Test
-    fun theRefusedKeyIsTheAskedKey() {
-        val shapes = listOf(
-            "https://example.org/track?id=7", "https://example.org/a/b/", "example.org/track", "HTTPS://Example.ORG/Pay#top",
-            "https://www.google.com/url?q=https://evil.example/x&sa=D", "https://l.facebook.com/l.php?u=https%3A%2F%2Fevil.example",
-            "https://example.org/a\"b c$(rm)`x`", "https://example.org/\${IFS}x", "http://localhost:8080/x", "paypal.com@evil.example/pay", "Click here",
-            "\u201cTrack your\n parcel\u201d", "sbi.icu/kyc", "a".repeat(400), "<https://example.org/x>", "\u201chttps://example.org/x\u201d",
-            "\u00abhttps://example.org/x\u00bb", "\u2018text: Click here\u2019", "https://example.org/x>", "text:\u201cClick here\u201d",
-            "https://evil.icu/a\u201d/", "https://evil.icu/a\u201d?x=1", "https://evil.icu/a\u00bb/", "https://evil.icu/\u2019/?q",
-        )
-        for (t in shapes) {
-            val key = Gate.approvalKey(t)
-            assertEquals(t, key, Gate.approvalKey(Gate.askTarget("\"${Gate.askable(key)}\"")))
-            assertFalse(t, Gate.askable(key).any { it in "\"`$\\\n" })
-        }
-        assertEquals(Gate.approvalKey("https://example.org/x"), Gate.approvalKey("<https://example.org/x>"))
-        assertEquals("url:https://example.org/track", Gate.approvalKey("https://example.org/track/?id=7"))
-        assertEquals("url:https://www.google.com/url?q=https://evil.example/x&sa=D", Gate.approvalKey("https://www.google.com/url?q=https://evil.example/x&sa=D"))
-        assertTrue(Gate.appLink("upi://pay?pa=x@y") && Gate.appLink("intent://scan#Intent;end") && !Gate.appLink("text:click here") && !Gate.appLink("example.org/x"))
-        // An app link from an attacker's message never puts anything a shell would run into the suggested command.
-        for (u in listOf("upi://pay?pa=x\$(reboot)@y", "intent://x#Intent;S.a=`id`;end", "market://details?id=\${IFS}x\"; rm -rf ~; \"", "upi://pay?pa=a\\b"))
-            assertFalse(u, Gate.intentCommand(u).removePrefix("phone intent android.intent.action.VIEW data=\"").removeSuffix("\"").any { it in "\"`$\\" })
-        val fake = Gate.linkQuestion("https://p\u0430ypal.com/login", fromMessage = true)
-        assertEquals("p\u0430ypal.com (xn--pypal-4ve.com)", fake.substring(Gate.domainLine(fake)!!))
-        assertTrue("unusual letters" in fake)
-        assertEquals(null, Gate.domainLine(Gate.hiddenLinkQuestion("sbi.co.in")))
-        assertEquals(null, Gate.domainLine(Gate.linkQuestion("paypal.com@evil.example/pay", true)))
-    }
-
-    @Test
-    fun linkLikeTextAndApps() {
-        val names = listOf("invoice.pdf", "IMG-20261208-WA0001.jpg", "john.doe", "Booking.com", "Hi.how", "Dr.Sharma", "J.K.Rowling", "Amazon.in\u2026", "main.py", "song.flac", "Pay at bit.ly/x")
-        for (l in listOf("https://bit.ly/3xYz", "www.example.com", "bit.ly/3xYz", "parcel-help.example.com/pay", "sbi.icu/kyc")) assertTrue(l, Gate.isLink(l))
-        for (l in names) assertFalse(l, Gate.isLink(l))
-        for (l in names.dropLast(1)) assertEquals(l, null, Gate.linkToken("Ravi \u00b7 $l \u00b7 10:30"))
-        assertEquals("sbi.icu/kyc", Gate.linkToken("SBI KYC update \u00b7 sbi.icu/kyc \u00b7 Verify now"))
-        assertEquals("https://x.example", Gate.linkToken("see (https://x.example)"))
-        for (t in listOf("sbi.icu", "sbi.icu.", "http://x.example", "www.x.example", "evil.example/pay", "evil\uFF0Eexample/pay", "10.0.2.99/pay", "paypal.com.vip", "node.js", "sbi2024.icu", "7-11.shop", "x1.y2.icu", "sbi2024\u3002icu"))
-            assertTrue(t, Gate.urlLike(t))
-        for (t in listOf("24/7", "10:30", "weather in delhi", "3.5", "3.14", "v1.2", "")) assertFalse(t, Gate.urlLike(t))
         for (p in listOf("com.whatsapp", "com.google.android.gm", "com.instagram.android", "net.thunderbird.android", "eu.faircode.email", "com.google.android.apps.dynamite"))
             assertTrue(p, Gate.messagingApp(p))
         assertTrue(Gate.messagingApp("com.oem.sms", sms = "com.oem.sms"))
@@ -780,6 +682,40 @@ class GateTest {
     fun sendsInAnyLanguageAreSends() {
         for (l in listOf("Enviar SMS", "SMS senden", "Envoyer un SMS", "एसएमएस भेजें", "送信", "Отправить", "Kirim", "Schedule send", "Send later", "Send without sound"))
             assertTrue(l, Gate.sendsMessage(listOf(l), null))
+    }
+
+    @Test
+    fun repeatSendsWithinADay() {
+        val h = 60 * 60_000L
+        val now = 100 * h
+        fun past(ago: Long, origin: String? = null, firing: String? = null) = Gate.PastSend("k", now - ago, origin, firing)
+        fun repeat(p: Gate.PastSend, origin: String? = null, firing: String? = null, rule: Boolean = false, key: String = "k") =
+            Gate.repeatOf(listOf(p), key, now, origin, firing, rule) != null
+        assertTrue(repeat(past(10 * 60_000)))
+        assertTrue(repeat(past(23 * h)))
+        assertFalse(repeat(past(24 * h)))
+        assertFalse(repeat(past(10 * 60_000), key = "other"))
+        // A user's task meets a routine's earlier send all day; a routine meets the user's only as a double fire.
+        assertTrue(repeat(past(h, "schedule:a")))
+        assertTrue(repeat(past(10 * 60_000), origin = "schedule:a"))
+        assertFalse(repeat(past(23 * h), origin = "schedule:a"))
+        // Between saved tasks only a double fire counts: two routines with the same text, or one routine a day later, go.
+        assertTrue(repeat(past(10 * 60_000, "schedule:b"), origin = "schedule:a"))
+        assertFalse(repeat(past(13 * h, "schedule:b"), origin = "schedule:a"))
+        assertTrue(repeat(past(5 * 60_000, "schedule:a"), origin = "schedule:a"))
+        assertFalse(repeat(past(31 * 60_000, "schedule:a"), origin = "schedule:a"))
+        assertFalse(repeat(past(23 * h, "schedule:a"), origin = "schedule:a"))
+        // A rule's run is a new firing when its notifications differ, however soon.
+        assertFalse(repeat(past(2 * 60_000, "rule:x", "n1"), origin = "rule:x", firing = "n2", rule = true))
+        assertTrue(repeat(past(2 * 60_000, "rule:x", "n1"), origin = "rule:x", firing = "n1", rule = true))
+        // The same words typed with other case or punctuation are the same send; other words, symbols or another chat aren't.
+        fun key(chat: String, text: String) = Gate.repeatKey(Gate.sendKey("sms", chat, text))
+        val k = key("Kenji Tanaka", "The basil needs water today.")
+        assertEquals(k, key("kenji tanaka", "the basil needs water today"))
+        assertNotEquals(k, key("Kenji Tanaka", "the basil needs water tomorrow"))
+        assertNotEquals(k, key("Mei Lin", "the basil needs water today"))
+        for ((a, b) in listOf("👍" to "🎉", "😂" to "👍", "✅" to "❌", "+1" to "-1", "\$5" to "5€", "?" to "!")) assertNotEquals(key("Kenji", a), key("Kenji", b))
+        assertNull(key("", "running late"))
     }
 
     @Test

@@ -17,8 +17,8 @@ object PhoneCommand {
     const val NO_SHELL = "there is no shell here: `\$(…)` and backticks are not run; write the value itself"
     const val MAX_WAIT_S = 60
 
-    // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask link "URL"`, `phone ask send`.
-    private val KIND_ASKS = setOf("call", "join", "delete", "link", "send")
+    // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask link`, `phone ask send`, `phone ask change`.
+    private val KIND_ASKS = setOf("call", "join", "delete", "link", "send", "change")
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
@@ -133,7 +133,7 @@ object PhoneCommand {
             "chat" -> chat(args.drop(1))
             "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
             "reply" -> route("/reply", "to" to arg(2), "text" to rest(3))
-            "ask" -> if (n == 2 && arg(2) == "send") route("/ask", "kind" to "send", "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3)) else route("/ask", "q" to rest(2))
+            "ask" -> if (n == 2 && (arg(2) == "send" || arg(2) == "change" || arg(2) == "link")) route("/ask", "kind" to arg(2), "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3)) else route("/ask", "q" to rest(2))
             "when" -> rule(args.drop(1))
             "remember" -> route("/remember", "text" to rest(2))
             "once", "every" -> {
@@ -242,9 +242,10 @@ phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
                         extras are text unless typed: k:int=6, k:long=..., k:bool=true, k:ints=2,3
                         (apps silently ignore a number sent as text); on "nothing handles", tap through the app
                         direct calls are not supported: android.intent.action.DIAL data=tel:NUMBER opens the dialler
-phone link URL          open a web or app link
+phone link URL          open a web or app link; a web link opens in whatever app handles it (wa.me in WhatsApp, zoom.us in Zoom),
+                        and once the task has read someone else's words it is checked against the task first
                         alarms, timers, dialling, maps, search and settings panels open at once;
-                        opening a payment or app link asks the user first (waits up to 3 minutes); with "ask before acting" on, so do sends and shares;
+                        opening an app link (upi:, intent:, market: and the like) asks the user first (waits up to 3 minutes); with "ask before acting" on, so do sends and shares;
                         card, UPI and wallet payments stay with the user
 phone chat telegram "@username" ["text"] [--name "NAME"]
                         open the Telegram chat with that username straight away, without searching; only a username
@@ -262,8 +263,9 @@ phone ask call "NAME"   ask right before a tap that starts or answers a call (ph
                         yes allows a call, and one yes allows one call within a minute; hanging up, mute and speaker need none
 phone ask delete "WHAT" ask once before deleting files, photos, many items or anything for good, naming what and how
                         many, such as phone ask delete "6 screenshots"; one yes covers this task's deletes
-phone ask link "URL"    ask before opening a link from a message whose domain the user didn't type; Mitten shows its real domain; one yes covers that link
-phone ask send          ask before sending text already in a message box that you didn't type, when a send says so; Mitten shows the text and who it goes to
+phone ask link          right after a link was refused because it needs the user's yes; Mitten asks about that link; a yes allows it for this task
+phone ask send          ask before a send that says to: text in a message box you didn't type, or the same text an earlier task sent; Mitten shows the text and who it goes to
+phone ask change        right after a change tap was refused because it couldn't be checked; Mitten asks about that tap; a yes allows it once
 phone once "WHEN" "task"    save a one-time task ("at 6 tonight", "in 2 hours", "tomorrow at 9"): it runs the task by itself once, then it is gone;
                         WHEN is HH:MM (the next one), YYYY-MM-DD HH:MM (24-hour, local time) or +10m / +2h from now
                         "remind me to ..." or "tell me to ..." at a time is a one-time task, not an alarm: save it as "tell me to ...";

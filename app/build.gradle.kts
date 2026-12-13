@@ -73,7 +73,8 @@ android {
 
     defaultConfig {
         applicationId = "com.askmitten.app"
-        minSdk = 26
+        // 14 is the floor: the built-in shell's hidden screen (#57) needs 14's display focus flags.
+        minSdk = 34
         targetSdk = 34
         versionCode = versionParts[0] * 1_000_000 + versionParts[1] * 1_000 + versionParts[2]
         versionName = mittenVersion
@@ -130,3 +131,11 @@ dependencies {
     testImplementation("org.json:json:20240303")
 }
 
+
+// -Pmitten.minSdk=29 lowers the floor for the debug build only, for the Android 10 test phone; release variants never see it.
+val testMinSdk = (findProperty("mitten.minSdk") as String?)?.trim()?.ifEmpty { null }?.let { v ->
+    v.toIntOrNull()?.takeIf { it in 29..34 } ?: throw GradleException("mitten.minSdk must be 29 to 34, got '$v'")
+}
+androidComponents {
+    beforeVariants(selector().withBuildType("debug")) { variant -> testMinSdk?.let { variant.minSdk = it } }
+}
