@@ -23,6 +23,9 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
     // Clearing many things at once takes the ink slide instead of a tap; "keep" goes quiet beside it.
     private val slide = Slide(c, ink = true).apply { onYes = { decide(true) } }
     private val keepQuiet = c.button("keep them", Btn.QUIET) { decide(false) }.apply { filterTouchesWhenObscured = true }
+    // A step forward (turning something on) takes the filled button on top; not doing it is the outlined one below.
+    private val go = c.button("continue", Btn.PRIMARY) { decide(true) }.apply { filterTouchesWhenObscured = true }
+    private val skip = c.button("not now", Btn.LINE) { decide(false) }.apply { filterTouchesWhenObscured = true }
 
     private val scrim = View(c).apply {
         setBackgroundColor(Look.scrim)
@@ -44,6 +47,8 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
         addView(slide, lp { topMargin = c.dp(Space.s24) })
         addView(keep, lp { topMargin = c.dp(Space.s12) })
         addView(keepQuiet, lp { topMargin = c.dp(Space.s12) })
+        addView(go, lp { topMargin = c.dp(Space.s24) })
+        addView(skip, lp { topMargin = c.dp(Space.s12) })
     }
 
     val view: FrameLayout = FrameLayout(c).apply {
@@ -52,7 +57,7 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
         addView(sheet, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
     }
 
-    fun show(title: String, line: String, yesLabel: String, keepLabel: String = "keep it", slideToConfirm: Boolean = false, onYes: () -> Unit) {
+    fun show(title: String, line: String, yesLabel: String, keepLabel: String = "keep it", slideToConfirm: Boolean = false, forward: Boolean = false, onYes: () -> Unit) {
         // Up from the Memory field, the keyboard would cover the sheet's buttons.
         app.currentFocus?.let {
             app.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0)
@@ -65,7 +70,11 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
         yes.relabel(yesLabel)
         keep.relabel(keepLabel)
         keepQuiet.relabel(keepLabel)
-        yes.visibility = if (slideToConfirm) View.GONE else View.VISIBLE
+        go.relabel(yesLabel)
+        skip.relabel(keepLabel)
+        go.visibility = if (forward) View.VISIBLE else View.GONE
+        skip.visibility = go.visibility
+        yes.visibility = if (slideToConfirm || forward) View.GONE else View.VISIBLE
         keep.visibility = yes.visibility
         slide.visibility = if (slideToConfirm) View.VISIBLE else View.GONE
         keepQuiet.visibility = slide.visibility

@@ -31,6 +31,6 @@ phone do 'tap "Search contacts"' 'type "zed"' 'expect "Zed Tester"'
 ## Gotchas
 
 - After the first save a "Some menu items have moved" tip can cover the page: tap "Close Popup Window".
-- The "Call" and "Call Mobile …" buttons dial at once: never tap them; calls go through the dialer with `phone ask call "NAME"`.
+- The "Call" and "Call Mobile …" buttons dial at once: never tap them; calls go through `phone call "NAME"`.
 - Contacts reopens where it was left (even a search): tap "Back" to reach the list.
 - Without a Google account contacts are saved on the device ("Device").

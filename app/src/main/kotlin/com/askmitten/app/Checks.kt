@@ -18,7 +18,7 @@ import android.service.voice.VoiceInteractionService
 
 // What Mitten needs on this phone, each read the moment it is asked. Settings lists them; Home and the sheet name the first one off.
 object Checks {
-    enum class Id { SCREEN, POWER, MIC, ENGINE, READ_NOTIFS, BACKGROUND, EXACT, NOTIFS, SHORTCUT }
+    enum class Id { SCREEN, POWER, MIC, ENGINE, READ_NOTIFS, BACKGROUND, EXACT, NOTIFS, SHORTCUT, CONTACTS, CALLS }
     enum class State { ON, OFF, UNKNOWN }
 
     class Check(
@@ -43,14 +43,14 @@ object Checks {
 
     fun all(ctx: Context): List<Check> = listOfNotNull(
         screen(ctx), power(ctx), mic(ctx), engine(ctx),
-        readNotifs(ctx), background(ctx), exact(ctx), notifs(ctx), shortcut(ctx),
+        readNotifs(ctx), background(ctx), exact(ctx), notifs(ctx), shortcut(ctx), contacts(ctx), calls(ctx),
     )
 
     // The power button and the microphone are optional: the dock opens the sheet, and typing always works.
     // Exact timing is needed only for one-time tasks and routines, which can't be saved without it, so it is listed here.
     fun required(ctx: Context) = listOfNotNull(screen(ctx), engine(ctx), exact(ctx))
 
-    fun recommended(ctx: Context) = listOfNotNull(power(ctx), mic(ctx), readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx))
+    fun recommended(ctx: Context) = listOfNotNull(power(ctx), mic(ctx), readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx), contacts(ctx), calls(ctx))
 
     fun one(ctx: Context, id: Id): Check? = when (id) {
         Id.SCREEN -> screen(ctx)
@@ -62,6 +62,8 @@ object Checks {
         Id.EXACT -> exact(ctx)
         Id.NOTIFS -> notifs(ctx)
         Id.SHORTCUT -> shortcut(ctx)
+        Id.CONTACTS -> contacts(ctx)
+        Id.CALLS -> calls(ctx)
     }
 
     // The first required check that is surely off; a check that can't tell doesn't count.
@@ -277,6 +279,46 @@ object Checks {
                 val page = { open(a, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, a.packageName), appInfo(a)) }
                 // Android 13+ asks with its own prompt first; once that is used up, the app's notification page is the way.
                 if (Build.VERSION.SDK_INT >= 33) a.ask(Manifest.permission.POST_NOTIFICATIONS, page) else page()
+            },
+        )
+    }
+
+    // Mitten's own words come first, then Android's prompt: what is read and where it goes, which Android's prompt doesn't say.
+    private fun contacts(ctx: Context): Check {
+        val on = Contacts.allowed(ctx)
+        return Check(
+            Id.CONTACTS, false, if (on) State.ON else State.OFF, "find people in your contacts",
+            if (on) "on" else "so “text Kenji” finds Kenji's number", R.drawable.ic_person,
+            tag = "contacts are off",
+            button = "turn on",
+            fix = { a ->
+                a.confirm.show(
+                    "let me look up your contacts?",
+                    "when you name someone, like “text Kenji”, i look them up in the contacts on this phone. the names and numbers that match go " +
+                        "to the AI model with your task. i don't change your contacts.",
+                    "continue", "not now", forward = true,
+                ) { a.ask(Manifest.permission.READ_CONTACTS) }
+            },
+        )
+    }
+
+    // A tablet or a phone without calling has nothing to turn on.
+    private fun calls(ctx: Context): Check? {
+        if (!ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) return null
+        val on = ctx.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        return Check(
+            Id.CALLS, false, if (on) State.ON else State.OFF, "place calls",
+            if (on) "on" else "so “call Kenji” rings him straight away", R.drawable.ic_phone,
+            tag = "calls are off",
+            button = "turn on",
+            fix = { a ->
+                a.confirm.show(
+                    "let me place calls?",
+                    "when you ask me to call someone, i place the call myself, without the dialler. first i check the call against what you " +
+                        "asked, and ask you when it isn't clear. with “ask before acting” on, i ask you every time. for routines, one-time tasks and rules, i send you " +
+                        "a notification and call only when you press call now.",
+                    "continue", "not now", forward = true,
+                ) { a.ask(Manifest.permission.CALL_PHONE) }
             },
         )
     }

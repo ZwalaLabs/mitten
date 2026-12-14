@@ -116,8 +116,21 @@ class PhoneCommandTest {
     }
 
     @Test
+    fun callTakesTheWholeNameOrNumber() {
+        assertEquals(Call.Route("/call", listOf("who" to "Kenji Watanabe")), route("phone call \"Kenji Watanabe\""))
+        assertEquals(Call.Route("/call", listOf("who" to "+81 90 1234 5678")), route("phone call +81 90 1234 5678"))
+        assertEquals(Call.Route("/call", listOf("who" to "Amara Okafor", "app" to "WhatsApp")), route("phone call \"Amara Okafor\" --app WhatsApp"))
+        assertEquals(Call.Route("/call", listOf("who" to "Mei", "app" to "Telegram")), route("phone call --app Telegram Mei"))
+        assertEquals(
+            Call.Route("/chat", listOf("app" to "sms", "who" to "Mei Lin", "text" to "on my way", "name" to "")),
+            route("phone chat sms \"Mei Lin\" \"on my way\""),
+        )
+    }
+
+    @Test
     fun trailingWordsJoinWithSpacesAsBashDoes() {
         assertEquals(Call.Route("/open", listOf("app" to "Google Maps")), route("phone open Google Maps"))
+        assertEquals(Call.Route("/open", listOf("app" to "WA Business", "fresh" to "1")), route("phone open --fresh \"WA Business\""))
         assertEquals(Call.Route("/ask", listOf("q" to "Send the message to Kenji?")), route("phone ask \"Send the message to Kenji?\""))
         assertEquals(Call.Route("/ask", listOf("kind" to "delete", "who" to "6 screenshots")), route("phone ask delete \"6 screenshots\""))
         assertEquals(Call.Route("/ask", listOf("kind" to "link", "who" to "http://parcel-help.example.com/pay")), route("phone ask link \"http://parcel-help.example.com/pay\""))

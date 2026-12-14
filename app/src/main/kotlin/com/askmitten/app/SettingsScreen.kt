@@ -412,6 +412,7 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
         listOf(
             "when you ask" to "$route while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
             "what we keep during the alpha" to kept,
+            "your contacts" to "if you let me, i look up the person you name, like “text Kenji”, in the contacts on this phone. only the names and numbers that match go to the model with that task. i never send your whole list, and i don't change it.",
             "when you talk" to "your phone's voice typing turns your voice into words. on most phones that is Google's.",
             "“whenever…” rules" to "i read notifications from the app you chose, or from every app if you said any app. $whenever",
             "what stays here" to (if (inApp) "your one-time tasks, routines and rules, and your settings stay on this phone." else "your one-time tasks, routines and rules, your settings and the pairing with my engine stay on this phone.") +

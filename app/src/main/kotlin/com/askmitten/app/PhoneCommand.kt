@@ -21,7 +21,7 @@ object PhoneCommand {
     private val KIND_ASKS = setOf("call", "join", "delete", "link", "send", "change")
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "type", "swipe", "back", "home", "recents",
-        "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
+        "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
         "remember", "done", "fail", "wait", "help",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
@@ -126,11 +126,15 @@ object PhoneCommand {
             "swipe" -> route("/swipe", "dir" to arg(2))
             "back", "home", "recents", "notifications", "quicksettings" -> route("/key", "k" to verb)
             "key" -> route("/key", "k" to arg(2))
-            "open" -> route("/open", "app" to rest(2))
+            "open" -> if (arg(2) == "--fresh") route("/open", "app" to rest(3), "fresh" to "1") else route("/open", "app" to rest(2))
             "do" -> Call.Route("/do", from(2).map { "s" to it })
             "intent" -> Call.Route("/intent", listOf("action" to arg(2)) + from(3).map { "a" to it })
             "link" -> route("/link", "url" to arg(2))
             "chat" -> chat(args.drop(1))
+            "call" -> args.indexOf("--app").let { i ->
+                if (i < 0) route("/call", "who" to rest(2))
+                else route("/call", "who" to (args.subList(1, i) + args.drop(i + 2)).joinToString(" "), "app" to args.getOrNull(i + 1).orEmpty())
+            }
             "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
             "reply" -> route("/reply", "to" to arg(2), "text" to rest(3))
             "ask" -> if (n == 2 && (arg(2) == "send" || arg(2) == "change" || arg(2) == "link")) route("/ask", "kind" to arg(2), "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3)) else route("/ask", "q" to rest(2))
@@ -171,7 +175,7 @@ object PhoneCommand {
         )
     }
 
-    // phone chat APP "@username" ["text"], with --name "NAME" anywhere after the verb.
+    // phone chat APP "WHO" ["text"], with --name "NAME" anywhere after the verb.
     private fun chat(words: List<String>): Call.Route {
         val i = words.indexOf("--name")
         val name = if (i >= 0) words.getOrNull(i + 1).orEmpty() else ""
@@ -223,7 +227,7 @@ phone type T "text"     replace the text of input T with "text" (omit T to use t
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,
                         recents, notifications, quicksettings, key enter|search|send|done|tab,
-                        open NAME, wait SECONDS, expect "text", expect "label" ON|OFF
+                        open [--fresh] NAME, wait SECONDS, expect "text", expect "label" ON|OFF
                         each step waits up to 3 s for an exact label; stops at the first miss
                         or after 25 s; a number T works only in the first step
                         plan the whole path with the labels apps usually show and end with expect;
@@ -235,13 +239,14 @@ phone key enter|search|send|done   press the focused field's keyboard action (su
                         before pressing anything again, so nothing is sent twice
 phone key tab           move to the next text field on the screen
 phone open NAME         open an app by name or part of it, or by package; run phone apps when it fails
+phone open --fresh NAME open it on its first screen, not where it was left (a chat app's chat list)
 phone apps              list installed apps
 phone skill NAME        read a skill card by name or app package
 phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
                         start an Android intent; each extra is its own argument, quoted when it has spaces;
                         extras are text unless typed: k:int=6, k:long=..., k:bool=true, k:ints=2,3
                         (apps silently ignore a number sent as text); on "nothing handles", tap through the app
-                        direct calls are not supported: android.intent.action.DIAL data=tel:NUMBER opens the dialler
+                        for a phone call use phone call; android.intent.action.CALL is refused
 phone link URL          open a web or app link; a web link opens in whatever app handles it (wa.me in WhatsApp, zoom.us in Zoom),
                         and once the task has read someone else's words it is checked against the task first
                         alarms, timers, dialling, maps, search and settings panels open at once;
@@ -251,6 +256,15 @@ phone chat telegram "@username" ["text"] [--name "NAME"]
                         open the Telegram chat with that username straight away, without searching; only a username
                         the user wrote in this task or asked you to remember; with --name, it says if the chat doesn't read as NAME's;
                         with text, it types it into the empty message box; it never sends: tap "Send" yourself if the task says to
+phone chat sms "NAME" ["text"]   open the text-message chat with a contact, by the name the user gave, or with a number,
+                        in the phone's messages app, without searching; with text, it types it into the empty message box;
+                        it never sends: tap "Send" yourself if the task says to; if several contacts match, it lists them
+phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; Mitten checks the call
+                        against the user's words or asks the user itself, so run no phone ask first; if several contacts
+                        match, it lists them: call again with the full name or the number; hanging up needs no check
+phone call "NAME" --app APP   a call in another app (WhatsApp, Telegram…) to a contact or number, checked the same way;
+                        for Telegram also an @username the user wrote or asked you to remember;
+                        it opens the person's chat in that app where it can, then tap its voice or video call button
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
 phone reply "NAME" "text"   send text to NAME's chat through their message notification, without opening the app,
@@ -258,11 +272,12 @@ phone reply "NAME" "text"   send text to NAME's chat through their message notif
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
                         yes or no only: for any other question, end the task with the question as your reply
                         a no or no answer ends that goal: stop, don't do it another way and don't ask again
-phone ask call "NAME"   ask right before a tap that starts or answers a call (phone ask call "Amara, video" for video;
+phone ask call "NAME"   ask right before a tap in an app that starts or answers a call (phone ask call "Amara, video" for video;
                         phone ask join "MEETING" before "Join now" in Meet or Zoom); Mitten words it; no other question's
                         yes allows a call, and one yes allows one call within a minute; hanging up, mute and speaker need none
-phone ask delete "WHAT" ask once before deleting files, photos, many items or anything for good, naming what and how
-                        many, such as phone ask delete "6 screenshots"; one yes covers this task's deletes
+phone ask delete "WHAT" ask once before deleting a chat or message, anything that can't be restored, or several items;
+                        for several, say how many and then each one by name or time, up to 10 and then "and N more", such as
+                        phone ask delete "3 screenshots: 2:02, 2:04 and 2:06 PM"; one yes covers this task's deletes
 phone ask link          right after a link was refused because it needs the user's yes; Mitten asks about that link; a yes allows it for this task
 phone ask send          ask before a send that says to: text in a message box you didn't type, or the same text an earlier task sent; Mitten shows the text and who it goes to
 phone ask change        right after a change tap was refused because it couldn't be checked; Mitten asks about that tap; a yes allows it once

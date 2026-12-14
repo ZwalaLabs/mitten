@@ -37,6 +37,10 @@ object Schedules {
         val orderOk: String? = null,
         // Whether its runs may send messages (Sends); null in one saved before that was decided, until its next run.
         val sends: Boolean? = null,
+        // Whether the routine places orders, as the order check read its task at save time; null when it wasn't asked or couldn't answer.
+        val orders: Boolean? = null,
+        // The task a yes to this routine's deletes was given for (deleteKey): later runs may delete one item at a time without one.
+        val deleteOk: String? = null,
     ) {
         // A one-time task, which the user sees apart from a routine; the spec is the only place that says which.
         val once get() = parse(spec) is When.Once
@@ -170,6 +174,8 @@ object Schedules {
                     o.optBoolean("say"),
                     o.optString("orderOk").ifEmpty { null },
                     if (o.has("sends")) o.optBoolean("sends") else null,
+                    if (o.has("orders")) o.optBoolean("orders") else null,
+                    o.optString("deleteOk").ifEmpty { null },
                 )
             }
         }.getOrElse { emptyList() }
@@ -188,7 +194,9 @@ object Schedules {
                     .apply { s.handled?.let { put("handled", it) } }
                     .apply { if (s.say) put("say", true) }
                     .apply { s.orderOk?.let { put("orderOk", it) } }
-                    .apply { s.sends?.let { put("sends", it) } },
+                    .apply { s.sends?.let { put("sends", it) } }
+                    .apply { s.orders?.let { put("orders", it) } }
+                    .apply { s.deleteOk?.let { put("deleteOk", it) } },
             )
         }
         val f = file(ctx)
@@ -238,13 +246,43 @@ object Schedules {
         save(ctx, list.map { if (it.id == id) it.copy(orderOk = orderKey(s, where)) else it })
     }
 
+    // A routine that orders, by the order check or by an order the user already said yes to; its page promises cash on delivery only then.
+    fun orders(s: Schedule) = !s.once && (s.orders == true || orderedAt(s) != null)
+
+    // A cheap model call reads the task in any language, so a routine's page never promises orders for one that only reminds or checks.
+    fun ordering(task: String) = listOf(
+        "You read a task that a phone assistant will run by itself on a schedule. Answer with one word, yes or no.\n" +
+            "Say yes only if doing the task places an order or buys something: food, groceries, a ride, a ticket, a product. Checking prices, " +
+            "tracking an order, reminding the user to order, or writing a shopping list is no. Examples:\n" +
+            "order 1 litre of Amul milk on Blinkit: yes\nreorder my usual biryani from Narmada on Swiggy: yes\npide un taxi a la oficina con Cabify: yes\n" +
+            "buy the cheapest flight to Lagos if it's under 300 dollars: yes\ntell me to order milk: no\ncheck if my parcel from Lucía shipped: no\n" +
+            "send Kenji the shopping list: no\nwhat's on my calendar today: no",
+        "Task: $task\n\nYes or no?",
+    )
+
+    // Null when the check couldn't answer, or on an engine without one.
+    fun ordered(ctx: Context, task: String): Boolean? =
+        if (!Prefs.inApp(ctx)) null else runCatching { Endpoint.yes(ctx, ordering(task), RunSource.USER, "order check") }.getOrNull()
+
+    private fun deleteKey(s: Schedule) = Integer.toHexString(s.task.hashCode())
+
+    // Whether this routine's user said yes to its deletes in an earlier run, while its task is unchanged.
+    fun deletesApproved(ctx: Context, id: String) = load(ctx).firstOrNull { it.id == id }?.let { !it.once && it.deleteOk == deleteKey(it) } == true
+
+    @Synchronized
+    fun approveDelete(ctx: Context, id: String) {
+        val list = load(ctx)
+        val s = list.firstOrNull { it.id == id }?.takeIf { !it.once && it.deleteOk != deleteKey(it) } ?: return
+        save(ctx, list.map { if (it.id == id) it.copy(deleteOk = deleteKey(s)) else it })
+    }
+
     fun describe(s: Schedule) = parse(s.spec)?.let(::sentence) ?: s.spec
 
     // Scheduler.plan is always called after this object's lock is released: the scheduler holds its own lock while it reads schedules.
-    fun add(ctx: Context, plan: Plan, task: String, say: Boolean = false, sends: Boolean): String {
+    fun add(ctx: Context, plan: Plan, task: String, say: Boolean = false, sends: Boolean, orders: Boolean? = null): String {
         val s = synchronized(this) {
             if (!plan.first.isAfter(now())) return "error: that time passed while waiting for the user; ask again with a later time"
-            Schedule(UUID.randomUUID().toString().take(6), plan.spec, task.trim(), anchor = plan.anchor?.toString(), handled = now().toString(), say = say, sends = sends)
+            Schedule(UUID.randomUUID().toString().take(6), plan.spec, task.trim(), anchor = plan.anchor?.toString(), handled = now().toString(), say = say, sends = sends, orders = orders)
                 .also { save(ctx, load(ctx) + it) }
         }
         Scheduler.plan(ctx)

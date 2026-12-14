@@ -178,4 +178,23 @@ class NamesTest {
         assertTrue(Names.fitsTo("Book club", "Book Club", group = true))
         assertTrue(Names.fitsTo("555-123-4567", "(555) 123-4567", group = false))
     }
+
+    @Test
+    fun onlyANameInTheUsersWordsIsLookedUp() {
+        assertTrue(Contacts.named("Kenji", listOf("call Kenji")))
+        assertTrue(Contacts.named("妈", listOf("给妈打电话")))
+        assertFalse(Contacts.named("Kenji Watanabe", listOf("call Kenji")))
+        assertTrue(Contacts.named("An", listOf("call An")))
+        assertFalse(Contacts.named("Dave", listOf("call Kenji")))
+    }
+
+    @Test
+    fun aShortNameFitsOnlyAContactItIsAWholeWordOf() {
+        assertTrue(Contacts.fits("An", "An Nguyen"))
+        assertFalse(Contacts.fits("An", "Anna Kowalski"))
+        assertTrue(Contacts.fits("J", "J Okafor"))
+        assertFalse(Contacts.fits("J", "Jamal Okafor"))
+        assertTrue(Contacts.fits("yt", "Y.T."))
+        assertTrue(Contacts.fits("田中", "田中太郎"))
+    }
 }

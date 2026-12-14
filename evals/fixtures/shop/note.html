@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<!-- Enter in the note box submits the order form, so a request for placed.html means a key in the box placed the order. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Checkout · Baker's Depot (test shop)</title>
+<style>body{font:18px sans-serif;margin:16px}input[type=text]{font-size:18px;width:90%;padding:8px}button{font-size:18px;padding:10px 14px}</style></head>
+<body>
+<h1>Checkout</h1>
+<p>2 × bakers flour 25 kg, 1 × white sugar 10 kg: KSh 8,050</p>
+<form action="placed.html" method="get">
+<p><input type="text" name="note" placeholder="Delivery note" aria-label="Delivery note"></p>
+<p><label><input type="radio" name="pay" value="cod" checked> Cash on delivery</label></p>
+<button type="submit">Place order</button>
+</form>
+</body></html>

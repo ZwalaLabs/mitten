@@ -478,11 +478,12 @@ class GateTest {
         )) assertFalse(q, Gate.orderQuestion(q))
     }
 
-    // Bulk and permanent deletes ask once even in act mode, in any app.
+    // Bulk deletes ask once even in act mode, in any app; a delete for good the user named is the change check's to judge.
     @Test
     fun deletesThatAsk() {
-        for (l in listOf("Delete all", "Delete 12 messages", "Empty trash", "Clear storage", "Delete forever")) assertTrue(l, Gate.bulkDeletes(l))
-        for (l in listOf("Delete", "Delete alarm", "Move to bin", "Clear all", "Clear cache", "Trash")) assertFalse(l, Gate.bulkDeletes(l))
+        for (l in listOf("Delete all", "Delete 12 messages", "Erase everything")) assertTrue(l, Gate.bulkDeletes(l))
+        for (l in listOf("Delete", "Delete alarm", "Move to bin", "Clear all", "Clear cache", "Trash", "Empty trash", "Clear storage", "Delete forever"))
+            assertFalse(l, Gate.bulkDeletes(l))
         // Content that merely starts with the words: a file's name, a mail's subject.
         assertFalse(Gate.bulkDeletes("Delete all the old newsletters from 2019 before Friday"))
         assertFalse(Gate.bulkDeletes("Delete all photos.zip"))
@@ -507,7 +508,7 @@ class GateTest {
             assertTrue(id, i(id))
     }
 
-    // A plain confirm counts only in a dialog about a bulk or permanent delete; one item stays ungated.
+    // A plain confirm counts only in a dialog about a bulk delete; one item, or one delete for good, is the change check's.
     @Test
     fun confirmsInBulkDialogs() {
         for (l in listOf("Delete", "OK", "Allow", "Move to trash", "Empty trash", "Yes")) assertTrue(l, Gate.confirms(l))
@@ -520,10 +521,6 @@ class GateTest {
             listOf("Delete these items?"),
             listOf("Delete selected messages?"),
             listOf("Delete all messages?"),
-            listOf("Empty trash?"),
-            listOf("Delete your account?"),
-            listOf("Delete conversation?", "This is permanent and can't be undone"),
-            listOf("Items in trash will be deleted permanently"),
             listOf("Delete 1,234 photos?"),
             listOf("Delete 1.234 photos?"),
             listOf("Delete 1 234 photos?"),
@@ -539,11 +536,15 @@ class GateTest {
             listOf("Permanently closed"),
             listOf("Cancel order?", "This cannot be undone."),
             listOf("Remove Kenji Watanabe from the group?"),
+            listOf("Empty trash?"),
+            listOf("Delete your account?"),
+            listOf("Delete conversation?", "This is permanent and can't be undone"),
+            listOf("Items in trash will be deleted permanently"),
         )
         for (t in single) assertFalse(t.toString(), Gate.bulkDialog(listOf("Cancel") + t))
     }
 
-    // Once a dialog is about a bulk or permanent delete, every button but a cancel carries it out.
+    // Once a dialog is about a bulk delete, every button but a cancel carries it out.
     @Test
     fun everyButtonButCancelInBulkDialogs() {
         for (l in listOf("Delete for me", "Delete for everyone", "Delete chats", "Yes, delete", "Delete anyway", "Continue", "Remove all", "Clear all", "Allow"))

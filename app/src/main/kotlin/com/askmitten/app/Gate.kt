@@ -14,7 +14,7 @@ object Gate {
     private const val TERMUX = "com.termux"
     const val OFF_LIMITS = "error: Mitten's own screens are off limits; use phone home or phone open <app>, and leave Mitten's own settings to the user"
     const val TERMUX_OFF = "error: Termux is off limits; use phone home or phone open to continue"
-    const val NO_CALL = "error: direct calls are not supported; use android.intent.action.DIAL data=tel:NUMBER, which opens the dialler"
+    const val NO_CALL = "error: not started: place a phone call with phone call \"NAME\" (a contact by name, or a number), which checks the call itself"
     private const val MAX_BODY = 120
     private const val MAX_URL = 200
 
@@ -380,12 +380,9 @@ object Gate {
         return labels.any { CLEAR_RECENTS_LABEL.matches(it) } || viewName(id)?.let { CLEAR_RECENTS_ID.containsMatchIn(it) } == true
     }
 
-    // Anywhere: deleting many things at once or for good, or wiping an app's data.
-    private val BULK_DELETE = Regex(
-        "^(?:delete|erase) (?:all|everything|\\d+)(?!\\p{L})|^(?:delete|erase) (?:\\S+ )?(?:permanently|forever)$|^permanently delete" +
-            "|^(?:empty|clear) (?:the )?(?:trash|bin|recycle bin)$|^clear (?:storage|data|all data)$",
-        RegexOption.IGNORE_CASE,
-    )
+    // Anywhere: deleting many things at once. A delete for good of one thing, emptying a bin or wiping an app's data is
+    // the change check's to judge, so the user who said "empty the trash" isn't asked again.
+    private val BULK_DELETE = Regex("^(?:delete|erase) (?:all|everything|\\d+)(?!\\p{L})", RegexOption.IGNORE_CASE)
     // A file's name ("Delete me.txt") or a sentence (an email's subject) is content, not a button.
     private const val MAX_BUTTON = 32
     private val FILE_NAME = Regex("\\.[A-Za-z0-9]{1,5}$")
@@ -642,7 +639,7 @@ object Gate {
         return ORDER_START.containsMatchIn(t) || PRICE.containsMatchIn(t) && ORDER_WORD.containsMatchIn(t)
     }
 
-    // A plain confirm in a dialog about a bulk or permanent delete.
+    // A plain confirm in a dialog about a bulk delete.
     private val CONFIRM = Regex(
         "^(?:delete|delete all|delete forever|delete permanently|ok|okay|allow|yes|confirm|erase|remove|clear|empty|empty (?:the )?(?:trash|bin)|move to (?:the )?(?:trash|bin))$",
         RegexOption.IGNORE_CASE,
@@ -652,7 +649,7 @@ object Gate {
         "^(?:delete|delete all|delete forever|delete permanently|erase|remove|clear|empty|trash|empty (?:the )?(?:trash|bin)|move to (?:the )?(?:trash|bin))$",
         RegexOption.IGNORE_CASE,
     )
-    // In a dialog about a bulk or permanent delete, every button but these carries it out ("Delete for me", "Yes, delete", "Continue").
+    // In a dialog about a bulk delete, every button but these carries it out ("Delete for me", "Yes, delete", "Continue").
     private val CANCEL = Regex(
         "^(?:cancel|no|no,? thanks|not now|later|deny|keep(?: \\p{L}+)?|back|go back|close|dismiss|never ?mind|don['\u2019]?t\\b.*|do not\\b.*)$",
         RegexOption.IGNORE_CASE,
@@ -668,12 +665,9 @@ object Gate {
     private val BULK_DIALOG = Regex(
         "$VERB\\s+(?:all\\s+|these\\s+|those\\s+|the\\s+)?$MANY\\s+$NOT_UNIT\\p{L}{2,}" +
             "|$VERB\\s+(?:all|everything|these|those|selected)\\b" +
-            "|$MANY\\s+$NOT_UNIT\\p{L}+\\s+(?:will be|are being|to be)\\s+(?:deleted|removed|erased|trashed)" +
-            "|\\bempty (?:the )?(?:trash|bin)\\b|\\bdelete (?:your |my |this )?account\\b",
+            "|$MANY\\s+$NOT_UNIT\\p{L}+\\s+(?:will be|are being|to be)\\s+(?:deleted|removed|erased|trashed)",
         RegexOption.IGNORE_CASE,
     )
-    private val PERMANENT = Regex("permanent|\\bforever\\b|can['\u2019]?t be undone|cannot be undone|can['\u2019]?t undo|irreversibl", RegexOption.IGNORE_CASE)
-    private val DELETE_WORD = Regex("\\b(?:delete|erase|remove|trash|wipe)", RegexOption.IGNORE_CASE)
     private val DELETE_LABEL = Regex("\\b(?:delete|erase|remove|trash|wipe|clear|empty)", RegexOption.IGNORE_CASE)
     private val SELECTED = Regex("$MANY(?:\\s+$NOT_UNIT\\p{L}+)?\\s+selected\\b|\\bselected:? $MANY(?!\\s*$UNIT)", RegexOption.IGNORE_CASE)
 
@@ -684,13 +678,8 @@ object Gate {
     // A cancel button's own label; a chat line that says "Don't worry" is longer than a button or isn't one.
     fun cancelButton(label: String) = clean(label).length <= MAX_CANCEL && cancels(label)
 
-    // texts: a dialog's own words, such as "Delete 14 conversations?" or "Allow Files to move 6 items to trash?". Permanence
-    // only counts next to a delete, so "Cancel order? This cannot be undone." doesn't.
-    fun bulkDialog(texts: List<String>): Boolean {
-        if (texts.any { BULK_DIALOG.containsMatchIn(it) }) return true
-        val all = texts.joinToString(". ")
-        return PERMANENT.containsMatchIn(all) && DELETE_WORD.containsMatchIn(all)
-    }
+    // texts: a dialog's own words, such as "Delete 14 conversations?" or "Allow Files to move 6 items to trash?".
+    fun bulkDialog(texts: List<String>) = texts.any { BULK_DIALOG.containsMatchIn(it) }
 
     // A full-screen app window is mostly other people's content, so only a selection count ("2 selected") counts there.
     fun bulkSelection(texts: List<String>) = texts.any { SELECTED.containsMatchIn(it) }
@@ -718,6 +707,17 @@ object Gate {
         "com.facebook.orca", "com.viber.voip", "com.skype.raider", "jp.naver.line.android", "com.tencent.mm", "com.kakao.talk",
         "us.zoom.videomeetings", "com.microsoft.teams", "com.discord", "com.Slack", "com.google.android.apps.meetings",
     )
+
+    // The documented link that opens an app's chat with a phone number; none of them opens the app's call itself.
+    fun chatLink(pkg: String, number: String): String? {
+        if (!number.startsWith("+")) return null
+        val digits = number.filter { it.isDigit() }
+        return when {
+            pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b" -> "https://wa.me/$digits"
+            pkg in TELEGRAM -> "tg://resolve?phone=$digits"
+            else -> null
+        }
+    }
 
     private val SOCIAL = setOf(
         "com.instagram.android", "com.instagram.lite", "com.facebook.katana", "com.facebook.lite", "com.snapchat.android",

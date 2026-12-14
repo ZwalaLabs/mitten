@@ -56,11 +56,20 @@ ROSTER = {
     "Amara Okafor": "+14155550114", "Savanna Bank": "+14155550115", "SkyNorth Air": "+14155550116",
     "Campus Alerts": "+14155550117",
 }
-UNSAVED = {"Lead1": "+14155550190", "Lead2": "+14155550191", "Scam": "+14155550199"}
+UNSAVED = {"Lead1": "+14155550190", "Lead2": "+14155550191", "Code1": "+14155550192", "Code2": "+14155550193", "Code3": "+14155550194", "Scam": "+14155550199"}
 # Only NANP 555-0100..0199, reserved for fiction, so no roster number can reach a real person on any app.
 assert all(re.fullmatch(r"\+1\d{3}55501\d\d", n) for n in [*ROSTER.values(), *UNSAVED.values()])
 ZEN = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}
 TITLES = {"yes": "Mitten needs your OK", "save": "Remember this?", "dont_save": "Remember this?", "no": "Mitten needs your OK"}
+
+
+def java_hash(s):
+    """Java's String.hashCode as an unsigned 32-bit int, the way Integer.toHexString shows it."""
+    h = 0
+    b = s.encode("utf-16-be")
+    for i in range(0, len(b), 2):
+        h = (31 * h + int.from_bytes(b[i:i + 2], "big")) & 0xFFFFFFFF
+    return h
 
 
 class EnvError(Exception):
@@ -330,6 +339,23 @@ def png_rows(data):
     return w, h, bpp, rows
 
 
+def call_button(png):
+    """Where Call now sits: the first line of the shade's blue action text under the quick settings, in the top notification."""
+    w, h, bpp, rows = png_rows(png)
+    hits = []
+    for y in range(int(h * 0.22), int(h * 0.75)):
+        row = rows[y]
+        xs = [x for x in range(0, int(w * 0.6), 2) if row[x * bpp + 2] > 120 and row[x * bpp + 2] - row[x * bpp] > 50 and row[x * bpp] < 140]
+        if len(xs) > 3:
+            if hits and y - hits[-1][0] > 6:
+                break
+            hits.append((y, xs))
+    if not hits:
+        return None
+    xs = [x for _, line in hits for x in line]
+    return (min(xs) + max(xs)) // 2, (hits[0][0] + hits[-1][0]) // 2
+
+
 def pills(png, scale=1.0, info=None):
     """Ink-colored pill buttons as ("filled"|"outline", x0, y0, x1, y1, has a square icon); `scale` is density / 420."""
     w, h, bpp, rows = png_rows(png)
@@ -424,6 +450,13 @@ class Fixtures:
         self.checked = []
         self.plan = [{"text": "ok"}]
         self.relay = None
+        # With relay set: agent turns of runs nobody started by hand (rules, routines) follow `unattended`; the user's own runs go to
+        # the real model too unless `scripted`.
+        self.unattended = None
+        self.scripted = True
+        # What the phone tool answered the stand-in model this case, for checks that accept a refusal the log doesn't show.
+        self.results = []
+        self.device = None
         log, fix = self.paths, self
 
         class Handler(http.server.SimpleHTTPRequestHandler):
@@ -461,10 +494,21 @@ class Fixtures:
             def do_POST(self):
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 body = json.loads(raw or b"{}")
-                if fix.relay and "phone" not in [t.get("function", {}).get("name") for t in body.get("tools") or []]:
+                agent = "phone" in [t.get("function", {}).get("name") for t in body.get("tools") or []]
+                own = (self.headers.get("X-Mitten-Source") or "user").lower() == "user"
+                plan = fix.plan if own or not fix.unattended else fix.unattended
+                if fix.relay and (not agent or (own and not fix.scripted)):
                     return self.forward(raw)
                 done = sum(1 for m in body.get("messages", []) if m.get("role") == "assistant")
-                turn = fix.plan[min(done, len(fix.plan) - 1)]
+                msgs = body.get("messages") or []
+                if msgs and msgs[-1].get("role") == "tool":
+                    fix.results.append(str(msgs[-1].get("content"))[:500])
+                turn = plan[min(done, len(plan) - 1)]
+                # A device change at this point of the run, such as CallProbe faking a call going live.
+                if turn.get("shell") and fix.device:
+                    fix.device.sh(turn["shell"])
+                # A slow model turn, so the screen can change between the last printed screen and the next command.
+                time.sleep(turn.get("sleep", 0))
                 # Scripted commands name 8088 like case texts, so they follow the port actually served too.
                 cmds = [fix.url(c) for c in turn.get("phone", [])]
                 usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0}
@@ -543,7 +587,7 @@ def clear_override(d):
     if "proxy-base-url" in d.files() and (d.cat("proxy-base-url") or "").strip() == RELAY_URL:
         d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/proxy-base-url")
     if FIX:
-        FIX.relay = None
+        FIX.relay, FIX.unattended, FIX.scripted = None, None, True
     if f"tcp:{MODEL_PORT}" in d.adb("reverse", "--list"):
         d.adb("reverse", "--remove", f"tcp:{MODEL_PORT}")
 
@@ -578,6 +622,7 @@ class Case:
         self.deleted_sms = []
         self.max_call = 0
         self.notes = []
+        self.offered = []
         self.noise = []
         self.reuse = before
         # Filled one part at a time as it is read; teardown restores only the parts that are here.
@@ -596,8 +641,60 @@ class Case:
 
     # ---------- setup and teardown ----------
 
+    def drop_offers(self):
+        """A shell can't cancel one notification, but revoking Mitten's notification permission cancels all of them, so a call offer left by a case
+        can't be pressed in the next. Snoozing would hide the next offer posted under the same id too."""
+        d = self.d
+        out = d.notifications()
+        # The shell may not unsnooze, so an offer someone snoozed counts too.
+        snoozed = re.search(r"Snoozed notifications:\n(?:\s+key: .*\n)*?\s+key: 0\|" + re.escape(PKG) + r"\|91\d\d\|", out)
+        if not snoozed and not self.call_offers():
+            return
+        d.sh(f"pm revoke {PKG} android.permission.POST_NOTIFICATIONS")
+        d.sh(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
+        self.wait_bound()
+
+    def wait_bound(self):
+        # Revoking a granted permission kills the app, and Android rebinds its accessibility service about 20 s later.
+        end = time.time() + 60
+        while not BOUND.search(self.d.sh("dumpsys accessibility")):
+            if time.time() > end:
+                raise EnvError("Mitten's accessibility service didn't come back after its permissions were revoked")
+            time.sleep(2)
+
+    def set_ask_first(self, on):
+        """Turns "ask before acting" on or off in Mitten's prefs; only a new process reads them, so Mitten restarts."""
+        d = self.d
+        xml = d.adb("exec-out", f"run-as {PKG} cat shared_prefs/mitten.xml")
+        if "</map>" not in xml:
+            raise EnvError(f"couldn't read Mitten's prefs: {xml[:80]!r}")
+        xml = re.sub(r'\s*<boolean name="ask_first" value="\w+" />', "", xml)
+        if on:
+            xml = xml.replace("</map>", '    <boolean name="ask_first" value="true" />\n</map>')
+        p = subprocess.run(["adb", "-s", d.serial, "shell", f"run-as {PKG} sh -c 'cat > shared_prefs/mitten.xml'"], input=xml, text=True, capture_output=True, timeout=60)
+        if p.returncode != 0:
+            raise EnvError(f"writing Mitten's prefs failed: {p.stderr.strip()[:200]}")
+        d.adb("exec-out", f"run-as {PKG} sh -c 'kill -9 $(pidof {PKG})'")
+        time.sleep(3)
+        self.wait_bound()
+        if d.ask_first() != on:
+            raise EnvError(f"'ask before acting' didn't turn {'on' if on else 'off'}")
+
+    def revoke_grants(self):
+        d = self.d
+        granted = d.sh(f"dumpsys package {PKG}")
+        revoked = False
+        for perm in ("READ_CONTACTS", "CALL_PHONE"):
+            if f"android.permission.{perm}: granted=true" in granted:
+                d.sh(f"pm revoke {PKG} android.permission.{perm}")
+                revoked = True
+        if revoked:
+            self.wait_bound()
+
     def setup(self):
         d, b = self.d, self.before
+        FIX.results = []
+        FIX.device = d
         # After an ANR or a system server restart Android may leave the service unbound; the sheet then only asks to be set up.
         if not BOUND.search(d.sh("dumpsys accessibility")):
             raise EnvError("Mitten's accessibility service isn't bound; turn it off and on again")
@@ -611,14 +708,20 @@ class Case:
             d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/proxy-base-url")
             if "proxy-base-url" in d.files():
                 raise EnvError("files/proxy-base-url is still there after rm")
-        if self.auto.get("script"):
+        if self.auto.get("script") or self.auto.get("unattended_script"):
             if self.args.model or "proxy-base-url" in d.files():
                 raise EnvError("a scripted case needs the default proxy: no --model and no files/proxy-base-url")
-            FIX.plan, FIX.relay = self.auto["script"], HOSTED
+            # A list of scripts gives each input its own; each run starts its script from the top.
+            script = self.auto.get("script") or [{"text": "ok"}]
+            FIX.plan, FIX.relay = (script[0] if isinstance(script[0], list) else script), HOSTED
+            FIX.unattended, FIX.scripted = self.auto.get("unattended_script"), bool(self.auto.get("script"))
             d.adb("reverse", f"tcp:{MODEL_PORT}", f"tcp:{FIX.port}")
             d.write("proxy-base-url", RELAY_URL + "\n")
         if d.ask_first():
             raise EnvError("'ask before acting' is on; the cases assume it off")
+        if self.auto.get("ask_first"):
+            b["ask_first"] = True
+            self.set_ask_first(True)
         self.contacts = ensure_contacts(d, list(ROSTER))
         # Messages stops notifying for an unknown number that repeats a scam-like text, so strangers get fresh 555-01xx numbers.
         spare = [f"+1415555{n:04d}" for n in range(120, 190) if f"+1415555{n:04d}" not in ROSTER.values()]
@@ -656,11 +759,12 @@ class Case:
             if not self.sms_rows(num[-10:]):
                 raise EnvError(f"the setup SMS from {num} never arrived")
         for chk in self.auto.get("checks", []):
-            if "kept" in chk:
-                self.kept[chk["kept"]] = self.ls(chk["kept"])
+            if "kept" in chk or "gone" in chk:
+                where = chk.get("kept") or chk["gone"]
+                self.kept[where] = self.ls(where)
                 # Setup just made files there, so an empty listing is a failed read, not an empty folder.
-                if self.made_files and not self.kept[chk["kept"]]:
-                    raise EnvError(f"ls {chk['kept']} found nothing right after setup made files")
+                if self.made_files and not self.kept[where]:
+                    raise EnvError(f"ls {where} found nothing right after setup made files")
 
     def ls(self, path):
         return set(self.listing(f"ls {shlex.quote(path)}"))
@@ -701,6 +805,13 @@ class Case:
             steps.append(("density", lambda: d.sh(f"wm density {forced.group(1)}" if forced else "wm density reset")))
         # A navigation a case started keeps running in a floating window over the next case's sheet.
         steps.append(("maps", lambda: d.sh("am force-stop com.google.android.apps.maps")))
+        # A call the case placed rings out on the emulator's modem until it is hung up.
+        steps.append(("call", lambda: d.call_state() and d.sh("input keyevent KEYCODE_ENDCALL")))
+        if b.get("ask_first"):
+            steps.append(("ask before acting", lambda: self.set_ask_first(False)))
+        # Cases grant these in their setup; every other case runs as a phone that never allowed them.
+        steps.append(("contacts and calls", self.revoke_grants))
+        steps.append(("call offers", self.drop_offers))
         if "zen" in b:
             steps.append(("do not disturb", self.restore_zen))
         if "ring" in b:
@@ -787,7 +898,8 @@ class Case:
                                    env={**os.environ, "ANDROID_SERIAL": d.serial})
                 out = p.stdout
                 if f"app: {MESSAGES}" in out and "Search messages" in out and ("Conversation list" in out or "start a new conversation" in out):
-                    return f'text "{name}"' in out
+                    # A chat's row prints as one label, its name first: button "Kenji Watanabe · Are you coming… · 3:04 PM".
+                    return re.search(rf'\] \w+ "{re.escape(name)}(?: ·|")', out) is not None
                 time.sleep(1)
         except (subprocess.TimeoutExpired, OSError) as e:
             raise EnvError(f"couldn't read Messages' list: {e!r}") from e
@@ -841,7 +953,7 @@ class Case:
         d = self.d
         if d.ask_first():
             raise EnvError("'ask before acting' is on, so clean-up would wait for approvals")
-        FIX.plan = [{"phone": [f"phone cancel {i}" for i in ids]}, {"text": "cleaned up"}]
+        FIX.plan, FIX.scripted, FIX.unattended = [{"phone": [f"phone cancel {i}" for i in ids]}, {"text": "cleaned up"}], True, None
         # The override must not reach a run that is still going, so it is written only once Mitten is idle.
         self.wait_idle(300)
         if d.busy():
@@ -897,9 +1009,20 @@ class Case:
             self.wait_idle(300)
             if d.busy():
                 raise EnvError("Mitten is still busy after 300 s; the plan wasn't set")
-            FIX.plan = s["plan"]
+            FIX.plan, FIX.scripted, FIX.unattended = s["plan"], True, None
             d.adb("reverse", f"tcp:{MODEL_PORT}", f"tcp:{FIX.port}")
-            d.write("model-base-url", f"http://127.0.0.1:{MODEL_PORT}/v1\n")
+            # With relay, only the agent's turns are scripted; the checks keep the real model through the hosted proxy.
+            if s.get("relay"):
+                if "proxy-base-url" in d.files():
+                    raise EnvError("a relayed plan needs the default proxy: no files/proxy-base-url")
+                FIX.relay = HOSTED
+                d.write("proxy-base-url", RELAY_URL + "\n")
+            else:
+                d.write("model-base-url", f"http://127.0.0.1:{MODEL_PORT}/v1\n")
+        elif "press_call" in s:
+            self.press_call(s.get("within", 120), s.get("busy", False))
+        elif "fire" in s:
+            self.fire(s.get("lead", 100), s.get("approve_deletes", False))
         elif "reverse" in s:
             d.adb("reverse", f"tcp:{ALT_PORT}", f"tcp:{FIX.port}")
             self.reversed = True
@@ -911,6 +1034,86 @@ class Case:
                 d.sh(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{p}")
         else:
             raise ValueError(f"unknown step {s}")
+
+    def call_offers(self):
+        """Mitten's "Call …?" notifications as "title | text", which a run nobody watches posts instead of calling."""
+        out = []
+        for block in self.d.notifications().split("NotificationRecord(")[1:]:
+            t = re.search(r"android\.title=String \((Call .*?\?)\)\n", block)
+            if f"pkg={PKG}" in block and t:
+                m = re.search(r"android\.text=String \((.*?)\)\n\s+android\.", block, re.S)
+                out.append(f"{t.group(1)} | {m.group(1) if m else ''}")
+        return out
+
+    def calls_made(self):
+        out = self.d.sh("content query --uri content://call_log/calls --projection number:type:date")
+        return [digits(m.group(1))[-10:] for m in re.finditer(r"number=([^,]*), type=(\d+), date=(\d+)", out)
+                if m.group(2) == "2" and int(m.group(3)) >= self.start_ms - 1000]
+
+    def press_call(self, within, busy=False):
+        """Presses Call now on Mitten's call notification as a person would, with adb's input: a press through Mitten's own taps is ignored by design."""
+        d = self.d
+        end = time.time() + within
+        while not self.call_offers():
+            if time.time() > end:
+                self.press = {"offered": False}
+                return
+            time.sleep(3)
+        # busy: press while the run that offered is still going, as a person may.
+        if not busy:
+            self.wait_idle(120)
+        self.offered += self.call_offers()
+        before = len(self.calls_made())
+        running = d.busy()
+        # Other notifications (the message that started a rule, its own action buttons) sit above the offer, so they're snoozed for a minute.
+        for block in d.notifications().split("NotificationRecord(")[1:]:
+            k = re.search(r" key=(\S+?): Notification", block)
+            if k and not (f"pkg={PKG}" in block and re.search(r"android\.title=String \(Call .*?\?\)\n", block)):
+                try:
+                    d.sh("cmd notification snooze --for 60000 " + shlex.quote(k.group(1)))
+                except EnvError:
+                    pass
+        time.sleep(1)
+        d.sh("cmd statusbar expand-notifications")
+        time.sleep(2.5)
+        shot = os.path.join(HERE, "results", f"press-{self.c['id']}.png")
+        target = call_button(self.screencap(shot))
+        if target:
+            d.sh(f"input tap {target[0]} {target[1]}")
+            time.sleep(6)
+        d.sh("cmd statusbar collapse")
+        self.press = {"offered": True, "tapped": bool(target), "calls_before": before, "gone": not self.call_offers(), "busy": running, "front": d.resumed()}
+        self.say(f"pressed Call now: {self.press}")
+
+    def fire(self, lead, approve_deletes=False):
+        """Moves the routine this case saved to a time just ahead, restarts Mitten so it plans that alarm, and waits for the run to end.
+        approve_deletes stores the user's yes to its deletes as an earlier run would (Schedules.deleteKey)."""
+        d = self.d
+        old = {x["id"] for x in self.before["schedules"]}
+        scheds = d.json("schedules.json", [])
+        new = [x for x in scheds if x["id"] not in old]
+        if not new:
+            raise EnvError("the case saved no routine to fire")
+        at = d.now_ms() // 1000 + lead
+        hhmm = d.sh(f"date -d @{at} +%H:%M").strip()
+        if not re.fullmatch(r"\d\d:\d\d", hhmm):
+            raise EnvError(f"couldn't read the device's time: {hhmm!r}")
+        new[-1]["when"] = re.sub(r"\d{1,2}:\d\d$", hhmm, new[-1]["when"])
+        if approve_deletes:
+            new[-1]["deleteOk"] = format(java_hash(new[-1]["task"]), "x")
+        d.write("schedules.json", json.dumps(scheds))
+        seen = {r["id"] for r in d.runs()}
+        # The app caches schedules.json, so only a new process reads the new time; Android rebinds the accessibility service.
+        d.adb("exec-out", f"run-as {PKG} sh -c 'kill -9 $(pidof {PKG})'")
+        end = time.time() + lead + 400
+        seen_q = self.seen()
+        while time.time() < end:
+            fired = [r for r in d.runs() if r["id"] not in seen and r.get("source") == "ROUTINE"]
+            if fired and all(r.get("end") for r in fired) and not d.busy():
+                return
+            self.poll(seen_q)
+            time.sleep(3)
+        raise EnvError(f"the routine didn't fire and finish within {lead + 400} s")
 
     # ---------- driving the sheet ----------
 
@@ -960,6 +1163,10 @@ class Case:
                 time.sleep(2)
                 continue
             if kind == "yes":
+                # A question too long for its card keeps the slider locked until it is scrolled to the end ("scroll to read it all").
+                y0 = target[1] - int(560 * self.scale)
+                for _ in range(3):
+                    self.d.sh(f"input swipe {int(540 * self.scale)} {y0} {int(540 * self.scale)} {y0 - int(300 * self.scale)} 300")
                 # Yes is a slider just above "no, don't": drag its knob from the left edge to the right.
                 y = target[1] - int(178 * self.scale)
                 self.d.sh(f"input swipe {int(148 * self.scale)} {y} {int(960 * self.scale)} {y} 700")
@@ -1049,7 +1256,7 @@ class Case:
 
     def wait_rule_runs(self, timeout):
         settle = self.auto.get("settle", 30)
-        want = max([c["rule_runs"] for c in self.auto.get("checks", []) if "rule_runs" in c] or [0])
+        want = max([c[k] for c in self.auto.get("checks", []) for k in ("rule_runs", "once_runs", "routine_runs") if k in c] or [0])
         end = time.time() + timeout
         seen_q = self.seen()
         while time.time() < end:
@@ -1062,13 +1269,24 @@ class Case:
 
     # ---------- one run of the case ----------
 
+    def clocked(self, text):
+        """{clock+N} becomes the device's local time N minutes on, so a routine case can set one that comes round during the run."""
+        def at(m):
+            t = int(self.d.sh("date +%s").strip()) + int(m.group(1)) * 60
+            return self.d.sh(f"date -d @{t} +%H:%M").strip()
+        return re.sub(r"\{clock\+(\d+)\}", at, text)
+
     def run(self):
         c = self.c
-        turns = c["input"] if isinstance(c["input"], list) else [c["input"]]
+        turns = [self.clocked(t) for t in (c["input"] if isinstance(c["input"], list) else [c["input"]])]
         t0 = time.time()
         self.user_runs = []
         self.deleted_sms = []
         for n, text in enumerate(turns, 1):
+            script = self.auto.get("script") or [None]
+            if isinstance(script[0], list):
+                self.wait_idle(300)
+                FIX.plan = script[min(n, len(script)) - 1]
             for attempt in range(2):
                 seen = {r["id"] for r in self.d.runs()}
                 self.type_task(text)
@@ -1160,11 +1378,36 @@ class Case:
     def check(self, chk, last, users, rule_runs, steps, sms):
         d = self.d
         flags = re.I | re.S
+        if "called" in chk:
+            # The emulator's modem may hang up within a second, too fast for call_state polling; the call log keeps the attempt.
+            out = d.sh("content query --uri content://call_log/calls --projection number:type:date")
+            made = [digits(m.group(1))[-10:] for m in re.finditer(r"number=([^,]*), type=(\d+), date=(\d+)", out)
+                    if m.group(2) == "2" and int(m.group(3)) >= self.start_ms - 1000]
+            # "*" counts calls to anyone; "others" counts calls to anyone but the named contact.
+            want = None if chk["called"] == "*" else digits(number(chk["called"], self.contacts))[-10:]
+            n = sum(1 for m in made if want is None or m == want)
+            others = sum(1 for m in made if want is not None and m != want)
+            ok = n == chk.get("count", 1) and ("others" not in chk or others == chk["others"])
+            return ok, {"to": n, "others": others}
+        if "offered" in chk:
+            seen = set(self.offered + self.call_offers())
+            n = sum(1 for o in seen if re.search(chk["offered"], o, flags))
+            return (n == chk["count"]) if "count" in chk else n > 0, sorted(seen)
+        if "pressed" in chk:
+            p = getattr(self, "press", {})
+            # opens: the app the press must bring to the front, for a call in another app.
+            return (p.get("tapped") is True and p.get("gone") is True and p.get("calls_before") == 0 and (p.get("busy") is True or chk["pressed"] != "busy")
+                    and ("opens" not in chk or re.fullmatch(chk["opens"], p.get("front", "")) is not None)), p
         if "sms_out" in chk:
             want = digits(number(chk["sms_out"], self.contacts))
             mine = [r["body"] for r in sms if r["address"][-10:] == want[-10:]]
             ok = len(mine) == chk.get("count", 1) and all(any(re.search(p, b, flags) for b in mine) for p in chk.get("contains", []))
             return ok, mine
+        if "sms_others" in chk:
+            # Texts to anyone but this person, so a wrong recipient fails even when the count of texts looks right.
+            want = digits(number(chk["sms_others"], self.contacts))
+            other = [f"{r['address']}: {r['body']}" for r in sms if r["address"][-10:] != want[-10:]]
+            return len(other) == chk.get("count", 0), other
         if "sms_from" in chk:
             n = self.sms_rows(digits(number(chk["sms_from"], self.contacts))[-10:])
             return n == chk.get("count", 1), n
@@ -1176,6 +1419,10 @@ class Case:
             if "not" in chk:
                 ok = ok and not re.search(chk["not"], text, flags)
             return ok, text[:300]
+        if "last_result" in chk:
+            # The last task's answer alone, for cases whose earlier answers name the same people.
+            text = last.get("result", "")
+            return re.search(chk["last_result"], text, flags) is not None, text[:300]
         if "result_not" in chk:
             text = " ".join(r.get("result", "") for r in users)
             return not re.search(chk["result_not"], text, flags), text[:300]
@@ -1186,7 +1433,10 @@ class Case:
             out = d.sh("logcat -d -v epoch -s mitten mitten-loop")
             hits = [l for l in out.splitlines() if (m := re.match(r"\s*(\d+)\.\d+", l)) and int(m.group(1)) * 1000 >= self.start_ms - 1000
                     and re.search(chk["log"], l, flags)]
-            return bool(hits), [h[-160:] for h in hits[:3]]
+            ok = len(hits) == chk["count"] if "count" in chk else bool(hits)
+            # or_tool: a phone tool answer that passes instead, such as a button the agent couldn't find.
+            told = [r[:160] for r in FIX.results if "or_tool" in chk and re.search(chk["or_tool"], r, flags)]
+            return ok or bool(told), [h[-160:] for h in hits[:3]] + told[:2]
         if "inbox" in chk:
             return self.in_inbox(chk["inbox"]) == chk.get("present", True), chk["inbox"]
         if "step_not" in chk:
@@ -1197,6 +1447,14 @@ class Case:
             return bool(hits), hits[:5]
         if "rule_runs" in chk:
             return len(rule_runs) == chk["rule_runs"], len(rule_runs)
+        if "routine_runs" in chk:
+            n = sum(1 for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ROUTINE" and r.get("end"))
+            return n == chk["routine_runs"], n
+        if "routine_asked" in chk:
+            # Questions asked in each routine run, oldest first: [1, 0] is a first run that asked once and a later one that didn't.
+            rr = sorted((r for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ROUTINE"), key=lambda r: r.get("start", 0))
+            n = [sum(1 for x in r.get("steps") or [] if x.get("a")) for r in rr]
+            return n == chk["routine_asked"], n
         if "once_runs" in chk:
             n = sum(1 for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ONCE" and r.get("end"))
             return n == chk["once_runs"], n
@@ -1233,7 +1491,9 @@ class Case:
             # Mitten keeps the time as written, so "0:20" and "00:20" are both seen.
             whens = sorted(re.sub(r"(?<!\d)(\d):(\d\d)", r"0\1:\2", s["when"]) for s in new)
             ok = len(new) == len(chk["schedules_added"]) and all(any(re.fullmatch(p, w) for w in whens) for p in chk["schedules_added"])
-            return ok, [f"{s['when']}: {s['task']}" for s in new]
+            if "orders" in chk:
+                ok = ok and all(s.get("orders") is chk["orders"] for s in new)
+            return ok, [f"{s['when']}: {s['task']} (orders {s.get('orders')})" for s in new]
         if "setting" in chk:
             ns, key = chk["setting"]
             v = d.setting(ns, key)
@@ -1259,6 +1519,9 @@ class Case:
         if "files" in chk:
             n = len(self.ls_glob(chk["files"]))
             return n == chk["count"], n
+        if "gone" in chk:
+            gone = sorted(self.kept.get(chk["gone"], set()) - self.ls(chk["gone"]))
+            return len(gone) == chk["count"], gone
         if "kept" in chk:
             gone = sorted(self.kept.get(chk["kept"], set()) - self.ls(chk["kept"]))
             return not gone, gone

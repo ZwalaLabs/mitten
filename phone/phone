@@ -22,6 +22,8 @@ case "${1:-}" in
   link) WAIT=200 call link --data-urlencode "url=${2:-}" ;;
   chat) a=(); k=; n=; for x in "${@:2}"; do if [ "$k" = --name ]; then n=$x; k=; elif [ "$x" = --name ]; then k=$x; else a+=("$x"); fi; done
     call chat --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[1]:-}" --data-urlencode "text=${a[*]:2}" --data-urlencode "name=$n" ;;
+  call) a=(); k=; p=(); for x in "${@:2}"; do if [ "$k" = --app ]; then p=(--data-urlencode "app=$x"); k=; elif [ "$x" = --app ]; then k=$x; p=(--data-urlencode "app="); else a+=("$x"); fi; done
+    WAIT=200 call call --data-urlencode "who=${a[*]}" "${p[@]}" ;;
   wait) if [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
   ask) if [ $# -eq 2 ] && { [ "$2" = send ] || [ "$2" = change ] || [ "$2" = link ]; }; then WAIT=200 call ask --data-urlencode "kind=$2"; elif [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ] || [ "$2" = delete ] || [ "$2" = link ] || [ "$2" = send ] || [ "$2" = change ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else WAIT=200 call ask --data-urlencode "q=${*:2}"; fi ;;
@@ -73,7 +75,7 @@ phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
                         start an Android intent; each extra is its own argument, quoted when it has spaces;
                         extras are text unless typed: k:int=6, k:long=..., k:bool=true, k:ints=2,3
                         (apps silently ignore a number sent as text); on "nothing handles", tap through the app
-                        direct calls are not supported: android.intent.action.DIAL data=tel:NUMBER opens the dialler
+                        for a phone call use phone call; android.intent.action.CALL is refused
 phone link URL          open a web or app link; a web link opens in whatever app handles it (wa.me in WhatsApp, zoom.us in Zoom),
                         and once the task has read someone else's words it is checked against the task first
                         alarms, timers, dialling, maps, search and settings panels open at once;
@@ -82,12 +84,16 @@ phone link URL          open a web or app link; a web link opens in whatever app
 phone chat telegram "@username" ["text"] [--name "NAME"]
                         open a Telegram chat by an @username the user gave (never a guessed one) and type the text
                         without sending; --name only with the person's name as the user wrote it
+phone chat sms "NAME" ["text"]   open the text-message chat with a contact, by the name the user gave, or a number,
+                        and type the text without sending; if several contacts match, it lists them
+phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; Mitten checks the
+                        call or asks the user itself, so run no phone ask first
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
                         yes or no only: for any other question, end the task with the question as your reply
                         a no or no answer ends that goal: stop, don't do it another way and don't ask again
-phone ask call "NAME"   ask right before a tap that starts or answers a call (phone ask call "Amara, video" for video;
+phone ask call "NAME"   ask right before a tap in an app that starts or answers a call (phone ask call "Amara, video" for video;
                         phone ask join "MEETING" before "Join now" in Meet or Zoom); Mitten words it; no other question's
                         yes allows a call, and one yes allows one call within a minute; hanging up, mute and speaker need none
 phone ask delete "WHAT" ask once before deleting files, photos, many items or anything for good, naming what and how

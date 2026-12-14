@@ -216,7 +216,7 @@ object Endpoint {
 
     // The same short request, for a check that answers in a few words.
     // whole: an answer cut off at maxTokens throws, so a name cut short never counts as one.
-    fun said(ctx: Context, prompt: List<String>, maxTokens: Int = 5, source: RunSource = RunSource.RULE, whole: Boolean = false, what: String = "rule check"): String {
+    fun said(ctx: Context, prompt: List<String>, maxTokens: Int = 5, source: RunSource = RunSource.RULE, whole: Boolean = false, what: String = "rule check", deadlineMs: Int? = null): String {
         val ep = load(ctx)
         val body = Chat.verdict(prompt, ep.model, maxTokens).toString().toByteArray()
         // The check runs while the screen may be off; a short wake lock keeps the phone from dozing mid-request.
@@ -225,11 +225,11 @@ object Endpoint {
         try {
             val bearer = ep.bearer ?: token(ctx, ep)
             return try {
-                ask(ctx, ep, bearer, body, source, whole, what)
+                ask(ctx, ep, bearer, body, source, whole, what, deadlineMs)
             } catch (e: Http) {
                 if (e.code != 401 || !ep.proxy || ep.bearer != null) throw e
                 Log.w(AgentLoop.TAG, "$what: the proxy refused this install's token; getting a new one")
-                ask(ctx, ep, renew(ctx, ep, bearer), body, source, whole, what)
+                ask(ctx, ep, renew(ctx, ep, bearer), body, source, whole, what, deadlineMs)
             }
         } finally {
             if (lock.isHeld) lock.release()
@@ -238,16 +238,18 @@ object Endpoint {
 
     // Opened like a model turn and not disconnected after a whole answer, so it reuses the warmed connection: a new
     // connection on a lossy link took this check 5–8 s while the proxy answered it in 0.3 s.
-    private fun ask(ctx: Context, ep: Config, bearer: String, body: ByteArray, source: RunSource, whole: Boolean, what: String): String {
+    private fun ask(ctx: Context, ep: Config, bearer: String, body: ByteArray, source: RunSource, whole: Boolean, what: String, deadlineMs: Int? = null): String {
         val t0 = SystemClock.elapsedRealtime()
         val c = open(ctx, "${ep.base}/chat/completions")
         var ok = false
+        // A deadline bounds connect, send and every read together: closing the connection ends a read still waiting.
+        val cut = deadlineMs?.let { java.util.Timer("mitten-deadline", true).apply { schedule(kotlin.concurrent.timerTask { c.disconnect() }, it.toLong()) } }
         try {
             c.requestMethod = "POST"
             c.instanceFollowRedirects = false
             c.doOutput = true
-            c.connectTimeout = 10_000
-            c.readTimeout = 20_000
+            c.connectTimeout = deadlineMs ?: 10_000
+            c.readTimeout = deadlineMs ?: 20_000
             c.setFixedLengthStreamingMode(body.size)
             c.setRequestProperty("Content-Type", "application/json")
             c.setRequestProperty("Accept", "text/event-stream")
@@ -279,6 +281,7 @@ object Endpoint {
             if (whole && r.finish == "length") throw IOException("the check's answer was cut off")
             return r.text
         } finally {
+            cut?.cancel()
             if (!ok) c.disconnect()
         }
     }

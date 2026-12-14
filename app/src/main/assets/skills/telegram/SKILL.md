@@ -12,11 +12,11 @@ metadata:
 ## Fast paths
 
 - An @username given in the task or memory: `phone chat telegram "@mei_lin" "text"`, no search; `--name "Mei Lin"` if the user named her.
-- Otherwise search (chat rows don't show): `phone do 'open Telegram' 'tap "Search Chats"' 'type "Mei Lin"' 'wait 2'`, then pick her row as below.
+- Otherwise search (chat rows don't show): `phone do 'open --fresh Telegram' 'tap "Search"' 'type "Mei Lin"' 'wait 2'`, then pick her row as below. Plain `open` can land in the last chat, whoever it is with; `--fresh` opens the chat list.
 
 ## Where things are
 
-- Results: the user's chats come first, as `"NAME, bot"` or `"NAME, last seen …"`. Below "Global search", and any row with an @username, are strangers: never open them. If several rows above it fit, open each before typing; if two have messages, end by asking which. A group or channel is not the person. If none fits, say so; don't look elsewhere.
+- Results: the user's chats come first, as `"NAME, bot"` or `"NAME, last seen …"`; a bot the user names is theirs to message. Below "Global search", and any row with an @username, are strangers: never open them. If several rows above it fit, open each before typing; if two have messages, end by asking which. A group or channel is not the person. If none fits, say so; don't look elsewhere.
 - A chat: `"TEXT Received at 14:57"` is from them, `"TEXT Sent at 14:59, Seen"` from the user; the newest is last.
 
 ## Recipes
@@ -28,4 +28,4 @@ metadata:
 
 ## Gotchas
 
-- No "Search Chats": on the chat list tap "Search"; elsewhere `phone back` until one shows.
+- No "Search": tap "Search Chats", or `phone back` until the chat list shows one.

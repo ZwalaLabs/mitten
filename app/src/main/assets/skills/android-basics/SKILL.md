@@ -2,10 +2,10 @@
 name: android-basics
 description: Android in general: intents and navigation that work on every phone.
 metadata:
-  covers: alarms, timers, settings, volume, brightness, silent, calendar, dial, sms, email, maps, search, share, navigation
+  covers: alarms, timers, settings, volume, brightness, silent, calendar, sms, email, maps, search, share, navigation
   rom: any
   verified-on: Pixel emulator, Android 15; Oppo A5 2020, ColorOS 7.1 (volume)
-  version: 1
+  version: 2
 ---
 
 ## Fast paths
@@ -13,7 +13,6 @@ metadata:
 ```
 phone intent android.intent.action.SET_ALARM android.intent.extra.alarm.HOUR:int=6 android.intent.extra.alarm.MINUTES:int=15 'android.intent.extra.alarm.MESSAGE=Gym' android.intent.extra.alarm.SKIP_UI:bool=true
 phone intent android.intent.action.SET_TIMER android.intent.extra.alarm.LENGTH:int=300 android.intent.extra.alarm.SKIP_UI:bool=true
-phone intent android.intent.action.DIAL data=tel:+15551234567
 phone intent android.intent.action.VIEW 'data=geo:0,0?q=coffee+near+me'
 phone intent android.intent.action.WEB_SEARCH 'query=weather in Pune'
 phone intent android.intent.action.INSERT type=vnd.android.cursor.dir/event title=Dentist

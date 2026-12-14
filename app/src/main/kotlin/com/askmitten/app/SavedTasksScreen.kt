@@ -337,13 +337,16 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
         val aloud = if (s.say && Features.SPEECH) listOf("answer" to value(Wording.ALOUD)) else emptyList()
         facts(if (s.once) listOf("when" to value(nextText(s)).also { next = it }) + aloud + on
         else listOf("next" to value(nextText(s)).also { next = it }, "last time" to value(last)) + aloud + on)
-        bottom(
-            (if (s.once) "i'll do this once, then take it off the list. " else "") +
-                (if (Prefs.askFirst(c)) "orders, messages and payments wait for your ok."
-                else if (s.once) "orders wait for your ok; card, upi and wallet payments wait for you."
-                else "its first order waits for your ok; after that it can order cash on delivery. card, upi and wallet payments wait for you.") +
-                " if your phone is locked, i'll ask you to unlock first.",
-        )
+        bottom(listOfNotNull(
+            "i'll do this once, then take it off the list.".takeIf { s.once },
+            when {
+                Prefs.askFirst(c) -> "orders, messages and payments wait for your ok."
+                s.once -> "orders wait for your ok; card, upi and wallet payments wait for you."
+                Schedules.orders(s) -> "its first order waits for your ok; after that it can order cash on delivery. card, upi and wallet payments wait for you."
+                else -> "card, upi and wallet payments wait for you."
+            },
+            "if your phone is locked, i'll ask you to unlock first.",
+        ).joinToString(" "))
         val log = recent(s)
         if (log.isNotEmpty()) {
             body.addView(c.section("last few times"))

@@ -36,7 +36,7 @@ object AgentLoop {
     private const val SLOW_WRITE_MS = 1_000L
     private val READS = setOf("/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
     // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s, a batch 60 s, the rest 30 s.
-    private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply")
+    private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/call")
     private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply"
     // What every asking command except phone ask prints when the user says no or doesn't answer.
     const val DECLINE = "error: the user did not approve"
@@ -307,8 +307,9 @@ object AgentLoop {
                     return end(ctx, r, if (loop.period == 1) "I tried the same step $MAX_REPEAT times and the screen stayed the same, so I stopped."
                     else "I kept going round the same few steps and the screens kept coming back the same, so I stopped.", failed = true, why = "cycle")
                 }
-                val nudge = loop?.takeIf { it.period > 1 && !warned }
-                if (nudge != null) {
+                // A one-step repeat is noted every time, so it never spends the run's one warning about a longer circle.
+                val nudge = loop?.takeIf { it.period == 1 || !warned }
+                if (nudge != null && nudge.period > 1) {
                     warned = true
                     Log.i(TAG, "run ${r.id}: warned about a cycle of ${nudge.period} steps")
                 }
@@ -419,8 +420,9 @@ object AgentLoop {
         if (r.cancelled) throw Cancelled()
     }
 
-    private fun cycleNote(period: Int) = "note from Mitten: your last $period actions repeated the $period before them and brought back the same screens, " +
-        "so this is going in a circle. Don't repeat them: answer from what you have, try a different way, or say what blocks you."
+    private fun cycleNote(period: Int) = (if (period == 1) "note from Mitten: your last action repeated the one before it and brought back the same screen, " +
+        "so this is going in a circle. Don't repeat it: " else "note from Mitten: your last $period actions repeated the $period before them and " +
+        "brought back the same screens, so this is going in a circle. Don't repeat them: ") + "answer from what you have, try a different way, or say what blocks you."
 
     // Each step is an action, what it printed and the screen a read showed just before it. A cycle is a block of 1 to MAX_PERIOD
     // steps that the tail repeats back to back, all of that identical, so scrolling or reading item by item (new screens) never counts.

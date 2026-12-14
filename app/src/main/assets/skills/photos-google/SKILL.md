@@ -1,6 +1,6 @@
 ---
 name: photos-google
-description: Google Photos. Find the latest photos and screenshots, open one, share it, and move it to trash once the user says yes.
+description: Google Photos. Find the latest photos and screenshots, open one, share it, and move it to trash.
 metadata:
   packages: com.google.android.apps.photos
   covers: recent photos, screenshots, share a photo, delete a photo
@@ -28,7 +28,9 @@ Then tap the first "Photo taken on …" by its whole label.
 
 - Latest photo or screenshot: the first "Photo taken on …" of that folder; the label is when it was taken.
 - Share: open it, "Share". Android's share sheet lists people as "NAME Messages" and apps; tap the one the user named and go on with that app's card.
-- Delete: `phone ask delete "1 photo"` first. Then "Delete"; the first time "Got it"; then "Move to trash". "Moved to trash" with "Undo" confirms it.
+- Delete: "Delete"; the first time "Got it"; then "Move to trash". "Moved to trash" with "Undo" confirms it.
+- Clean up several ("clean up my screenshots"): don't scroll or count. Your next step is `phone ask delete` naming up to 10 photos on screen by time, then "and more" if the folder goes on.
+- Empty the trash: "Show Navigation Drawer", "Trash", "More options", "Empty trash", then "Delete permanently (N)". A user who asked to empty it needs no question, unless "ask before acting" is on.
 
 ## Gotchas
 

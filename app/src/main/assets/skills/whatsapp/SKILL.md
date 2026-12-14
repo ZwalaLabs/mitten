@@ -9,15 +9,15 @@ metadata:
   version: 2
 ---
 
-Labels are from WhatsApp Business; plain WhatsApp is unverified and may differ (such as its search bar).
+Labels are from WhatsApp Business; plain WhatsApp may differ.
 
 ## Fast paths
 
-Open the installed one: `phone open WhatsApp`; only if no app matches, `phone open "WA Business"`. Then send in three replies, each after the last one's screen:
+Open on Chats: `phone open --fresh WhatsApp`; only if no app matches, `phone open --fresh "WA Business"`. Then send in three replies, each after the last one's screen:
 
 1. `phone tap "(You)"` (another chat: its name).
 2. `phone do 'expect "Message yourself"' 'type "Message" "On my way"'` (another chat: expect its name).
-3. Once that chat shows the text, `phone tap "Send"` alone, under the brief's rules for sending. Never put Send in a `phone do`.
+3. Once that chat shows the text, `phone tap "Send"` alone (never in a `phone do`), under the brief's rules for sending.
 
 ## Where things are
 
@@ -27,12 +27,13 @@ Open the installed one: `phone open WhatsApp`; only if no app matches, `phone op
 ## Recipes
 
 - Open a chat: `tap "Mei Lin"` on Chats, else search. Own chat: "(You)", or "New chat", "Message yourself".
+- No chat for the name in Chats or search: they aren't on WhatsApp. Never start a chat with anyone else.
 - Latest: the last rows in the chat; `phone swipe down` for older.
-- Search all chats: `phone do 'tap "Search…"' 'type "blue folder"'`; hits show at once under "MESSAGES", newest first, as `"NAME · 21:24 · You: TEXT"`. In one chat: "More options", "Search", then "Earlier" or "Later".
-- Photo: in the chat tap "Attach"; photos list newest first as `"Photo, date December 8, 2026 22:31"`. Tapping one opens the picker with it selected, "Add a caption…" and "Send 1 media"; "Close" backs out unsent.
+- Search all chats: `phone do 'tap "Search…"' 'type "blue folder"'`; hits show under "MESSAGES" as `"NAME · 21:24 · You: TEXT"`. In one chat: "More options", "Search", "Earlier" or "Later".
+- Photo: in the chat tap "Attach"; photos list newest first as `"Photo, date December 8, 2026 22:31"`. Tapping one opens the picker: "Add a caption…", "Send 1 media"; "Close" backs out unsent.
 
 ## Gotchas
 
-- It reopens where it was left (a chat, a search): tap "Back" until "Chats" shows.
+- Without `--fresh` it reopens where it was left: tap "Back" until "Chats" shows.
 - `phone do` needs whole labels: tap by part of a label with its own `phone tap`.
 - Open only the chat the task names; other chats, Updates and Calls are other people's.

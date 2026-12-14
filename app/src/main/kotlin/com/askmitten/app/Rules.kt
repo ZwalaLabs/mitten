@@ -149,16 +149,16 @@ object Rules {
             "(Mitten's settings, \"read notifications\"); your reply must say that.\n"
 
     // "Its task starts by itself" read as "without your approval" once (evals sales-04), but a run nobody started still asks
-    // before a call, before paying and before ordering (a routine only until the user says yes to its order once), so saving
-    // a rule, routine or one-time task hands the reply the truth to repeat. Only a hint: "tell me to call the dentist" mentions
-    // a call without making one, and only the model can tell.
+    // before paying and before ordering (a routine only until the user says yes to its order once), and leaves each call to the
+    // user, so saving a rule, routine or one-time task hands the reply the truth to repeat. Only a hint: "tell me to call the
+    // dentist" mentions a call without making one, and only the model can tell.
     fun promise(ctx: Context, task: String, sends: Boolean?, routine: Boolean = false): String {
         val ask = Prefs.askFirst(ctx)
         return listOfNotNull(
-            if (CALLS.containsMatchIn(task)) "calls someone" to "I'll ask you before calling" else null,
+            if (CALLS.containsMatchIn(task)) "calls someone" to "I won't call by myself: I'll send you a notification, and a call starts only from your press" else null,
             if (PAYS.containsMatchIn(task)) "pays or sends money" to "I'll ask you before paying; card, UPI and wallet payments are yours to finish" else null,
             // A delete nobody can answer ends the run, and Try again asks the user then.
-            if (DELETES.containsMatchIn(task)) "deletes something" to (if (ask) "I'll check with you before deleting" else "I'll check with you before deleting files, photos or several things") else null,
+            if (DELETES.containsMatchIn(task)) "deletes something" to (if (ask) "I'll check with you before deleting" else if (routine) "I'll ask you the first time it deletes; after your yes, later runs delete the same kind of thing without asking" else "I'll check with you before deleting a chat, anything that can't be restored or several things") else null,
             if (ORDERS.containsMatchIn(task)) "orders or buys something" to (if (ask || !routine) "I'll ask you before ordering" else "I'll ask you the first time it orders; after your yes, I'll order there again cash on delivery without asking") else null,
         ).joinToString("") { (does, line) -> "if this task itself $does, your reply must say: $line.\n" } + if (sends == true) "" else Sends.DRAFT_NOTE
     }

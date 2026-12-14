@@ -20,6 +20,9 @@ object Wording {
 
     enum class Tone { PLAIN, GOOD, EMBER }
 
+    // Ends the question before a routine's first delete; the routine's later single deletes go without one (Schedules.deleteOk).
+    const val ROUTINE_FIRST_DELETE = "this is the first time this routine deletes something, so i'm checking with you. after your yes, it deletes single items like this one without asking."
+
     private val WEEKDAYS = setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY)
     private val WEEKEND = setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)
 
@@ -67,6 +70,9 @@ object Wording {
     }
 
     fun noun(s: Schedules.Schedule) = if (s.once) "one-time task" else "routine"
+
+    // "a WhatsApp call", "an Instagram call": by the label's first letter, which is close enough for app names.
+    fun aOr(label: String) = (if (label.firstOrNull()?.lowercaseChar() in setOf('a', 'e', 'i', 'o', 'u')) "an " else "a ") + label
 
     // What a schedule's kind looks like in a caption: "once", or how often a routine repeats.
     fun label(s: Schedules.Schedule) = if (s.once) "once" else Schedules.parse(s.spec)?.let(::repeat) ?: s.spec
@@ -127,4 +133,11 @@ object Wording {
     fun spoken(r: Rules.Rule) = "when " + (if (r.from.isNotEmpty()) "${r.from} messages on ${appName(r)}" + (if (r.match.isNotEmpty()) " saying “${r.match}”" else "")
         else "${appName(r)} " + if (r.match.isNotEmpty()) "says “${r.match}”" else "sends anything") +
         (if (r.cond.isNotEmpty()) ", if ${r.cond}" else "")
+
+    // Mitten's own line under a run's answer, so a message it held back is never reported as sent.
+    fun heldBack(chats: List<String>) = chats.distinct().let { c ->
+        val names = c.map { "\u201c$it\u201d" }.let { n -> if (n.size == 1) n[0] else n.dropLast(1).joinToString(", ") + " and " + n.last() }
+        (if (c.size == 1) "Not sent: the message to " else "Not sent: the messages to ") + names +
+            ", since I couldn't confirm who " + (if (c.size == 1) "it was" else "they were") + " for. " + (if (c.size == 1) "It's" else "They're") + " in your notifications."
+    }
 }

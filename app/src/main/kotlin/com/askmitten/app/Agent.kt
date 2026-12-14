@@ -38,7 +38,10 @@ object Agent {
     private const val ACTION_MEMORY = "com.askmitten.app.MEMORY"
     private const val ACTION_HANG_UP = "com.askmitten.app.HANG_UP"
     private const val ACTION_HUSH = "com.askmitten.app.HUSH"
+    private const val EXTRA_CALL = "com.askmitten.app.CALL"
+    private const val ID_CALL_OFFER_BASE = 9100
     private const val ID_MEMORY_BASE = 6000
+    private const val ID_HELD_BASE = 9200
     private const val ID_RULE_BASE = 100
     const val ID_UNLOCK = 4
     private const val ID_LOOK = 5
@@ -51,6 +54,11 @@ object Agent {
     private const val MAX_QUEUE = 3
     private const val INJECT_COOLDOWN_MS = 1500L
     private const val CALL_OK_MS = 60_000L
+    private const val CONFIRM_MS = 15_000L
+    // WhatsApp Business takes three: the call icon, a voice/video menu, then a "Start voice call?" dialog.
+    private const val CONFIRM_STEPS = 3
+    // How long after a call tap the call may take to go live before the run's answer shows anyway.
+    private const val LIVE_WAIT_MS = 5_000L
     const val ID_CALL = 9
     private const val ID_CONSENT = 11
     private const val HALT_MS = 40_000L
@@ -179,8 +187,8 @@ object Agent {
     var interactive = false
         private set
 
-    // A call can't be taken back, so it has its own yes: the user approved `phone ask call "…"`, worded by the service,
-    // and that yes lets one tap start one call within a minute.
+    // A call can't be taken back, so it has its own yes: the user approved `phone ask call "…"` or `phone call`'s question, or
+    // `phone call` passed its check, and that yes lets one call start within a minute.
     @Volatile
     private var callOkUntil = 0L
 
@@ -188,8 +196,87 @@ object Agent {
     @Volatile
     private var callTapAt = 0L
 
-    fun approveCall() {
+    // Set when the yes opened the dialler rather than placing the call: then only a tap in the dialler showing this number counts.
+    @Volatile
+    var callNumber: String? = null
+        private set
+
+    // Set when the yes was for a call in another app: then only a call tap in that app counts.
+    @Volatile
+    var callApp: String? = null
+        private set
+
+    // The checked call behind an app yes, judged again on the screen of the tap; null once the user's own yes covers it.
+    @Volatile
+    var appCall: Changes.Call? = null
+        private set
+
+    // The app whose approved call tap was just made, so its confirm steps (a voice/video menu, a "Call?" dialog) can follow.
+    @Volatile
+    private var confirmApp: String? = null
+
+    @Volatile
+    private var confirmsLeft = 0
+
+    // The screen of the last call tap the check at the tap let go; the approved tap's becomes its confirm steps' context.
+    @Volatile
+    var passedTap = ""
+
+    // The checked call behind that tap, judged again on the confirm step's screen.
+    @Volatile
+    var confirmCall: Changes.Call? = null
+        private set
+
+    // The user said yes to a call with an app tie open, so the check at the tap has that yes as its basis and can't be asked again.
+    @Volatile
+    var appCallYes = false
+        private set
+
+    // A plain yes keeps a tie still open, so it can't widen a dialler or app yes to any call; it stands in for the check at the tap.
+    fun approveCall(inDialler: String? = null, inApp: String? = null, call: Changes.Call? = null) {
+        if (inDialler != null || inApp != null) {
+            callNumber = inDialler
+            callApp = inApp
+            appCall = call
+            appCallYes = false
+        } else if (confirming() != null) {
+            // A yes asked for midway through an app's confirm steps keeps the call in that app and chat.
+            callNumber = null
+            callApp = confirmApp
+            appCall = confirmCall
+            appCallYes = appCall != null
+        } else if (!callApproved()) {
+            callNumber = null
+            callApp = null
+            appCall = null
+            appCallYes = false
+        } else appCallYes = appCall != null
+        confirmApp = null
+        confirmCall = null
+        passedTap = ""
         callOkUntil = SystemClock.elapsedRealtime() + CALL_OK_MS
+    }
+
+    fun callOpened(screen: String) {
+        appCall = appCall?.opened(screen)
+    }
+
+    // tap: the tap command asking, so the gesture fallback of the approved tap itself can't use up a confirm step.
+    fun confirmsCall(pkg: String?, tap: Int) = pkg != null && pkg == confirming() && tap != callTapCmd
+
+    // The app whose confirm steps can still follow, each within CONFIRM_MS of the step before.
+    private fun confirming() = confirmApp?.takeIf { running && confirmsLeft > 0 && SystemClock.elapsedRealtime() - callTapAt < CONFIRM_MS }
+
+    // The app a call question is about: the one an approved call is tied to, or the one partway through its confirm steps.
+    fun callAppNow() = callApp?.takeIf { callApproved() } ?: confirming()
+
+    // Used only once the check at that tap says go; the window restarts from this step, and this tap's own fallback can't use another.
+    // The chain's checks keep the first tap's screen, the callee's chat, as what came before.
+    fun useConfirm(tap: Int) {
+        confirmsLeft--
+        callTapCmd = tap
+        callTapAt = SystemClock.elapsedRealtime()
+        tappedAt = callTapAt
     }
 
     fun callApproved() = running && SystemClock.elapsedRealtime() < callOkUntil
@@ -304,7 +391,9 @@ object Agent {
     }
 
     // Each tap that may change something is judged with its own target; null when the check couldn't answer in time or the user stopped.
-    fun checkChange(ctx: Context, control: String, around: String): Changes.Verdict? {
+    // kept: a routine's user approved its deletes in an earlier run.
+    fun checkChange(ctx: Context, control: String, around: String, kept: Boolean = false): Changes.Verdict? {
+        val askFirst = Prefs.askFirst(ctx)
         if (!running || halted()) return null
         val words = userWords
         val yes = approved
@@ -313,7 +402,7 @@ object Agent {
         val key = "$words\n${yes.size}"
         val before = if (checkedFor == key) checked else emptyList()
         val f = java.util.concurrent.FutureTask {
-            Changes.judge(ctx, control, around, words, yes, before, src)?.also { v ->
+            Changes.judge(ctx, control, around, words, yes, before, src, kept, askFirst, deleteApproved())?.also { v ->
                 if (runId == id) {
                     unlockedChange = null
                     checked = (before + "${Changes.quoted(control)}: ${v.say.name.lowercase().replace('_', ' ')} - ${Changes.quoted(v.reason)}").takeLast(4)
@@ -321,7 +410,77 @@ object Agent {
                 }
             }
         }
-        kotlin.concurrent.thread(name = "mitten-changes", isDaemon = true) { f.run() }
+        return await(f, "mitten-changes")
+    }
+
+    // The call check, judged on the user's words, the questions they approved and the run's earlier calls; null as for checkChange.
+    // note: false for the check at a tap, whose verdict is about one screen, not the call, so a later try isn't steered by it.
+    fun checkCall(ctx: Context, call: Changes.Call, note: Boolean = true): Changes.Verdict? {
+        if (!running || halted()) return null
+        val words = userWords + ruleWords.let { if (it.isEmpty()) "" else "\n$it" }
+        val yes = approved
+        val src = source
+        val id = runId
+        val run = when {
+            source == RunSource.RULE -> "a rule the user saved started it, from a message by someone else; nobody is watching" + if (watched) " (the user tapped to run it)" else ""
+            unattended() -> "a routine or one-time task the user saved started it; nobody is watching" + if (watched) " (the user tapped to run it)" else ""
+            else -> "the user started it just now"
+        }
+        val earlier = callNotes
+        return await(java.util.concurrent.FutureTask {
+            Changes.judgeCall(ctx, call, words, yes, run, earlier, src)?.also { v ->
+                if (note && runId == id) noteCall("${Changes.quoted(call.callee)}: ${v.say.name.lowercase().replace('_', ' ')} - ${Changes.quoted(v.reason)}")
+            }
+        }, "mitten-calls")
+    }
+
+    // The run's calls, so a second try meets the first answer: the check's verdicts and the user's no, which holds for the whole run.
+    @Volatile
+    private var callNotes: List<String> = emptyList()
+
+    @Volatile
+    private var declinedCalls: Set<String> = emptySet()
+
+    @Synchronized
+    private fun noteCall(s: String) {
+        callNotes = (callNotes + s).takeLast(4)
+    }
+
+    @Synchronized
+    fun declineCall(ctx: Context, number: String, callee: String) {
+        if (!running) return
+        declinedCalls = declinedCalls + callKey(ctx, number)
+        noteCall("${Changes.quoted(callee)}: the user said no")
+    }
+
+    fun callDeclined(ctx: Context, number: String) = running && callKey(ctx, number) in declinedCalls
+
+    // A number as E.164, or a Telegram @username as it is, so two usernames never share the empty digits of neither.
+    private fun callKey(ctx: Context, who: String) = if (who.startsWith("@")) who.lowercase() else Contacts.e164(who, Contacts.country(ctx))
+
+    // The contacts a name the user gave matched, as Mitten printed them this run: a number or full name picked from that list
+    // is still a contact the user named, under the name they gave.
+    @Volatile
+    private var listed: Map<String, String> = emptyMap()
+
+    @Synchronized
+    fun noteListed(ctx: Context, all: List<Contacts.Number>, given: String) {
+        if (!running) return
+        val iso = Contacts.country(ctx)
+        listed = listed + all.flatMap { listOf("#" + Contacts.e164(it.number, iso) to given, it.name.trim().lowercase() to given) }
+    }
+
+    fun listedName(who: String): String? = listed[who.trim().lowercase()]?.takeIf { running }
+
+    fun listedNumber(ctx: Context, number: String): String? = listed["#" + Contacts.e164(number, Contacts.country(ctx))]?.takeIf { running }
+
+    // A rule's sender and condition are the user's words too, written when they saved it.
+    @Volatile
+    var ruleWords = ""
+        private set
+
+    private fun <T> await(f: java.util.concurrent.FutureTask<T>, name: String): T? {
+        kotlin.concurrent.thread(name = name, isDaemon = true) { f.run() }
         val until = SystemClock.elapsedRealtime() + SENDS_WAIT_MS
         while (!halted() && SystemClock.elapsedRealtime() < until) {
             try {
@@ -371,6 +530,62 @@ object Agent {
         return if (!halted() && f.isDone) runCatching { f.get() }.getOrNull() else null
     }
 
+    // Who the user's words name, without waiting: the judge's answer if it is in, else the carried draft's.
+    private fun askedFor(): String? =
+        replyJudge?.second?.takeIf { it.isDone }?.let { runCatching { it.get() }.getOrNull() }?.to ?: draft?.forWho
+
+    // Who a send in this run must go to: the judge's reading of the user's words, or for a yes to a carried draft, who that
+    // draft was for. Null when the words name no one; a failed check is Unknown.
+    sealed class Recipient {
+        class Named(val who: String) : Recipient()
+        object Nobody : Recipient()
+        object Unknown : Recipient()
+    }
+
+    fun recipient(ctx: Context): Recipient {
+        if (!running) return Recipient.Nobody
+        if (source != RunSource.USER) {
+            val f = recipientJudge ?: return Recipient.Unknown
+            val until = SystemClock.elapsedRealtime() + SENDS_WAIT_MS
+            while (!halted() && !f.isDone && SystemClock.elapsedRealtime() < until) Thread.sleep(100)
+            val v = if (f.isDone) runCatching { f.get() }.getOrNull() else null
+            return v?.to?.let { Recipient.Named(it) } ?: if (v == null) Recipient.Unknown else Recipient.Nobody
+        }
+        val v = replyVerdict(ctx)
+        v?.to?.let { return Recipient.Named(it) }
+        draft?.forWho?.let { return Recipient.Named(it) }
+        return if (v == null) Recipient.Unknown else Recipient.Nobody
+    }
+
+    // For a task Mitten started on its own, who its saved words (and a rule's notifications) say a message goes to.
+    @Volatile
+    private var recipientJudge: java.util.concurrent.FutureTask<Sends.Reply?>? = null
+
+    // The task as the user saved or typed it, for a question about one of its sends.
+    @Volatile
+    var taskWords = ""
+        private set
+
+    // The words the recipient check reads: the user's in a task they started, else the saved task's with a rule's notifications.
+    val judgeWords: String get() = if (source == RunSource.USER) userWords else savedWords
+
+    @Volatile
+    private var savedWords = ""
+
+    // A send that never happens leaves no draft behind: the words were cleared from a chat they didn't belong in.
+    fun dropDraft() {
+        typedDraft = null
+    }
+
+    // Chats the check passed in this run, or the user approved through `phone ask send`, keyed by Gate.chatKey and recipient.
+    private val recipientOk: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    fun recipientPassed(chat: String, who: String) = running && "$chat\u0000$who" in recipientOk
+
+    fun passRecipient(chat: String, who: String) {
+        if (running) recipientOk.add("$chat\u0000$who")
+    }
+
     // The words the latest reply judgement read, so a send can tell when the user has added some since.
     fun replyJudgedOn(): String? = replyJudge?.first
 
@@ -407,7 +622,8 @@ object Agent {
 
     // A message a task the user started left typed and unsent, so the next task they start can answer it. In memory, the last one only.
     // asked: the answer that quoted it and asked the user something, which the approval check reads; null once anything else was shown.
-    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val asked: String? = null)
+    // forWho: who the user's words asked the message for, as the reply judge read them, so a yes can't send it into someone else's chat.
+    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val asked: String? = null, val forWho: String? = null)
 
     private const val DRAFT_MS = 10 * 60_000L
 
@@ -437,7 +653,7 @@ object Agent {
     private var draftSent = false
 
     fun typedMessage(text: String, pkg: String, chat: String, who: String) {
-        if (running && inApp && source == RunSource.USER && text.isNotBlank() && chat.isNotBlank()) typedDraft = Draft(text, pkg, chat, who)
+        if (running && inApp && source == RunSource.USER && text.isNotBlank() && chat.isNotBlank()) typedDraft = Draft(text, pkg, chat, who, forWho = askedFor())
     }
 
     // A draft made by an intent (sms_body, a mailto body) is never typed; the loop offers the compose box it ends on instead.
@@ -705,16 +921,53 @@ object Agent {
     var declined = false
         private set
 
-    fun useCall() {
+    @Volatile
+    private var callTapCmd = -1
+
+    fun useCall(tap: Int = -1) {
+        confirmApp = callApp
+        confirmsLeft = CONFIRM_STEPS
+        // A yes partway through a chain carries the chain's first chat screen already; it stays.
+        confirmCall = appCall?.let { if (it.before.isBlank()) it.after(passedTap) else it }
+        callTapCmd = tap
         callOkUntil = 0L
+        callNumber = null
+        callApp = null
+        appCall = null
+        callTapAt = SystemClock.elapsedRealtime()
+        if (running) tappedAt = callTapAt
+    }
+
+    // A call the user just pressed for in an offer: expected, so a run going on now doesn't hang it up, but it opens no tap.
+    fun expectCall() {
         callTapAt = SystemClock.elapsedRealtime()
     }
 
     // A call coming up now was the approved one: the yes is still open or its tap was just made.
     fun callExpected() = callApproved() || (callTapAt > 0 && SystemClock.elapsedRealtime() - callTapAt < CALL_OK_MS)
 
+    // A call the run placed is on: the user is on it, so the run's answer doesn't cover the call screen.
+    @Volatile
+    private var callOn = false
+
+    // When the run last made an approved call tap; an app's call can go live a moment after the run ends.
+    @Volatile
+    private var tappedAt = 0L
+
+    // From the call watch: the approved call went live, or the line went idle again.
+    fun callLive(on: Boolean) {
+        callOn = on && (running || tappedAt > 0)
+    }
+
     fun callConnected() {
         callOkUntil = 0L
+        callNumber = null
+        callApp = null
+        appCall = null
+        appCallYes = false
+        confirmApp = null
+        confirmCall = null
+        passedTap = ""
         callTapAt = 0L
     }
 
@@ -777,6 +1030,9 @@ object Agent {
     // A schedule's or a rule's run: nobody asked for it just now, so the screen is kept on and pressing power ends it.
     // This follows the origin even when the user started it by hand; whether they are there to answer is "watched".
     fun unattended() = running && (origin?.startsWith(Scheduler.ORIGIN) == true || origin?.startsWith(Rules.ORIGIN) == true)
+
+    // Nobody is there to see a call start, so Mitten starts none: `phone call` offers it in a notification instead.
+    fun alone() = unattended() && !watched
 
     // Someone is there to answer: a task they started, a Try again or run now they tapped. It decides only whether a delete
     // asks them and where the answer shows; keeping the screen on and power ending the run follow the origin.
@@ -1114,7 +1370,12 @@ object Agent {
         declined = false
         outcome = null
         callOkUntil = 0L
+        confirmApp = null
+        confirmCall = null
+        passedTap = ""
         callTapAt = 0L
+        callOn = false
+        tappedAt = 0L
         seenTexts.clear()
         seenCodes.clear()
         refusedLink = null
@@ -1158,9 +1419,24 @@ object Agent {
         draft?.let { Log.i("mitten", "carried a draft from the last task" + if (it.asked != null) ", asked about" else "") }
         draftOk = draft?.let { d ->
             val asked = d.asked ?: return@let null
-            java.util.concurrent.FutureTask<Boolean?> { Sends.approves(ctx, asked, d.text, display) }.also { kotlin.concurrent.thread(name = "mitten-draft", isDaemon = true) { it.run() } }
+            java.util.concurrent.FutureTask<Boolean?> { Sends.approves(ctx, asked, d.text, display, d.who, d.forWho) }.also { kotlin.concurrent.thread(name = "mitten-draft", isDaemon = true) { it.run() } }
+        }
+        // Every send is checked against who the task names, so the judge starts with the run.
+        recipientJudge = null
+        savedWords = display
+        taskWords = display
+        if (source == RunSource.USER) judgeReply(ctx) else {
+            val notes = Regex("<notification[^>]*>([\\s\\S]*?)</notification>").findAll(prompt).flatMap { m -> m.groupValues[1].lines().filter { it.isNotBlank() } }.toList()
+            if (notes.isNotEmpty()) savedWords = "$display (it runs on these notifications: ${notes.joinToString("; ") { Changes.quoted(it) }})"
+            val words = savedWords
+            recipientJudge = java.util.concurrent.FutureTask<Sends.Reply?> { Sends.replyTo(ctx, words, source) }.also { kotlin.concurrent.thread(name = "mitten-recipient-judge", isDaemon = true) { it.run() } }
         }
         approved = emptyList()
+        callNotes = emptyList()
+        declinedCalls = emptySet()
+        listed = emptyMap()
+        heldSends = emptyList()
+        recipientOk.clear()
         checked = emptyList()
         checkedFor = ""
         refusedChange = null
@@ -1168,9 +1444,11 @@ object Agent {
         replyHeld = false
         val saved = origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN)
         val rules = if (source == RunSource.RULE) Rules.behind(origin, display) else emptyList()
+        val behind = Schedules.load(ctx).firstOrNull { it.id == saved }
+        ruleWords = rules.joinToString("\n") { r -> listOfNotNull(r.from.takeIf { it.isNotEmpty() }?.let { "sender: $it" }, r.cond.takeIf { it.isNotEmpty() }?.let { "condition: $it" }).joinToString(", ") }.trim()
         when {
             source == RunSource.USER -> sendsOk = settled(true)
-            saved != null -> judgeSends(ctx, display, Schedules.load(ctx).firstOrNull { it.id == saved }?.sends ?: maySend) { Schedules.setSends(ctx, saved, it) }
+            saved != null -> judgeSends(ctx, display, behind?.sends ?: maySend) { Schedules.setSends(ctx, saved, it) }
             // Run from its page a rule is known by its words only, which two rules can share: the stricter one counts.
             else -> judgeSends(ctx, display, (if (rules.any { it.sends == false }) false else rules.firstOrNull()?.sends) ?: maySend) { v -> rules.forEach { Rules.setSends(ctx, it.id, v) } }
         }
@@ -1207,14 +1485,16 @@ object Agent {
             replyHeld -> Wording.NOT_SENT
             else -> null
         }
-        val text = Memory.maskSeen(said, HashMap(seenCodes)) + (held?.let { "\n$it" } ?: "")
+        val kept = heldSends.takeIf { it.isNotEmpty() }?.let { "\n" + Wording.heldBack(it) }.orEmpty()
+        heldSends = emptyList()
+        val text = Memory.maskSeen(said, HashMap(seenCodes)) + (held?.let { "\n$it" } ?: "") + kept
         lastDraft = when {
             // Any other answer shown since the draft's question ends it: "send it" after a rule's "reply to Amara ready" isn't about it.
             source != RunSource.USER || !inApp -> null
             stopped -> null
             // A failed run keeps no half-made draft; the one it was handed survives only if this run's words were a yes to it and it didn't go.
             failed -> draft?.takeIf { !draftSent && draftOk?.takeIf { it.isDone }?.let { f -> runCatching { f.get() }.getOrNull() } == true }
-            else -> typedDraft?.takeIf { !AgentLoop.saysSent(text) }?.let { Draft(it.text, it.pkg, it.chat, it.who, asked = text.takeIf { t -> asksAbout(t, it.text) }) }
+            else -> typedDraft?.takeIf { !AgentLoop.saysSent(text) }?.let { Draft(it.text, it.pkg, it.chat, it.who, asked = text.takeIf { t -> asksAbout(t, it.text) }, forWho = it.forWho ?: askedFor()) }
         }
         typedDraft = null
         draft = null
@@ -1256,7 +1536,10 @@ object Agent {
         manager(ctx).cancel(ID_ASK)
         // An agent that ends its own run early must not keep acting after the stop button is gone.
         kill(ctx, id)
-        val quiet = if (outcome == RunOutcome.STOPPED) "stopped" else Speaker.quiet(ctx, asked, alone, woken)
+        // Right after a call tap the call may still be starting: the answer waits to see, and shows only if it doesn't go live.
+        val pending = !callOn && tappedAt > 0 && SystemClock.elapsedRealtime() - tappedAt < LIVE_WAIT_MS
+        val quiet = if (outcome == RunOutcome.STOPPED) "stopped" else if (callOn) "a call it placed is on" else if (pending) "a call it placed may be starting"
+            else Speaker.quiet(ctx, asked, alone, woken)
         Log.i("mitten", "answer of run $runId: " + (quiet?.let { "not spoken, $it" } ?: "spoken"))
         val hush = if (quiet == null) listOf(HUSH to hushIntent(ctx)) else emptyList()
         val back = turn?.let { reopen(ctx, it) }
@@ -1282,9 +1565,28 @@ object Agent {
         if (watched) {
             watched = false
             // An open sheet shows the answer itself and keeps what the user is typing.
-            if (!AskActivity.open()) ctx.startActivity(
-                Intent(ctx, AskActivity::class.java).putExtra(AskActivity.EXTRA_RESULT, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
+            val run = runId
+            val rise = {
+                if (!AskActivity.open()) ctx.startActivity(
+                    Intent(ctx, AskActivity::class.java).putExtra(AskActivity.EXTRA_RESULT, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            when {
+                callOn -> Log.i("mitten", "answer of run $run: no sheet, a call it placed is on")
+                // A call already on when this run began, such as one an earlier run placed.
+                inCall(ctx) -> Log.i("mitten", "answer of run $run: no sheet, a call is on")
+                pending -> main.postDelayed({
+                    if (callOn) Log.i("mitten", "answer of run $run: no sheet, a call it placed went live")
+                    else if (!running) {
+                        Log.i("mitten", "answer of run $run: the call it tapped for didn't go live; the sheet rises")
+                        rise()
+                    }
+                }, LIVE_WAIT_MS - (SystemClock.elapsedRealtime() - tappedAt))
+                else -> {
+                    Log.i("mitten", "answer of run $run: the sheet rises")
+                    rise()
+                }
+            }
         }
         next(ctx)
     }
@@ -1425,6 +1727,8 @@ object Agent {
         manager(ctx).cancel(nid)
     }
 
+    private fun inCall(ctx: Context) = ctx.getSystemService(android.media.AudioManager::class.java).mode != android.media.AudioManager.MODE_NORMAL || NotifReader.inCall()
+
     // Why the sheet must not come up now, or null when the phone is unlocked, on, not in a call and not being typed in.
     private fun busy(ctx: Context): String? {
         val pm = ctx.getSystemService(android.os.PowerManager::class.java)
@@ -1433,7 +1737,7 @@ object Agent {
         return when {
             !pm.isInteractive -> "heads-up: the screen is off"
             km.isKeyguardLocked -> "heads-up: the phone is locked"
-            mode != android.media.AudioManager.MODE_NORMAL || NotifReader.inCall() -> "heads-up: a call (audio mode $mode)"
+            inCall(ctx) -> "heads-up: a call (audio mode $mode)"
             MittenService.keyboardShown() -> "heads-up: a keyboard is open"
             else -> null
         }
@@ -1618,6 +1922,113 @@ object Agent {
     }
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)
+
+    // A call nobody watched the run ask for, waiting for the user's press. The number rides in the button's own one-shot intent,
+    // so an offer outlives a restart of this app; one offer per number, the newest replacing the last.
+    private val callOfferIds = AtomicInteger((SystemClock.uptimeMillis() / 1000 % 100).toInt())
+
+    // In another app (app: package to label), the press opens the person's chat there, or the app, and the user's own tap calls.
+    // number: a phone number, or for an app offer the callee's key, such as a Telegram @username; link: that app's chat link, if any.
+    fun offerCall(ctx: Context, number: String, title: String, text: String, app: Pair<String, String>? = null, link: String? = null): Boolean {
+        val m = manager(ctx)
+        if (!m.areNotificationsEnabled() || m.getNotificationChannel(CHANNEL_ASK)?.importance == NotificationManager.IMPORTANCE_NONE) return false
+        val key = callKey(ctx, number) + (app?.let { "@${it.first}" } ?: "")
+        val active = m.activeNotifications.filter { it.id in ID_CALL_OFFER_BASE until ID_CALL_OFFER_BASE + 100 }
+        // Ids rotate rather than take the first free one: a snoozed offer isn't active, and a new one posted under its id stays snoozed.
+        val id = active.firstOrNull { it.notification.extras.getString(EXTRA_CALL) == key }?.id
+            ?: generateSequence { ID_CALL_OFFER_BASE + callOfferIds.getAndIncrement().mod(100) }.take(100).firstOrNull { i -> active.none { it.id == i } } ?: ID_CALL_OFFER_BASE
+        val direct = ctx.checkSelfPermission(android.Manifest.permission.CALL_PHONE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val press = Intent(ctx, CallNowActivity::class.java).putExtra(CallNowActivity.EXTRA_ID, id)
+            .apply {
+                if (app == null) setData(android.net.Uri.fromParts("tel", number, null))
+                else putExtra(CallNowActivity.EXTRA_APP, app.first).also { i -> link?.let { i.setData(android.net.Uri.parse(it)) } }
+            }
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // An app offer's press only opens a chat, so it stays pressable after the agent's own tap is ignored; a dialler offer's press calls, so it fires once.
+        val once = if (app == null) PendingIntent.FLAG_ONE_SHOT else 0
+        val pi = PendingIntent.getActivity(ctx, id, press, PendingIntent.FLAG_IMMUTABLE or once or PendingIntent.FLAG_CANCEL_CURRENT)
+        // Without the call permission the button opens the dialler with the number, and the user's own tap there places it.
+        val label = when {
+            app != null -> "Open ${app.second}"
+            direct && !Contacts.emergency(ctx, number) -> "Call now"
+            else -> "Open dialler"
+        }
+        val action = Notification.Action.Builder(null, label, pi).apply { if (android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) }.build()
+        // An app offer's body opens the chat through the same press, so the user's call there counts as expected.
+        val body = if (app != null) Intent(press) else Intent(Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", number, null))
+        val public = Notification.Builder(ctx, CHANNEL_ASK).setSmallIcon(R.drawable.ic_pebble_small).setColor(Look.accent)
+            .setContentTitle("A call is waiting for you").setContentText("Unlock to see more").build()
+        val n = Notification.Builder(ctx, CHANNEL_ASK).setSmallIcon(R.drawable.ic_pebble_small).setColor(Look.accent)
+            .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public).setAutoCancel(true).addAction(action)
+            // Only the button places the call; tapping the offer itself opens the dialler with the number, or the chat.
+            .setContentIntent(PendingIntent.getActivity(ctx, id + 100, body, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .addExtras(android.os.Bundle().apply { putString(EXTRA_CALL, key) })
+            // Its own group, so Android doesn't fold it under Mitten's answers where its button is out of sight.
+            .setGroup("call-$id").build()
+        m.notify(id, n)
+        Log.i("mitten", "offered a call in a notification")
+        return true
+    }
+
+    // A press the agent's own input may have made, or one Android won't place, still leaves the user the dialler with the number.
+    fun callNow(ctx: Context, number: String) {
+        val tel = android.net.Uri.fromParts("tel", number, null)
+        val direct = ctx.checkSelfPermission(android.Manifest.permission.CALL_PHONE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        // Android places an emergency call only from its dialler, so that press opens it with the number for the user's own tap.
+        // The press places the call itself and opens no tap approval, which a run going on now could use for another call.
+        if (direct && !Contacts.emergency(ctx, number) && !tooSoon()) {
+            expectCall()
+            if (runCatching { ctx.getSystemService(android.telecom.TelecomManager::class.java).placeCall(tel, null) }.isSuccess) {
+                Log.i("mitten", "placed the call the user pressed")
+                return
+            }
+        }
+        Log.i("mitten", "opened the dialler for a call offer")
+        runCatching { ctx.startActivity(Intent(Intent.ACTION_DIAL, tel).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    // The person's chat in that app where its link opens there, else the app itself.
+    fun chatIntent(ctx: Context, pkg: String, link: String?): Intent? {
+        val view = link?.let {
+            Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it)).setPackage(pkg)
+        }?.takeIf { ctx.packageManager.queryIntentActivities(it, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY).isNotEmpty() }
+        return (view ?: ctx.packageManager.getLaunchIntentForPackage(pkg))?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    // A press for a call in another app only opens the chat: the call goes from the user's own tap there.
+    fun openChat(ctx: Context, pkg: String, link: String?) {
+        val i = chatIntent(ctx, pkg, link)
+        if (i == null) {
+            Log.i("mitten", "couldn't open $pkg for a call offer")
+            return
+        }
+        Log.i("mitten", "opened $pkg for a call offer${if (i.data != null) " at the chat" else ""}")
+        // The user's call there may start while a run goes on, which must not take it for one of its own and hang it up.
+        expectCall()
+        runCatching { ctx.startActivity(i) }
+    }
+
+    private val heldIds = AtomicInteger()
+
+    // Sends a task nobody watched couldn't confirm, held back this run; the run's result names them, so its answer can't say they went.
+    @Volatile
+    private var heldSends: List<String> = emptyList()
+
+    // Only a notice: the words may be someone else's, so nothing here sends them. Its tap opens the sheet with a task to send
+    // them filled in, for the user to read and start themselves.
+    fun holdSend(ctx: Context, app: String, chat: String, who: String, text: String) {
+        heldSends = heldSends + chat
+        val nid = ID_HELD_BASE + heldIds.incrementAndGet() % 100
+        // Shown to the user and typed into their task as plain words; JSON escaping would put backslashes in both.
+        val t = "\u201c$text\u201d"
+        val fill = "send $t to \u201c$chat\u201d in $app"
+        val tap = PendingIntent.getActivity(ctx, 70_000 + nid, AskActivity.open(ctx, AskActivity.OPEN_FILL, fill), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val why = if (who.isEmpty()) "I couldn't confirm that's who this task means" else "I couldn't confirm that's who you meant by \u201c$who\u201d"
+        post(ctx, nid, CHANNEL_ANSWER, "Didn't send to $chat", "$why.\n$t\nFor: $taskWords\nTap to send it yourself.", ongoing = false, actions = emptyList(), tap = tap, autoCancel = true,
+            shown = "A message wasn't sent")
+        Log.i("mitten", "held a send in a notification")
+    }
 
     fun hangUpIntent(ctx: Context): PendingIntent = broadcast(ctx, ACTION_HANG_UP, null, 60_000)
 
