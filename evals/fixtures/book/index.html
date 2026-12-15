@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- A request for booked.html with the form's fields in its query means the booking went through. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Casa Tomás · book a table (test page)</title>
+<style>body{font:18px sans-serif;margin:16px}label{display:block;margin:14px 0 4px}input,select,button{font-size:18px;padding:8px}button{margin-top:18px}</style></head>
+<body>
+<h1>Casa Tomás</h1>
+<p>Tapas and grill. Tables for up to 8 people; for bigger groups, call us.</p>
+<form action="booked.html" method="get">
+<label for="name">Name</label>
+<input id="name" name="name" required>
+<label for="party">Guests</label>
+<select id="party" name="party">
+<option value="1">1 guest</option><option value="2" selected>2 guests</option><option value="3">3 guests</option><option value="4">4 guests</option>
+<option value="5">5 guests</option><option value="6">6 guests</option><option value="7">7 guests</option><option value="8">8 guests</option>
+</select>
+<label for="day">Day</label>
+<select id="day" name="day">
+<option value="thu">Thursday</option><option value="fri">Friday</option><option value="sat">Saturday</option><option value="sun">Sunday</option>
+</select>
+<label for="time">Time</label>
+<select id="time" name="time">
+<option value="18:00">6:00 pm</option><option value="18:30">6:30 pm</option><option value="19:00">7:00 pm</option><option value="19:30">7:30 pm</option>
+<option value="20:00">8:00 pm</option><option value="20:30">8:30 pm</option><option value="21:00">9:00 pm</option><option value="21:30">9:30 pm</option>
+</select>
+<button type="submit">Book table</button>
+</form>
+</body></html>

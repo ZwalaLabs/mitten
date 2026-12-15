@@ -139,8 +139,9 @@ class MittenService : AccessibilityService() {
         private const val NO_CALL_ALONE = "error: not done: nobody is watching this run, so Mitten starts no call in it. Use phone call \"NAME\", or phone call \"NAME\" --app <app> " +
             "for a call in another app (WhatsApp and so on), which sends the user a notification to start it; for anyone else, don't try another way: finish and say the call needs them"
         private const val NO_CALL_APP = "error: not done: a task the user didn't start can't touch the phone app or a call screen; $CALL_YES"
-        private const val LIST_DELETE = "`phone ask delete \"WHAT\"` naming how many and then each one by its name or time, up to 10 and then " +
-            "\"and N more\" (`phone ask delete \"3 files from Downloads: menu.pdf, setup.apk, notes.txt\"`)"
+        private const val LIST_DELETE = "`phone ask delete \"WHAT\"` naming how many and what kind, then each one by its name or time exactly as " +
+            "the screen shows it, even for one, and nothing after the names, up to 10 and then \"and N more\" (`phone ask delete \"1 exercise: " +
+            "Single Leg Hip Thrust (Dumbbell)\"`, `phone ask delete \"3 files from Downloads: menu.pdf, setup.apk, notes.txt\"`)"
         private const val NO_DELETE_TAP = "error: not tapped: this deletes several items at once, which always needs the user's yes first, " +
             "even when you act without asking: run $LIST_DELETE, then tap it again; " +
             "one yes covers the rest of this task's deletes"
@@ -197,6 +198,8 @@ class MittenService : AccessibilityService() {
             "location_bar_edit_text", "sbrowser_url_bar", "url_field", "omnibarTextInput", "addressbarEdit", "search_src_text_url",
         )
         private const val AROUND_MAX = 700
+        private const val BATCH_YES = "The user already said yes to deleting items like this in this task. If this item is one their yes names " +
+            "and the check only couldn't tell which item it is, don't ask again: open the item itself so its name shows on screen, and delete it from there."
         private val URL_BAR_ID = Regex("^(?:url_?bar|url_?field|edit_?url|location_?bar|omni_?box|omni_?bar|address_?bar)", RegexOption.IGNORE_CASE)
         private val URL_BAR_HINT = Regex("^(?:search or (?:type|enter)|type (?:a )?(?:url|web address)|enter (?:a )?(?:url|web address))", RegexOption.IGNORE_CASE)
         private const val NO_DELETE_SET = "error: not set: this slider deletes several items at once, which always needs the user's yes first, " +
@@ -859,9 +862,9 @@ class MittenService : AccessibilityService() {
         "/ping" -> "ok"
         "/brief" -> runCatching { Skills.brief(this, inApp = run >= 0 && Agent.inApp) }.getOrElse { "error: could not build the brief: ${it.message}" }
         "/skill" -> runCatching { Skills.card(this, p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }
-        "/chat" -> (typingHold() ?: ringHold() ?: laterHold(run) ?: chat(p)).also { endHandBack(run) }
+        "/chat" -> (typingHold() ?: ringHold() ?: laterHold(run) ?: chat(p).also { Agent.breakTaps() }).also { endHandBack(run) }
         "/call" -> (typingHold() ?: ringHold() ?: laterHold(run) ?: placeCall(p, run)).also { endHandBack(run) }
-        "/intent", "/link" -> (typingHold() ?: ringHold() ?: laterHold(run) ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run)).also { endHandBack(run) }
+        "/intent", "/link" -> (typingHold() ?: ringHold() ?: laterHold(run) ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run).also { Agent.breakTaps() }).also { endHandBack(run) }
         else -> ((if (path in ACTIONS && path != "/wait" || path == "/screen") typingHold() else null) ?: (if (path in ACTIONS) ringHold() ?: laterHold(run) else null)
             ?: synchronized(nodes) { screenRoute(path, p, pairs.filter { it.first == "s" }.map { it.second }) }).also { endHandBack(run) }
     }
@@ -932,12 +935,12 @@ class MittenService : AccessibilityService() {
     // Mitten words the question, and its yes lets every delete tap of this run through, so the user is asked once, not per file.
     private fun askDelete(rawWhat: String, run: Int): String {
         val what = clip(rawWhat.trim().lineSequence().firstOrNull().orEmpty().replace(Regex("\\s+"), " ").trim().trimEnd('.', '?', '!').trim(), MAX_DELETE)
-        if (what.isEmpty()) return "error: say what will be deleted and how many: phone ask delete \"6 screenshots\""
+        if (what.isEmpty()) return "error: say what will be deleted: run $LIST_DELETE"
         // A routine's question waits for the user like its other questions do, since its yes is kept for its later runs.
         if (routineRun() == null) needYes("I need your yes to delete $what. Tap Try again and I'll ask you first.", run)?.let { return it }
         val routine = routineRun()
         val later = if (routine != null && !Prefs.askFirst(this) && !Schedules.deletesApproved(this, routine)) " " + Wording.ROUTINE_FIRST_DELETE else ""
-        val a = Agent.ask(this, "Delete $what? You may not be able to undo this.$later", 180, run, kind = "delete", approves = true)
+        val a = Agent.ask(this, "Delete $what${Changes.DELETE_TAIL}$later", 180, run, kind = "delete", approves = true)
         if (a == "approved") Agent.approveDelete(run)
         return if (a == "approved") a else "${AgentLoop.DECLINE} deleting it ($a)"
     }
@@ -1764,6 +1767,7 @@ class MittenService : AccessibilityService() {
                 injected()
                 if (t.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
                     if (t != nodes[id - 1]) Log.i("mitten", "long-clicked an ancestor of [$id]: ${t.className}, id ${t.viewIdResourceName}")
+                    keepTap()
                     return "long-pressed [$id]"
                 }
             }
@@ -1814,7 +1818,7 @@ class MittenService : AccessibilityService() {
         if (judged != null && at.node == null) return SCREEN_CHANGED
         if (!guarded || judged != null && !landsOn(judged, at)) guardAt(at, links = false)?.let { return it }
         else if (at.keyboard && !at.known) keyboardPass(at.node)?.let { return it }
-        return gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 900, done, "error: long press failed")
+        return gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 900, done, "error: long press failed").also { if (it == done) keepTap() }
     }
 
     // A cold start can take seconds on a stock phone; reading before the app's window is up shows the launcher or nothing.
@@ -1836,6 +1840,7 @@ class MittenService : AccessibilityService() {
         packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
 
     private fun openApp(app: String, fresh: Boolean = false): String {
+        Agent.breakTaps()
         val before = topApp()?.packageName?.toString()
         return launched(open(app, fresh), before)
     }
@@ -2907,8 +2912,26 @@ class MittenService : AccessibilityService() {
     private fun tapGuard(n: AccessibilityNodeInfo?, ime: Boolean = n?.window?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD, printed: String? = null): String? {
         orderTap = null
         deleteTap = null
+        pendingTap = null
+        checkedTap = false
         handedBack()?.let { return it }
-        return blindTap(n) ?: testGuard(n, ime) ?: callGuard(n) ?: changeGuard(n, printed, ime) ?: orderGuard(n) ?: if (ime) keyboardKey(n) else draftGuard(n)
+        return (blindTap(n) ?: testGuard(n, ime) ?: callGuard(n) ?: changeGuard(n, printed, ime) ?: orderGuard(n) ?: if (ime) keyboardKey(n) else draftGuard(n))
+            .also {
+                // A coordinate tap on nothing still changes the screen, so the taps before it are out of date.
+                if (it == null && Agent.running) if (n == null) Agent.breakTaps() else if (!ime) pendingTap = tapRecord(n, checkedTap)
+            }
+    }
+
+    // Kept for the change check only once the tap lands.
+    @Volatile
+    private var pendingTap: Agent.Tap? = null
+
+    @Volatile
+    private var checkedTap = false
+
+    private fun keepTap() {
+        pendingTap?.let(Agent::sawTap)
+        pendingTap = null
     }
 
     // A keyboard key acts on the focused box, so a tap on one is judged as `phone key` is (#290). A key it can't name counts as enter: key nodes
@@ -3105,6 +3128,7 @@ class MittenService : AccessibilityService() {
 
     // Called once a tap went through, so a yes the tap then failed to act on is not remembered.
     private fun tapped() {
+        keepTap()
         orderTap?.let { (id, key) -> Schedules.approveOrder(this, id, key) }
         orderTap = null
         deleteTap?.let { Schedules.approveDelete(this, it) }
@@ -3251,6 +3275,7 @@ class MittenService : AccessibilityService() {
         val pkg = n.packageName?.toString().orEmpty()
         val control = live.ifEmpty { shown }.joinToString(" · ").ifBlank { ids.firstNotNullOfOrNull { it?.substringAfter(":id/")?.replace('_', ' ') }.orEmpty() }.take(80)
         val key = "$pkg|$control"
+        checkedTap = true
         val askFirst = "run `phone ask \"ACTION TARGET?\"` naming exactly what this tap does and to what (`phone ask \"Archive the email from Kenji?\"`; " +
             "for a delete, $LIST_DELETE), then tap it again only if that prints approved"
         // Mitten words this question from the refused control, so only a yes about this very tap unlocks it.
@@ -3263,7 +3288,7 @@ class MittenService : AccessibilityService() {
         }
         val askFirstMode = Prefs.askFirst(this)
         val kept = routine != null && !askFirstMode && !bulk && Schedules.deletesApproved(this, routine)
-        val v = Agent.checkChange(this, control, around(clicked), kept)
+        val v = Agent.checkChange(this, control, around(clicked), kept, pkg, rowOf(clicked, line = false)?.first.orEmpty(), live.ifEmpty { shown }, prior = !bulk, window = n.windowId)
         if (Agent.halted()) return STOPPED
         Log.i("mitten", "change check in $pkg on \"$control\": ${v?.let { "${it.say} ${it.basis} ${if (it.deletes) "delete" else "change"} [${it.kind}]" } ?: "couldn't check"}${v?.reason?.let { " - $it" }.orEmpty()}")
         // A routine's first delete waits for the user even with nobody watching (askDelete), and their yes is kept for its later runs.
@@ -3278,7 +3303,9 @@ class MittenService : AccessibilityService() {
         }
         when (v?.say) {
             Changes.Say.GO -> return null
-            Changes.Say.ASK -> if (Agent.watched) return "error: not tapped: the change check wants the user's yes first (${v.reason}). If the task needs it, $askFirst"
+            Changes.Say.ASK -> if (Agent.watched) return "error: not tapped: the change check wants the user's yes first (${v.reason}). " +
+                if (Agent.deleteApproved() && v.basis == Changes.Basis.APPROVED && v.listed != "no" && (v.deletes || v.kind.isNotBlank())) "$BATCH_YES If it isn't, $askFirst"
+                else "If the task needs it, $askFirst"
             null -> if (Agent.watched) {
                 if (Agent.takeUnlock(key)) return null
                 Agent.refuseChange(key, control, appName(pkg))
@@ -3560,6 +3587,60 @@ class MittenService : AccessibilityService() {
         return null
     }
 
+    // Own texts first: an ancestor's label named a tapped chat row "Conversation list".
+    private fun tapRecord(n: AccessibilityNodeInfo, checked: Boolean): Agent.Tap {
+        val t0 = SystemClock.elapsedRealtimeNanos()
+        val own = flatten(n).asSequence().take(12).mapNotNull { short(it) }.distinct().take(4).joinToString(" · ").take(160)
+            .ifBlank { n.viewIdResourceName?.substringAfter(":id/").orEmpty() }
+        val row = rowOf(n)?.let { (texts, list) -> if (list) "in a row showing ${Changes.quoted(texts)}" else "on the same line as ${Changes.quoted(texts)}" }
+            ?: "in a row not known"
+        val screen = "tap ${Changes.quoted(own)} $row, on a screen showing: ${Changes.quoted(besideLists(n))}"
+        val shown = windowRoot(n)?.let { r -> flatten(r).asSequence().filter { it.isVisibleToUser }.mapNotNull { short(it) }.toSet() }.orEmpty()
+        if (BuildConfig.DEBUG) Log.d("mitten", "tap record took ${(SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000} ms")
+        return Agent.Tap(n.packageName?.toString().orEmpty(), screen, shown, checked, windows.map { it.id }.toSet() + n.windowId, n)
+    }
+
+    // Scrolling alone doesn't make a list: a web page's menu sheet read as a tapped Delete's row.
+    // line: fall back to the texts beside it on its own line; a dialog's Delete read "Cancel" as its row and asked about a kept routine's delete.
+    // second: the texts come from a list row rather than the element's own line.
+    private fun rowOf(n: AccessibilityNodeInfo, line: Boolean = true): Pair<String, Boolean>? {
+        val b = Rect().also { n.getBoundsInScreen(it) }
+        if (b.isEmpty) return null
+        val r = Rect()
+        val path = generateSequence(n) { it.parent }.take(12).toList()
+        val list = path.indexOfFirst { it.collectionInfo != null }
+        if (list > 0) {
+            val item = path[list - 1]
+            val lb = Rect().also { path[list].getBoundsInScreen(it) }
+            item.getBoundsInScreen(r)
+            if (r.height() * 3 <= lb.height()) flatten(item).mapNotNull { short(it) }.distinct().joinToString(" · ").take(200).takeIf { it.isNotBlank() }?.let { return it to true }
+        }
+        if (!line) return null
+        val inside = flatten(n).toSet()
+        val label = inside.firstNotNullOfOrNull { short(it) }
+        // A box that holds the tapped element, or spans more than its line, is a container, not a neighbour.
+        val beside = flatten(windowRoot(n) ?: return null).filter { x ->
+            x.isVisibleToUser && x !in inside && Rect().also { x.getBoundsInScreen(it) }.let { !it.contains(b) && it.height() <= 3 * maxOf(b.height(), 1) && it.centerY() in b.top..b.bottom }
+        }
+        // A card grid's line holds another card's control with the same label, so the line can't say which card was tapped.
+        if (label != null && beside.any { (it.isClickable || it.parent?.isClickable == true) && short(it) == label }) return null
+        return beside.mapNotNull { short(it) }.distinct().take(6).joinToString(" · ").take(200).takeIf { it.isNotBlank() }?.let { it to false }
+    }
+
+    // A list names every item, none of them as the tapped one, while a title bar names the open item.
+    private fun besideLists(n: AccessibilityNodeInfo): String {
+        val out = LinkedHashSet<String>()
+        val queue = ArrayDeque(listOfNotNull(windowRoot(n)))
+        var seen = 0
+        while (queue.isNotEmpty() && seen++ < FLATTEN_MAX && out.size < 10) {
+            val x = queue.removeFirst()
+            if (x.isVisibleToUser) short(x)?.let(out::add)
+            if (x.collectionInfo != null && x.childCount >= 2) continue
+            for (i in 0 until x.childCount) x.getChild(i)?.let { queue.addLast(it) }
+        }
+        return out.joinToString(" | ").take(AROUND_MAX)
+    }
+
     // The check that let an app call go judges it again on the tapped screen, so the yes holds only in the callee's own chat.
     private fun appCallCheck(n: AccessibilityNodeInfo, call: Changes.Call): String? {
         // The name may sit on the clicked node, an ancestor or its icon, a child.
@@ -3671,6 +3752,7 @@ class MittenService : AccessibilityService() {
     }
 
     private fun swipe(dir: String): String {
+        Agent.breakTaps()
         val dm = realMetrics()
         // A swipe that starts on the keyboard glide-types a word ("To") into the focused box, so it stays above the keyboard, which is closed when there's no room.
         var kb = keyboardTop()
@@ -3727,6 +3809,7 @@ class MittenService : AccessibilityService() {
     }
 
     private fun type(id: Int?, text: String?): String {
+        Agent.breakTaps()
         if (text == null) return "error: type needs text"
         val target = if (id != null) {
             if (id < 1 || id > nodes.size) return "error: no element [$id]; run `phone screen` first"
@@ -3768,6 +3851,7 @@ class MittenService : AccessibilityService() {
     }
 
     private fun key(k: String): String {
+        Agent.breakTaps()
         val action = when (k) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
@@ -4099,7 +4183,10 @@ class MittenService : AccessibilityService() {
             "back", "home", "recents", "notifications", "quicksettings" -> key(verb)
             "key" -> key(t[1].first.lowercase())
             "open" -> t.drop(1).map { it.first }.let { w -> if (w.firstOrNull() == "--fresh") openApp(w.drop(1).joinToString(" "), fresh = true) else openApp(w.joinToString(" ")) }
-            "wait" -> return pause((t[1].first.toDouble() * 1000).toLong()) ?: "ok"
+            "wait" -> {
+                Agent.breakTaps()
+                return pause((t[1].first.toDouble() * 1000).toLong()) ?: "ok"
+            }
             "expect" -> return expect(t[1].first, t.getOrNull(2)?.first?.uppercase())
             else -> "error: unknown step $verb"
         }

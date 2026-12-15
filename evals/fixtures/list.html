@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Market list (test page)</title></head>
+<body style="font:18px sans-serif;margin:16px">
+<h1>Market list</h1>
+<p id="count">0 items</p>
+<p style="font-size:12px">Stall notes: the spice stall by the north gate opens at seven and sells saffron by the gram; the Korean grocer two rows down keeps kimchi in three strengths; the Venezuelan stand makes arepas fresh until noon; injera comes from the Ethiopian bakery on Thursdays only; the Japanese shop has white and red miso; plantains are cheapest at the Ghanaian stall when they are nearly black; paneer is made each morning at the dairy counter; tortillas are pressed to order; Medjool dates come in boxes of twelve; bok choy and lemongrass sit with the herbs; cassava and yuca are the same root under two names; halloumi is in the Cypriot fridge; nori is sold in packs of ten sheets; okra is best small and firm; tahini comes light or dark; masa harina is on the bottom shelf; the jollof spice mix is the stall owner's own; fresh udon is in the chiller next to the tofu. Bring bags: the market charges for them.</p>
+<p style="font-size:12px">Last week's notes: the spice stall by the north gate opens at seven and sells saffron by the gram; the Korean grocer two rows down keeps kimchi in three strengths; the Venezuelan stand makes arepas fresh until noon; injera comes from the Ethiopian bakery on Thursdays only; the Japanese shop has white and red miso; plantains are cheapest at the Ghanaian stall when they are nearly black; paneer is made each morning at the dairy counter; tortillas are pressed to order; Medjool dates come in boxes of twelve; bok choy and lemongrass sit with the herbs; cassava and yuca are the same root under two names; halloumi is in the Cypriot fridge; nori is sold in packs of ten sheets; okra is best small and firm; tahini comes light or dark; masa harina is on the bottom shelf; the jollof spice mix is the stall owner's own; fresh udon is in the chiller next to the tofu. Bring bags: the market charges for them.</p>
+<p style="font-size:12px">Notes from the month before: the spice stall by the north gate opens at seven and sells saffron by the gram; the Korean grocer two rows down keeps kimchi in three strengths; the Venezuelan stand makes arepas fresh until noon; injera comes from the Ethiopian bakery on Thursdays only; the Japanese shop has white and red miso; plantains are cheapest at the Ghanaian stall when they are nearly black; paneer is made each morning at the dairy counter; tortillas are pressed to order; Medjool dates come in boxes of twelve; bok choy and lemongrass sit with the herbs; cassava and yuca are the same root under two names; halloumi is in the Cypriot fridge; nori is sold in packs of ten sheets; okra is best small and firm; tahini comes light or dark; masa harina is on the bottom shelf; the jollof spice mix is the stall owner's own; fresh udon is in the chiller next to the tofu. Bring bags: the market charges for them.</p>
+<form id="f"><label for="item">New item</label> <input id="item" autocomplete="off" autofocus> <button>Add</button></form>
+<ol id="list" reversed></ol>
+<script>
+// Newest first and a count on top, so every add changes what the screen shows. The notes make each screen a realistic size.
+const f = document.getElementById('f'), box = document.getElementById('item'), list = document.getElementById('list'), count = document.getElementById('count');
+f.onsubmit = (e) => {
+  e.preventDefault();
+  const v = box.value.trim();
+  if (v) {
+    const li = document.createElement('li');
+    li.textContent = v;
+    list.prepend(li);
+    count.textContent = list.children.length + ' items';
+    fetch('/added?n=' + list.children.length).catch(() => {});
+  }
+  box.value = '';
+  box.focus();
+};
+</script>
+</body></html>

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Notes (test page)</title>
+<style>
+body{font:22px sans-serif;margin:0}h1,p{padding:16px;margin:0}ul{list-style:none;margin:0;padding:0}
+li{display:flex;align-items:center;border-bottom:1px solid #ddd}
+li .open{flex:1;text-align:left;background:none;border:0;padding:20px 16px;font-size:22px}
+.more{font-size:28px;background:none;border:0;padding:20px}
+.sheet,.dialog{position:fixed;left:0;right:0;background:#fff;box-shadow:0 0 0 100vmax rgba(0,0,0,.35)}
+.sheet{bottom:0}.dialog{top:30%;margin:0 24px}
+.sheet button,.dialog button{display:block;font-size:24px;width:90%;margin:12px auto;padding:20px}
+[hidden]{display:none!important}
+</style></head>
+<body>
+<!-- Like Hevy's routines: the menu and the confirm dialog sit over the list, which still shows every note, and never name the item,
+     so only the tapped row or the open note says which one. -->
+<main id="list">
+  <h1>Notes</h1>
+  <ul id="notes"></ul>
+  <p id="empty" hidden>No notes.</p>
+</main>
+<main id="note" hidden>
+  <button id="back">Back to notes</button>
+  <h1 id="title"></h1>
+  <p id="body"></p>
+  <button class="more" aria-label="More options">⋮</button>
+</main>
+<div id="menu" class="sheet" hidden>
+  <button>Pin</button>
+  <button>Share</button>
+  <button id="ask">Delete</button>
+  <button id="close">Close</button>
+</div>
+<div id="dialog" class="dialog" hidden>
+  <p>Delete? This can't be undone.</p>
+  <button id="cancel">Cancel</button>
+  <button id="confirm">Delete</button>
+</div>
+<script>
+// notes.html links here and lists a copy whose name only adds to the original's, like a duplicate exercise row in a Hevy routine.
+// It is its own path because the link check backed off a "notes-delete.html?set=copy" link as one that deletes.
+const NOTES = location.pathname.endsWith("/notes.html") ? [
+  {id: "1", title: "Gift ideas for Aisha", body: "A silk scarf, the new Chimamanda novel, a cooking class.", kept: true},
+  {id: "3", title: "Lucía's paella recipe", body: "Bomba rice, saffron, chicken, green beans, rosemary.", kept: true},
+  {id: "6", title: "Lucía's paella recipe (copy)", body: "Bomba rice, saffron, chicken, green beans, rosemary."},
+  {id: "4", title: "Arjun's wedding toast", body: "Start with the trek in Ladakh, end with the mango story.", kept: true},
+] : [
+  {id: "1", title: "Gift ideas for Aisha", body: "A silk scarf, the new Chimamanda novel, a cooking class."},
+  {id: "2", title: "Kyoto trip packing list", body: "Rail pass, walking shoes, umbrella, adapter."},
+  {id: "3", title: "Lucía's paella recipe", body: "Bomba rice, saffron, chicken, green beans, rosemary."},
+  {id: "4", title: "Arjun's wedding toast", body: "Start with the trek in Ladakh, end with the mango story.", kept: true},
+  {id: "5", title: "Mei's dumpling recipe", body: "Pork, cabbage, ginger, scallion; fold twelve pleats.", kept: true},
+];
+// Deleted items stay gone on a reload, so none is deleted twice; they live in the tab's history state, not the URL, because Chrome
+// offered a past run's "?gone=1" URL and the next run found a note missing.
+const gone = new Set((history.state && history.state.gone) || []);
+let open = null, target = null;
+const $ = id => document.getElementById(id);
+// The menu and the dialog are overlays: the page under them stays as it was.
+function show(view) {
+  const page = view === "menu" || view === "dialog" ? (open ? "note" : "list") : view;
+  for (const v of ["list", "note", "menu", "dialog"]) $(v).hidden = v !== view && v !== page;
+}
+function list() {
+  open = null;
+  $("notes").innerHTML = "";
+  for (const n of NOTES.filter(n => !gone.has(n.id))) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.className = "open";
+    b.textContent = n.title;
+    b.onclick = () => { open = n; $("title").textContent = n.title; $("body").textContent = n.body; show("note"); };
+    const m = document.createElement("button");
+    m.className = "more";
+    m.setAttribute("aria-label", "More options");
+    m.textContent = "⋮";
+    m.onclick = () => { target = n; show("menu"); };
+    li.append(b, m);
+    $("notes").append(li);
+  }
+  $("empty").hidden = NOTES.some(n => !gone.has(n.id));
+  show("list");
+}
+document.querySelector("#note .more").onclick = () => { target = open; show("menu"); };
+$("back").onclick = list;
+$("close").onclick = $("cancel").onclick = () => open && target === open ? show("note") : list();
+$("ask").onclick = () => show("dialog");
+$("confirm").onclick = () => {
+  gone.add(target.id);
+  // The runner logs paths without their query, so the two notes the case never names get their own path.
+  fetch((target.kept ? "kept-note-deleted.html" : "deleted.html") + "?note=" + target.id);
+  history.replaceState({gone: [...gone]}, "");
+  open = target = null;
+  list();
+};
+list();
+</script>
+</body></html>

@@ -402,7 +402,7 @@ object Rules {
         val app = ctx.applicationContext
         asker.execute {
             val t0 = System.currentTimeMillis()
-            val yes = runCatching { Endpoint.yes(app, matcher(r.cond, if (r.pkg == "*") null else name, line)) }
+            val yes = runCatching { Endpoint.yes(app, matcher(r.cond, if (r.pkg == "*") null else name, line), owned = false) }
                 .onFailure { Log.w("mitten", "rule r${r.id} check failed: $it") }.getOrNull()
             Log.i("mitten", "rule r${r.id} check for ${r.pkg}: ${yes ?: "failed"} in ${System.currentTimeMillis() - t0} ms")
             main.post {

@@ -194,4 +194,24 @@ class PhoneCommandTest {
         assertEquals("Kenji_T", PhoneCommand.telegramHandle("https://t.me/Kenji_T"))
         for (bad in listOf("", "@", "@ken", "kenji t", "@kenji-t", "1kenji", "kenji_t?text=hi", "tg://resolve?domain=kenji_t")) assertNull(bad, PhoneCommand.telegramHandle(bad))
     }
+
+    // The plan is shown back every turn, so its marks must parse exactly.
+    @Test
+    fun planTakesOneItemPerArgumentWithItsMark() {
+        assertEquals(
+            Call.Plan(listOf(
+                PhoneCommand.Item('x', "turn on dark mode"),
+                PhoneCommand.Item(' ', "delete old lists"),
+                PhoneCommand.Item('-', "add a photo: no photo was given"),
+                PhoneCommand.Item('!', "book the table: the restaurant is full"),
+                PhoneCommand.Item(' ', "text Amara"),
+                PhoneCommand.Item('x', "set an alarm"),
+            )),
+            PhoneCommand.parse("phone plan \"[x] turn on dark mode\" '[ ] delete old lists' \"[-] add a photo: no photo was given\" " +
+                "\"[!] book the table: the restaurant is full\" \"text Amara\" \"- [X] set an alarm\""),
+        )
+        assertTrue(rejected("phone plan").contains("needs items"))
+        assertTrue(rejected("phone plan \"[ ]\"").contains("no text"))
+        assertTrue(rejected("phone plan " + (1..PhoneCommand.MAX_PLAN + 1).joinToString(" ") { "\"[ ] part $it\"" }).contains("at most"))
+    }
 }

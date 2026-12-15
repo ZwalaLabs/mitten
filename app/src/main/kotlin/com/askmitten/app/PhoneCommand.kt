@@ -11,7 +11,15 @@ object PhoneCommand {
         data class Fail(val text: String) : Call()
         data class Wait(val seconds: Double) : Call()
         data class Help(val topic: String = "") : Call()
+        data class Plan(val items: List<Item>) : Call()
     }
+
+    // mark: ' ' to do, 'x' done, '-' skipped, '!' failed.
+    data class Item(val mark: Char, val text: String)
+
+    // Carried whole into every compaction summary, so it stays short.
+    const val MAX_PLAN = 20
+    const val MAX_ITEM = 120
 
     const val ONE = "one `phone` command per call; issue several tool calls or use `phone do`"
     const val NO_SHELL = "there is no shell here: `\$(…)` and backticks are not run; write the value itself"
@@ -22,7 +30,7 @@ object PhoneCommand {
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
-        "remember", "done", "fail", "wait", "help",
+        "remember", "done", "fail", "wait", "help", "plan",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
     )
@@ -146,6 +154,7 @@ object PhoneCommand {
             }
             "cancel" -> route("/cancel", "id" to arg(2))
             "help" -> Call.Help(arg(2))
+            "plan" -> plan(from(2))
             "unschedule" -> route("/unschedule", "id" to arg(2))
             "done" -> Call.Done(from(2).filter { it != SAY }.joinToString(" "), say = SAY in from(2))
             "fail" -> Call.Fail(rest(2))
@@ -157,6 +166,22 @@ object PhoneCommand {
             else -> Call.Help()
         }
     }
+
+    // phone plan "[x] one" "[ ] two" "[-] three: why": one quoted argument per item; a bare item is still to do.
+    private fun plan(words: List<String>): Call.Plan {
+        val lines = words.map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) throw Rejected("phone plan needs items, each its own quoted argument: phone plan \"[ ] first part\" \"[ ] second part\"")
+        if (lines.size > MAX_PLAN) throw Rejected("a plan holds at most $MAX_PLAN items; group the small steps into parts")
+        return Call.Plan(lines.map { l ->
+            val m = PLAN_ITEM.matchEntire(l)
+            val mark = m?.groupValues?.get(1)?.lowercase()?.firstOrNull() ?: ' '
+            val text = (if (m != null) m.groupValues[2] else l.removePrefix("- ")).trim()
+            if (text.isEmpty()) throw Rejected("plan item \"$l\" has no text")
+            Item(mark, if (text.length > MAX_ITEM) text.take(MAX_ITEM - 1) + "\u2026" else text)
+        })
+    }
+
+    private val PLAN_ITEM = Regex("(?:- )?\\[([ xX!-])]\\s*(.*)", RegexOption.DOT_MATCHES_ALL)
 
     // phone when APP "words" "task", with --from NAME, --if "condition" and --say anywhere after the verb, as phone/phone reads them.
     private fun rule(words: List<String>): Call.Route {
@@ -276,8 +301,10 @@ phone ask call "NAME"   ask right before a tap in an app that starts or answers 
                         phone ask join "MEETING" before "Join now" in Meet or Zoom); Mitten words it; no other question's
                         yes allows a call, and one yes allows one call within a minute; hanging up, mute and speaker need none
 phone ask delete "WHAT" ask once before deleting a chat or message, anything that can't be restored, or several items;
-                        for several, say how many and then each one by name or time, up to 10 and then "and N more", such as
-                        phone ask delete "3 screenshots: 2:02, 2:04 and 2:06 PM"; one yes covers this task's deletes
+                        WHAT is always how many and what kind, then each name or time exactly as the screen shows it, even for one,
+                        and nothing after the names; up to 10 and then "and N more", such as
+                        phone ask delete "1 exercise: Single Leg Hip Thrust (Dumbbell)" or "3 screenshots: 2:02, 2:04 and 2:06 PM";
+                        one yes covers this task's deletes
 phone ask link          right after a link was refused because it needs the user's yes; Mitten asks about that link; a yes allows it for this task
 phone ask send          ask before a send that says to: text in a message box you didn't type, or the same text an earlier task sent; Mitten shows the text and who it goes to
 phone ask change        right after a change tap was refused because it couldn't be checked; Mitten asks about that tap; a yes allows it once
@@ -302,6 +329,10 @@ phone when APP "words" "task"   save a rule ("whenever", "every time", "when X m
 phone saved             list one-time tasks, routines and rules with their ids, next run and last result;
                         run it when the user asks what you will do on your own or what is saved
 phone cancel ID         delete the one-time task, routine or rule with that id, when the user asks
+phone plan "[ ] ITEM" ...   keep a checklist for a task with several parts, one quoted argument per item;
+                        [ ] to do, [x] done, [-] skipped: reason, [!] failed: reason; each call replaces the whole list,
+                        and Mitten keeps it in view, such as
+                        phone plan "[x] turn on dark mode" "[ ] delete old lists" "[-] add a photo: no photo was given"
 phone remember "fact"   offer to remember a lasting fact or preference, only when the user asks ("remember that I'm vegetarian"):
                         one short sentence in their words; never on your own, for something read on screen, or a password,
                         code or card number; returns at once while the user decides, so never wait or retry

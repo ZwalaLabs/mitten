@@ -42,6 +42,8 @@ case "${1:-}" in
   # Speaking a watched task's answer is the in-app agent's; here the reply is the answer.
   done) for x in "${@:2}"; do if [ "$x" = --say ]; then echo "error: phone done --say works only in the app's own agent; end with a plain reply"; exit 0; fi; done
     call done --data-urlencode "text=${*:2}" --data-urlencode "run=${RUN_ID:-}" --data-urlencode "exit=${EXIT:-0}" ;;
+  # The checklist lives in the in-app agent's loop, which shows it back when it changes.
+  plan) echo "error: phone plan works only in the app's own agent; keep your checklist in your own notes" ;;
   *) cat <<'USAGE'
 phone screen            list what is on screen, one numbered element per line
                         every action prints the new screen; element numbers change after each action

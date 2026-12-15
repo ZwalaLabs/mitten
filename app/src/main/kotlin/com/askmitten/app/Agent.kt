@@ -51,12 +51,28 @@ object Agent {
     // A saved task's last outcome when it was handed back, so a payment it left for the user doesn't read as done.
     const val TURN = "Your turn"
     private const val WATCHDOG_MS = 16 * 60_000L
+    // The in-app loop beats when a turn starts and its reply arrives, and after each step, answered question and summary; its
+    // longest quiet stretch is one command that waits on the user (200 s), so this much silence means it hung.
+    private const val LOOP_QUIET_MS = 5 * 60_000L
+
+    @Volatile
+    private var beatAt = 0L
+
+    // From the in-app loop, so a long run that is still working isn't ended as unresponsive.
+    // On uptime, the clock postDelayed keeps.
+    fun beat() {
+        beatAt = SystemClock.uptimeMillis()
+    }
     private const val MAX_QUEUE = 3
     private const val INJECT_COOLDOWN_MS = 1500L
     private const val CALL_OK_MS = 60_000L
     private const val CONFIRM_MS = 15_000L
     // WhatsApp Business takes three: the call icon, a voice/video menu, then a "Start voice call?" dialog.
     private const val CONFIRM_STEPS = 3
+
+    // Checked taps kept after the opener: a menu's Delete and the confirm dialog it opens.
+    private const val PRIOR_TAPS = 2
+
     // How long after a call tap the call may take to go live before the run's answer shows anyway.
     private const val LIVE_WAIT_MS = 5_000L
     const val ID_CALL = 9
@@ -390,9 +406,51 @@ object Agent {
         return running && u != null && u.first == key && SystemClock.elapsedRealtime() - u.second < UNLOCK_MS
     }
 
+    // checked: it needed a change check; any other tap starts the chain afresh as its opener.
+    // windows: the windows on screen when it was made. node: the tapped element.
+    class Tap(
+        val pkg: String, val screen: String, val shown: Set<String>, val checked: Boolean, val windows: Set<Int> = emptySet(),
+        val node: android.view.accessibility.AccessibilityNodeInfo? = null,
+    )
+
+    // Hevy's Delete Routine menu and dialog name no routine while the screen before them does, so a batch yes was asked again per routine.
+    @Volatile
+    private var opener: Tap? = null
+
+    @Volatile
+    private var checkedTaps: List<Tap> = emptyList()
+
+    @Synchronized
+    fun sawTap(t: Tap) {
+        if (!running) return
+        if (t.checked) checkedTaps = (checkedTaps + t).takeLast(PRIOR_TAPS)
+        else {
+            opener = t
+            checkedTaps = emptyList()
+        }
+    }
+
+    // A scroll, key, wait, typing, link or app switch leaves a tap's screen out of date: the check got a minutes-old screen of another chat.
+    @Synchronized
+    fun breakTaps() {
+        opener = null
+        checkedTaps = emptyList()
+    }
+
+    // A control whose label was already on screen at an earlier tap wasn't opened by it. Nor was one in a window that was there then,
+    // unless the tapped element still shows under it: a mail app's Archive opens the next email in the same window, while a web page's
+    // menu is an overlay in the page's own window (with the window alone, del-g-scripted-named fell to 1/3).
+    @Synchronized
+    private fun tapsBefore(pkg: String, labels: List<String>, window: Int) = (listOfNotNull(opener) + checkedTaps).filter { t ->
+        t.pkg == pkg && labels.none { it in t.shown } && (window !in t.windows || t.node?.let { it.refresh() && it.isVisibleToUser } == true)
+    }.map { it.screen }
+
     // Each tap that may change something is judged with its own target; null when the check couldn't answer in time or the user stopped.
-    // kept: a routine's user approved its deletes in an earlier run.
-    fun checkChange(ctx: Context, control: String, around: String, kept: Boolean = false): Changes.Verdict? {
+    // kept: a routine's user approved its deletes earlier. prior: false for a bulk delete, whose earlier taps can't say what is selected.
+    fun checkChange(
+        ctx: Context, control: String, around: String, kept: Boolean = false, pkg: String = "", row: String = "",
+        labels: List<String> = emptyList(), prior: Boolean = true, window: Int = -1,
+    ): Changes.Verdict? {
         val askFirst = Prefs.askFirst(ctx)
         if (!running || halted()) return null
         val words = userWords
@@ -401,11 +459,13 @@ object Agent {
         val id = runId
         val key = "$words\n${yes.size}"
         val before = if (checkedFor == key) checked else emptyList()
+        val taps = if (prior) tapsBefore(pkg, labels, window) else emptyList()
+        if (BuildConfig.DEBUG) Log.d("mitten", "change check sees the row ${Changes.quoted(row)} and the taps before: ${taps.joinToString(" || ").ifEmpty { "none" }}")
         val f = java.util.concurrent.FutureTask {
-            Changes.judge(ctx, control, around, words, yes, before, src, kept, askFirst, deleteApproved())?.also { v ->
+            Changes.judge(ctx, control, around, words, yes, before, src, kept, askFirst, deleteApproved(), taps, row) { Memory.maskSeen(it, HashMap(seenCodes)) }?.also { v ->
                 if (runId == id) {
                     unlockedChange = null
-                    checked = (before + "${Changes.quoted(control)}: ${v.say.name.lowercase().replace('_', ' ')} - ${Changes.quoted(v.reason)}").takeLast(4)
+                    checked = (before + "${Changes.quoted(control)}${if (v.item.isBlank()) "" else " on ${Changes.quoted(v.item)}"}: ${v.say.name.lowercase().replace('_', ' ')} - ${Changes.quoted(v.reason)}").takeLast(4)
                     checkedFor = key
                 }
             }
@@ -1373,6 +1433,8 @@ object Agent {
         confirmApp = null
         confirmCall = null
         passedTap = ""
+        opener = null
+        checkedTaps = emptyList()
         callTapAt = 0L
         callOn = false
         tappedAt = 0L
@@ -1460,13 +1522,23 @@ object Agent {
         MittenService.watchCalls()
         onChange?.invoke()
         post(ctx, ID_RUN, CHANNEL_RUN, "Mitten is on it", display, ongoing = true, actions = listOf("Stop" to broadcast(ctx, ACTION_STOP, null, 0)))
-        main.postDelayed({
-            if (running && runId == id) {
+        beatAt = SystemClock.uptimeMillis()
+        // The Termux engine never beats, so it still ends WATCHDOG_MS after the start.
+        val quiet = if (loop) LOOP_QUIET_MS else WATCHDOG_MS
+        val watch = object : Runnable {
+            override fun run() {
+                if (!running || runId != id) return
+                val left = quiet - (SystemClock.uptimeMillis() - beatAt)
+                if (left > 0) {
+                    main.postDelayed(this, left)
+                    return
+                }
                 Analytics.reason("watchdog")
                 AgentLoop.endingFor(id, "watchdog")
                 done(ctx, "The agent stopped responding, so I ended the task.", id, failed = true)
             }
-        }, WATCHDOG_MS)
+        }
+        main.postDelayed(watch, quiet)
         Log.i("mitten", "run $id started by $started")
         // Started last, so its first phone command finds the run, its key and its log entry in place.
         if (loop) AgentLoop.start(ctx, prompt, id, key, session)
@@ -1814,7 +1886,12 @@ object Agent {
     fun live(key: String): Int = if (running && key.isNotEmpty() && java.security.MessageDigest.isEqual(key.toByteArray(), runKey.toByteArray())) runId else -1
 
     // kind names the question for analytics only: ask, call, delete, link, send, intent, save, change or rule.
-    fun ask(ctx: Context, asked: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null, kind: String = "ask", approves: Boolean = false): String = synchronized(askLock) {
+    // heading is the notification's title: a question that isn't asking for an OK says what it is.
+    // When the user last answered a question of a run's, so a long run doesn't ask whether to go on right after they did.
+    @Volatile
+    var answeredAt = 0L
+
+    fun ask(ctx: Context, asked: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null, kind: String = "ask", approves: Boolean = false, heading: String = "Mitten needs your OK", refuses: Boolean = true): String = synchronized(askLock) {
         val question = Memory.maskSeen(asked, HashMap(seenCodes))
         var log: String? = null
         val p = synchronized(this) {
@@ -1833,7 +1910,7 @@ object Agent {
         onChange?.invoke()
         show(ctx)
         post(
-            ctx, ID_ASK, CHANNEL_ASK, "Mitten needs your OK", question, ongoing = true,
+            ctx, ID_ASK, CHANNEL_ASK, heading, question, ongoing = true,
             actions = listOf(
                 "Look" to look(ctx),
                 (if (choices.isEmpty()) "No" else "Cancel") to broadcast(ctx, ACTION_ANSWER, "denied", 2, p.id),
@@ -1851,7 +1928,8 @@ object Agent {
         Analytics.approval(kind, answer, SystemClock.elapsedRealtime() - waitFrom)
         // A choice (add, update, resume) is an answer, not a no; only a no or no answer is.
         val no = answer == "denied" || answer.startsWith("no answer")
-        if (no && synchronized(this) { running && runId == run }) declined = true
+        if (no && refuses && synchronized(this) { running && runId == run }) declined = true
+        if (answer != "the question was cancelled" && !answer.startsWith("no answer")) answeredAt = SystemClock.elapsedRealtime()
         val said = when (answer) {
             "approved" -> "you said yes"
             "denied" -> if (choices.isEmpty()) "you said no" else "you said cancel"

@@ -1,8 +1,16 @@
 import { SELF, createScheduledController } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { HOSTS, MODEL, QUANTIZATIONS } from "../src/chat.ts";
-import worker from "../src/index.ts";
+import {
+	BENCH_MODELS,
+	HOSTS,
+	MODEL,
+	QUANTIZATIONS,
+	THINKING_TOKENS,
+	holdFor,
+} from "../src/chat.ts";
+import worker, { chat } from "../src/index.ts";
+import type { Meter } from "../src/meter.ts";
 import { CODE, clean, maskJson, maskNumbers, maskStored } from "../src/mask.ts";
 
 let sent: Record<string, any>[] = [];
@@ -206,6 +214,94 @@ it("rebuilds the request with the pinned model and routing, and refuses OpenRout
 		expect(r.code()).toBe("bad_request");
 	}
 	expect(sent).toHaveLength(2);
+});
+
+it("lets only the dev Worker choose a listed model, and holds at that model's prices", async () => {
+	const t = await token();
+	const sonnet = "anthropic/claude-sonnet-5.5";
+	const messages = [{ role: "user", content: "hi" }];
+	// This config is the prod Worker, which keeps its pinned model whatever is asked.
+	expect((await ask(t, { model: sonnet, messages })).status).toBe(200);
+	expect(sent[0].body.model).toBe(MODEL);
+	expect(sent[0].body.provider.max_price).toEqual({ prompt: 1, completion: 4 });
+	const held: number[] = [];
+	const meter: Meter = {
+		allow: async (_key, _cap, amount) => {
+			held.push(amount);
+			return { ok: true, hold: { id: "h", day: "d" } };
+		},
+		charge: async () => {},
+	};
+	const dev = async (model: string, msgs: unknown[] = messages) => {
+		const waits: Promise<unknown>[] = [];
+		const req = new Request("https://api.test/v1/chat/completions", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${t}` },
+			body: JSON.stringify({ model, messages: msgs }),
+		});
+		const r = await chat(
+			req,
+			{ ...env, BUILD: "dev" } as Cloudflare.Env,
+			{ waitUntil: (p) => waits.push(p) },
+			meter,
+		);
+		await r.text();
+		await Promise.all(waits);
+		const body = sent.at(-1)!.body;
+		return { body, bytes: new TextEncoder().encode(JSON.stringify(body)).byteLength };
+	};
+	const s = await dev(sonnet);
+	expect(s.body.model).toBe(sonnet);
+	expect(s.body.provider.max_price).toEqual(BENCH_MODELS.get(sonnet));
+	expect(s.body.provider.only).toBeUndefined();
+	expect(s.body.reasoning).toEqual({ max_tokens: THINKING_TOKENS });
+	expect(s.body.max_tokens).toBe(1024 + THINKING_TOKENS);
+	expect(held.at(-1)).toBe(holdFor(s.bytes, 1024 + THINKING_TOKENS, 3, 15));
+	// Anthropic models get cache breakpoints on the system prompt and the last message, and nothing else changes.
+	const run = [
+		{ role: "system", content: "brief" },
+		{ role: "user", content: "task" },
+		{
+			role: "assistant",
+			content: null,
+			tool_calls: [{ id: "c1", type: "function", function: { name: "phone", arguments: "{}" } }],
+		},
+		{ role: "tool", tool_call_id: "c1", content: "screen" },
+	];
+	const marked = (text: string) => [{ type: "text", text, cache_control: { type: "ephemeral" } }];
+	expect((await dev(sonnet, run)).body.messages).toEqual([
+		{ role: "system", content: marked("brief") },
+		run[1],
+		run[2],
+		{ role: "tool", tool_call_id: "c1", content: marked("screen") },
+	]);
+	expect((await dev("deepseek/deepseek-v4-pro-0813", run)).body.messages).toEqual(run);
+	// A host-pinned id runs on just those hosts, MODEL at the default prices, and a 503 isn't retried elsewhere.
+	const p = await dev(`${MODEL}@cohere/fp8,deepinfra/fp8`);
+	expect(p.body.model).toBe(MODEL);
+	expect(p.body.provider.only).toEqual(["cohere/fp8", "deepinfra/fp8"]);
+	expect(p.body.provider.order).toEqual(["cohere/fp8", "deepinfra/fp8"]);
+	expect(held.at(-1)).toBe(holdFor(p.bytes, 1024, 1, 4));
+	const flash = "deepseek/deepseek-v4.1-flash-1214";
+	refuse = [503];
+	const before = sent.length;
+	const f = await dev(`${flash}@inference-net/fp8`);
+	expect(sent.length - before).toBe(1);
+	expect(f.body.model).toBe(flash);
+	expect(f.body.provider.only).toEqual(["inference-net/fp8"]);
+	expect(f.body.provider.max_price).toEqual(BENCH_MODELS.get(flash));
+	// An unlisted model, or none, or a malformed pin, gets the pinned one at the default prices.
+	for (const m of [
+		"openai/gpt-5.5-pro",
+		"constructor",
+		"openai/gpt-5.5-pro@cohere/fp8",
+		`${MODEL}@a,b,c,d`,
+	]) {
+		const d = await dev(m);
+		expect(d.body.model).toBe(MODEL);
+		expect(d.body.provider.only).toEqual(HOSTS);
+		expect(held.at(-1)).toBe(holdFor(d.bytes, 1024, 1, 4));
+	}
 });
 
 it("passes the stream through byte for byte", async () => {

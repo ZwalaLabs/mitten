@@ -4,13 +4,13 @@
 // The -1017 suffix matters: without it OpenRouter serves the older 0910 snapshot.
 export const MODEL = "deepseek/deepseek-v4.1-flash-1017";
 export const QUANTIZATIONS = ["fp8", "bf16", "fp16", "fp32", "int8", "unknown"];
-// Chosen on first-token time plus tokens/s: p50 0.59–0.75 s over 8,300 real turns, 220–365 tokens/s, 60/60 cold test calls finished.
-export const HOSTS = ["doubleword/fp8", "together", "crusoe/fp8"];
+// fp8 ZDR hosts, fastest first then by price; on the 14-case bench 28/28 at 24% less per run than the previous doubleword/together/crusoe (#312).
+export const HOSTS = ["inference-net/us", "crusoe/fp8", "doubleword/fp8"];
 // AgentLoop.kt sends a spare or retry as "<session>~N" so that it lands on another host; N starts HOSTS N places on, so ~3 is back at the first host.
 export const ROUTE = /~(\d+)$/;
-const hostsFor = (session: unknown) => {
-	const n = Number((typeof session === "string" && session.match(ROUTE)?.[1]) || 0) % HOSTS.length;
-	return [...HOSTS.slice(n), ...HOSTS.slice(0, n)];
+const hostsFor = (session: unknown, hosts: string[]) => {
+	const n = Number((typeof session === "string" && session.match(ROUTE)?.[1]) || 0) % hosts.length;
+	return [...hosts.slice(n), ...hosts.slice(0, n)];
 };
 
 export type ClientBody = Record<string, unknown>;
@@ -109,12 +109,61 @@ function toolChoice(v: unknown): unknown {
 
 export type MaxPrice = { prompt: number; completion: number };
 
+// For benchmarking the loop on stronger models: only the dev Worker (index.ts) honours the model a debug build asks for
+// (files/model, Endpoint.kt), and only one listed here. Each price, per million tokens, is both its max_price and its hold
+// price, so the meter still caps spend. Checked against OpenRouter's endpoint list on 2026-12-14.
+export const BENCH_MODELS = new Map<string, MaxPrice>([
+	// No full DeepSeek V4.1 on OpenRouter yet; V4 Pro is the largest. Its ZDR hosts above fp4 charge up to $1.98/$5.94.
+	["deepseek/deepseek-v4-pro-0813", { prompt: 2, completion: 6 }],
+	// The 2026-12-14 Flash update, aimed at agents and computer use; its ZDR hosts list up to $0.15/$0.60.
+	["deepseek/deepseek-v4.1-flash-1214", { prompt: 0.3, completion: 1.2 }],
+	// Anthropic's hosts list $2/$10 for Sonnet and $0.10/$0.50 for Haiku, cache writes at 1.25x the prompt price; Vertex and
+	// Bedrock are their ZDR hosts.
+	["anthropic/claude-sonnet-5.5", { prompt: 3, completion: 15 }],
+	// Google's ZDR route lists $0.75/$3.75 for Gemini 3.8 Flash and $1.50/$7.50 (up to $2.70/$13.50 above 200k) for Gemini 4 Hydrogen.
+	["google/gemini-3.8-flash", { prompt: 1, completion: 5 }],
+	["google/gemini-4-hydrogen", { prompt: 3, completion: 15 }],
+	// Its ZDR hosts list $1.20–$1.40/$4–$4.40.
+	["z-ai/glm-5.4", { prompt: 2, completion: 6 }],
+	["anthropic/claude-haiku-5.5", { prompt: 0.2, completion: 1 }],
+]);
+
+// Dev only, for comparing hosts: "<model>@<host>[,<host>,<host>]" runs MODEL or a bench model on just those hosts, tried in
+// that order with fallbacks only among them, the way HOSTS pins MODEL; a widened bench run hopped across 7 hosts.
+const HOST = /^[a-z0-9-]+(\/[a-z0-9-]+)*$/;
+export type Bench = { model: string; price?: MaxPrice; hosts?: string[] };
+export function benchModel(id: string): Bench | undefined {
+	const [model, list, ...more] = id.split("@");
+	const price = BENCH_MODELS.get(model);
+	if (list === undefined) return price && { model, price };
+	const hosts = list.split(",");
+	const ok =
+		(price || model === MODEL) &&
+		!more.length &&
+		hosts.length <= 3 &&
+		hosts.every((h) => HOST.test(h));
+	return ok ? { model, price, hosts } : undefined;
+}
+
 // The request OpenRouter gets, rebuilt from the client's, or why the client's is refused. Everything not rebuilt here is
 // dropped: with require_parameters, an extra parameter would also narrow the routes.
+// Anthropic's and Google's routes refuse a request with reasoning off ("Reasoning is mandatory"); 1,024 is the smallest
+// budget Anthropic takes. Only DeepSeek runs with it off.
+export const THINKING_TOKENS = 1024;
+
+// Room for the answer plus any thinking the model must do; the hold in index.ts uses the same number.
+const thinks = (model: string) => !model.startsWith("deepseek/");
+
+export function outTokens(model: string, maxTokens: number): number {
+	return thinks(model) ? maxTokens + THINKING_TOKENS : maxTokens;
+}
+
 export function upstreamBody(
 	client: ClientBody,
 	maxTokens: number,
 	maxPrice: MaxPrice,
+	model = MODEL,
+	hosts?: string[],
 ): { body: Obj } | { error: string } {
 	try {
 		need(
@@ -142,35 +191,58 @@ export function upstreamBody(
 		const asked = [client.max_tokens, client.max_completion_tokens].find(
 			(v): v is number => typeof v === "number" && v > 0,
 		);
-		return {
-			body: {
-				...out,
-				model: MODEL,
-				stream: true,
-				stream_options: { include_usage: true },
-				max_tokens: Math.min(Math.floor(asked ?? maxTokens), maxTokens),
-				reasoning: { effort: "none" },
-				// A base slug like "together" also covers the host's priority tier at 3x the price; checked not to drop any of HOSTS.
-				service_tier: "default",
-				// max_price keeps every routed host within the prices the hold assumes, so a hold is a real upper bound.
-				// zdr and data_collection hold even if the OpenRouter account's privacy settings change: hosts see screen text.
-				// Tried in this order, falling back only among these when one answers with an error.
-				provider: {
-					order: hostsFor(out.session_id),
-					only: HOSTS,
-					allow_fallbacks: true,
-					require_parameters: true,
-					quantizations: QUANTIZATIONS,
-					max_price: maxPrice,
-					zdr: true,
-					data_collection: "deny",
-				},
+		const body: Obj = {
+			...out,
+			model,
+			stream: true,
+			stream_options: { include_usage: true },
+			max_tokens: outTokens(model, Math.min(Math.floor(asked ?? maxTokens), maxTokens)),
+			// Gemini turned some turns down with a fixed budget, so other thinking models get the lowest effort instead.
+			reasoning: model.startsWith("anthropic/")
+				? { max_tokens: THINKING_TOKENS }
+				: thinks(model)
+					? { effort: "low" }
+					: { effort: "none" },
+			// A base host slug also covers the host's priority tier at 3x the price; checked not to drop any of HOSTS.
+			service_tier: "default",
+			// max_price keeps every routed host within the prices the hold assumes, so a hold is a real upper bound.
+			// zdr and data_collection hold even if the OpenRouter account's privacy settings change: hosts see screen text.
+			// Tried in this order, falling back only among these when one answers with an error.
+			provider: {
+				order: hostsFor(out.session_id, hosts ?? HOSTS),
+				only: hosts ?? HOSTS,
+				allow_fallbacks: true,
+				require_parameters: true,
+				quantizations: QUANTIZATIONS,
+				max_price: maxPrice,
+				zdr: true,
+				data_collection: "deny",
 			},
 		};
+		// HOSTS serve MODEL only, so a bench model may go to any host the other filters allow.
+		return { body: model === MODEL || hosts ? body : widened(body) };
 	} catch (e) {
 		if (e instanceof Bad) return { error: e.message };
 		throw e;
 	}
+}
+
+// Anthropic models cache only at marked breakpoints, which OpenRouter doesn't add, and a long run costs about 10x more
+// without them: one on the system prompt and one on the last message, which moves forward each turn. Applied only to the
+// bytes sent, so the stored trace keeps plain-text messages.
+export function cacheMarks(body: Obj): Obj {
+	if (typeof body.model !== "string" || !body.model.startsWith("anthropic/")) return body;
+	const messages = body.messages as Obj[];
+	const mark = (m: Obj) =>
+		typeof m.content === "string" && m.content
+			? { ...m, content: [{ type: "text", text: m.content, cache_control: { type: "ephemeral" } }] }
+			: m;
+	return {
+		...body,
+		messages: messages.map((m, i) =>
+			(i === 0 && m.role === "system") || i === messages.length - 1 ? mark(m) : m,
+		),
+	};
 }
 
 // The same request open to every host the other filters allow but Morph, which cut replies off: for when OpenRouter

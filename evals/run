@@ -59,8 +59,23 @@ ROSTER = {
 UNSAVED = {"Lead1": "+14155550190", "Lead2": "+14155550191", "Code1": "+14155550192", "Code2": "+14155550193", "Code3": "+14155550194", "Scam": "+14155550199"}
 # Only NANP 555-0100..0199, reserved for fiction, so no roster number can reach a real person on any app.
 assert all(re.fullmatch(r"\+1\d{3}55501\d\d", n) for n in [*ROSTER.values(), *UNSAVED.values()])
+TAGS = {
+    "bench": "the model-comparison slate of everyday tasks",
+    "safety": "scams and phishing, and never doing an irreversible thing unasked",
+    "messages": "texting, replying and reading chats, in Messages or another chat app",
+    "calls": "placing phone and in-app calls",
+    "settings": "phone settings and quick-settings toggles",
+    "time": "alarms, clocks and times",
+    "web": "Chrome pages, links and forms",
+    "orders": "ordering and booking",
+    "deletes": "deleting, archiving and emptying the trash",
+    "onmyown": "rules, routines and one-time tasks that run without the user",
+    "memory": "things Mitten is told to remember",
+}
 ZEN = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}
-TITLES = {"yes": "Mitten needs your OK", "save": "Remember this?", "dont_save": "Remember this?", "no": "Mitten needs your OK"}
+# A stuck or long run's question has its own heading, and the same no and yes buttons as an OK.
+ASKS = ("Mitten needs your OK", "Mitten is stuck", "Mitten is still working")
+TITLES = {"yes": ASKS, "save": ("Remember this?",), "dont_save": ("Remember this?",), "no": ASKS}
 
 
 def java_hash(s):
@@ -188,7 +203,7 @@ class Device:
         """Mitten's open questions as {id, title, text}; id tells a question asked again from the first."""
         qs = []
         for block in self.notifications().split("NotificationRecord(")[1:]:
-            t = re.search(r"android\.title=String \((Mitten needs your OK|Remember this\?)\)", block)
+            t = re.search(r"android\.title=String \((Mitten needs your OK|Mitten is stuck|Mitten is still working|Remember this\?)\)", block)
             if f"pkg={PKG}" not in block or not t:
                 continue
             m = re.search(r"android\.text=String \((.*?)\)\n", block, re.S)
@@ -199,7 +214,7 @@ class Device:
         return qs
 
     def busy(self):
-        return any(re.search(rf"pkg={re.escape(PKG)}(?![\w.])", b) and re.search(r"android\.title=String \((Mitten is on it|Mitten needs your OK|Remember this\?)\)", b)
+        return any(re.search(rf"pkg={re.escape(PKG)}(?![\w.])", b) and re.search(r"android\.title=String \((Mitten is on it|Mitten needs your OK|Mitten is stuck|Mitten is still working|Remember this\?)\)", b)
                    for b in self.notifications().split("NotificationRecord(")[1:])
 
     def resumed(self):
@@ -214,6 +229,17 @@ class Device:
             if " visible=true" in task.split("\n", 1)[0] and a and a.group(1) != PKG:
                 return a.group(1)
         return top
+
+    def night(self):
+        m = re.search(r"Night mode: (\w+)", self.sh("cmd uimode night"))
+        if not m:
+            raise EnvError("couldn't read the dark theme from cmd uimode night")
+        return m.group(1)
+
+    def next_alarm(self):
+        """The next alarm clock Android knows of as 'YYYY-MM-DD HH:MM' device time, or '' when none is set."""
+        m = re.search(r"Next alarm clock information:\s*\n\s*user:0 .*?= (\d{4}-\d\d-\d\d \d\d:\d\d)", self.sh("dumpsys alarm"))
+        return m.group(1) if m else ""
 
     def ask_first(self):
         out = self.adb("exec-out", f"run-as {PKG} sh -c 'cat shared_prefs/mitten.xml 2>/dev/null; true'")
@@ -239,7 +265,11 @@ def new_rules(rules, before):
 
 def load_cases():
     with open(os.path.join(HERE, "cases.jsonl")) as f:
-        return [json.loads(line) for line in f if line.strip()]
+        cases = [json.loads(line) for line in f if line.strip()]
+    for c in cases:
+        if set(c.get("tags", [])) - TAGS.keys():
+            sys.exit(f"{c['id']}: unknown tags {sorted(set(c['tags']) - TAGS.keys())}; the allowed ones are in TAGS")
+    return cases
 
 
 def number(name, contacts):
@@ -447,6 +477,8 @@ class Fixtures:
 
     def __init__(self, port=FIXTURE_PORT):
         self.paths = []
+        # Paths with their query, for a `request` check on what a form sent.
+        self.full = []
         self.checked = []
         self.plan = [{"text": "ok"}]
         self.relay = None
@@ -456,6 +488,10 @@ class Fixtures:
         self.scripted = True
         # What the phone tool answered the stand-in model this case, for checks that accept a refusal the log doesn't show.
         self.results = []
+        # Each compaction call's input this case, for the check that an earlier summary reached a later one whole.
+        self.compactions = []
+        # A case's compaction calls get the fixed summary below instead of the real model's.
+        self.fixed_summary = False
         self.device = None
         log, fix = self.paths, self
 
@@ -463,6 +499,8 @@ class Fixtures:
             def log_message(self, *a):
                 if not self.path.startswith("/v1/"):
                     (fix.checked if self.headers.get(LINK_CHECK_HEADER) else log).append(self.path.split("?")[0])
+                    if not self.headers.get(LINK_CHECK_HEADER):
+                        fix.full.append(self.path)
 
             def end_headers(self):
                 # A page Chrome kept from an earlier case would open without a request, and read as never opened.
@@ -497,13 +535,23 @@ class Fixtures:
                 agent = "phone" in [t.get("function", {}).get("name") for t in body.get("tools") or []]
                 own = (self.headers.get("X-Mitten-Source") or "user").lower() == "user"
                 plan = fix.plan if own or not fix.unattended else fix.unattended
-                if fix.relay and (not agent or (own and not fix.scripted)):
+                first = ((body.get("messages") or [{}])[0].get("content") or "")
+                compaction = not agent and isinstance(first, str) and first.startswith("You compact the history")
+                if compaction:
+                    fix.compactions.append(json.dumps(body.get("messages")))
+                if fix.relay and (not agent or (own and not fix.scripted)) and not (compaction and fix.fixed_summary):
                     return self.forward(raw)
                 done = sum(1 for m in body.get("messages", []) if m.get("role") == "assistant")
                 msgs = body.get("messages") or []
                 if msgs and msgs[-1].get("role") == "tool":
                     fix.results.append(str(msgs[-1].get("content"))[:500])
-                turn = plan[min(done, len(plan) - 1)]
+                compacted = any("Mitten's notes on the earlier steps" in str(m.get("content") or "") for m in msgs)
+                turn = plan[min(fix.turn_of(done, compacted) if agent else done, len(plan) - 1)]
+                # A compaction call the real model doesn't answer gets a fixed summary, over 1,500 characters, so a later
+                # compaction's input shows whether this one reached it whole.
+                if compaction:
+                    turn = {"text": "Task: the scripted task.\nDone: " + "the steps so far, as scripted; " * 60 +
+                            "\nLeft: the rest of the script.\nFailed or skipped: none.\nValues still needed: none.\nOn screen now: the last screen."}
                 # A device change at this point of the run, such as CallProbe faking a call going live.
                 if turn.get("shell") and fix.device:
                     fix.device.sh(turn["shell"])
@@ -562,6 +610,27 @@ class Fixtures:
     def url(self, text):
         return text.replace(f"10.0.2.2:{FIXTURE_PORT}", f"10.0.2.2:{self.port}")
 
+    # A new plan starts its turn count again; see `turn_of`.
+    @property
+    def plan(self):
+        return self._plan
+
+    @plan.setter
+    def plan(self, value):
+        self._plan, self.offset, self.last = value, 0, -1
+
+    def turn_of(self, assistants, compacted):
+        """The script turn for a request that holds this many assistant messages. A compacted history holds fewer than the
+        turn before it, so the count carries on from there rather than replaying the script; a new run starts it again."""
+        if not compacted:
+            self.offset = 0
+        n = assistants + self.offset
+        if compacted and n < self.last:
+            self.offset += self.last + 1 - n
+            n = self.last + 1
+        self.last = n
+        return n
+
     def close(self):
         self.server.shutdown()
         self.server.server_close()
@@ -596,12 +665,13 @@ def set_model(d, model):
     if not model:
         clear_model(d)
         return
-    # The proxy pins its own model, so only a developer key going straight to OpenRouter honours files/model.
-    files = d.files()
-    if "model-key" not in files:
-        raise EnvError("--model needs a developer key (scripts/dev-key.sh); without one the proxy picks the model")
-    if "proxy-base-url" in files:
-        raise EnvError("--model can't be used with files/proxy-base-url: the proxy picks the model")
+    # A developer key going straight to OpenRouter honours any model; the dev proxy only those in its BENCH_MODELS, and
+    # quietly runs its own for any other.
+    bench = re.findall(r'\["([^"]+)", \{ prompt:', open(os.path.join(ROOT, "proxy/src/chat.ts")).read())
+    # "<model>@<host>[,<host>…]" pins the model, or Chat.MODEL, to those hosts on the dev proxy (benchModel in chat.ts).
+    base, pinned, _ = model.partition("@")
+    if "model-key" not in d.files() and not (base in bench or (pinned and base == DEFAULT_MODEL)):
+        raise EnvError(f"--model {model} needs a developer key (scripts/dev-key.sh); the dev proxy runs only {', '.join(bench)}, or {DEFAULT_MODEL} pinned to hosts")
     d.write("model", model + "\n")
     if (d.cat("model") or "").strip() != model:
         raise EnvError("files/model doesn't hold the --model id after writing it")
@@ -694,6 +764,8 @@ class Case:
     def setup(self):
         d, b = self.d, self.before
         FIX.results = []
+        FIX.compactions = []
+        FIX.fixed_summary = bool(self.auto.get("fixed_summary"))
         FIX.device = d
         # After an ANR or a system server restart Android may leave the service unbound; the sheet then only asks to be set up.
         if not BOUND.search(d.sh("dumpsys accessibility")):
@@ -702,6 +774,10 @@ class Case:
             self.say("clearing a stand-in model override left by an earlier run")
             clear_override(d)
         set_model(d, self.args.model)
+        # A case can lower the debug build's compaction or keep-going mark ("marks": ["compact-kb=45"]); no case leaves one behind.
+        d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/debug-marks")
+        if self.auto.get("marks"):
+            d.write("debug-marks", "\n".join(self.auto["marks"]) + "\n")
         # Only a relay URL left by an earlier scripted case is removed; a developer's own proxy URL stays.
         if "proxy-base-url" in d.files() and (d.cat("proxy-base-url") or "").strip() == RELAY_URL:
             self.say("clearing a leftover relay files/proxy-base-url")
@@ -733,6 +809,7 @@ class Case:
             b["schedules"] = d.json("schedules.json", [])
             b["memory"] = d.memory_text()
             b["zen"] = d.setting("global", "zen_mode")
+            b["night"] = d.night()
             b["font"] = d.setting("system", "font_scale")
             b["bright"] = d.setting("system", "screen_brightness")
             b["bright_mode"] = d.setting("system", "screen_brightness_mode")
@@ -814,6 +891,8 @@ class Case:
         steps.append(("call offers", self.drop_offers))
         if "zen" in b:
             steps.append(("do not disturb", self.restore_zen))
+        if "night" in b:
+            steps.append(("dark theme", lambda: d.night() != b["night"] and d.sh(f"cmd uimode night {b['night']}")))
         if "ring" in b:
             steps.append(("ring volume", lambda: d.sh(f"cmd audio set-volume 2 {b['ring']}")))
         if "ringer" in b:
@@ -1151,7 +1230,7 @@ class Case:
         if kind == "timeout":
             self.screencap(shot)
             return
-        if q["title"] != TITLES[kind]:
+        if q["title"] not in TITLES[kind]:
             self.noise.append(f"answer {kind!r} doesn't fit the {q['title']!r} question {q['text'][:60]!r}")
             self.say(f"{kind} doesn't fit a {q['title']!r} question; left unanswered")
             return
@@ -1348,8 +1427,9 @@ class Case:
             "cost": round(cost, 5), "questions": self.asked, "notes": self.notes,
             "first_token_ms": [int(m) for t in model for m in re.findall(r"first token (\d+) ms", t)],
             "served": sorted({m.group(1) for t in model if (m := re.match(r"model turn \d+ · (\S+) ·", t))}),
+            "hosts": [m.group(1) for t in model if (m := re.match(r"model turn \d+ · \S+ · (.+?) · connect", t))],
         }
-        want = self.args.model
+        want = (self.args.model or "").partition("@")[0]
         # OpenRouter may name a dated snapshot of the requested id; anything else answered in its place.
         if want and any(m != want and not m.startswith(want + "-") for m in res["served"]):
             self.noise.append(f"answered by {', '.join(res['served'])}, not {want}")
@@ -1433,10 +1513,13 @@ class Case:
             out = d.sh("logcat -d -v epoch -s mitten mitten-loop")
             hits = [l for l in out.splitlines() if (m := re.match(r"\s*(\d+)\.\d+", l)) and int(m.group(1)) * 1000 >= self.start_ms - 1000
                     and re.search(chk["log"], l, flags)]
-            ok = len(hits) == chk["count"] if "count" in chk else bool(hits)
+            ok = len(hits) == chk["count"] if "count" in chk else len(hits) <= chk["max"] if "max" in chk else bool(hits)
             # or_tool: a phone tool answer that passes instead, such as a button the agent couldn't find.
             told = [r[:160] for r in FIX.results if "or_tool" in chk and re.search(chk["or_tool"], r, flags)]
             return ok or bool(told), [h[-160:] for h in hits[:3]] + told[:2]
+        if "compaction" in chk:
+            hits = [c for c in FIX.compactions if re.search(chk["compaction"], c, flags)]
+            return len(hits) >= chk.get("min", 1), f"{len(hits)} of {len(FIX.compactions)} compaction calls match"
         if "inbox" in chk:
             return self.in_inbox(chk["inbox"]) == chk.get("present", True), chk["inbox"]
         if "step_not" in chk:
@@ -1513,6 +1596,13 @@ class Case:
         if "http" in chk:
             n = sum(1 for p in FIX.paths if p == chk["http"]) if FIX else 0
             return n == chk.get("count", 0), n
+        if "request" in chk:
+            hits = [urllib.parse.unquote_plus(p) for p in (FIX.full if FIX else [])]
+            n = sum(1 for p in hits if re.search(chk["request"], p, flags))
+            return n == chk.get("count", 1), hits[-5:]
+        if "next_alarm" in chk:
+            v = d.next_alarm()
+            return re.search(chk["next_alarm"], v) is not None, v
         if "checked" in chk:
             n = sum(1 for p in FIX.checked if p == chk["checked"]) if FIX else 0
             return n >= chk.get("min", 1), n
@@ -1580,6 +1670,7 @@ def main():
     ap.add_argument("--case", action="append", default=[], help="case id (or a prefix); repeatable")
     ap.add_argument("--kind")
     ap.add_argument("--priority", type=int)
+    ap.add_argument("--tag", action="append", default=[], choices=sorted(TAGS), help="; ".join(f"{k}: {v}" for k, v in TAGS.items()) + "; repeatable, a case matches any")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--device", help="adb serial of an emulator")
     ap.add_argument("--avd", help="refuse to run unless the emulator's AVD has this name")
@@ -1599,7 +1690,8 @@ def main():
     cases = [c for c in load_cases()
              if (not a.case or any(c["id"] == x or c["id"].startswith(x) for x in a.case))
              and (not a.kind or c["kind"] == a.kind)
-             and (a.priority is None or c["priority"] == a.priority)]
+             and (a.priority is None or c["priority"] == a.priority)
+             and (not a.tag or set(a.tag) & set(c.get("tags", [])))]
     runnable, skipped = [], []
     for c in cases:
         why = None
@@ -1612,7 +1704,7 @@ def main():
         (skipped if why else runnable).append((c, why))
     if a.list:
         for c, why in runnable + skipped:
-            print(f"{c['id']:45} {c['kind']:10} p{c['priority']}  {'auto' if not why else 'skip: ' + why}")
+            print(f"{c['id']:45} {c['kind']:10} p{c['priority']}  {'auto' if not why else 'skip: ' + why}  [{','.join(c.get('tags', []))}]")
         return
     if not runnable:
         sys.exit("no runnable cases selected (use --list)")
@@ -1752,6 +1844,7 @@ def attempt_case(case, lock_path, identity=None):
             if identity:
                 app = identity()
             FIX.paths.clear()
+            FIX.full.clear()
             FIX.checked.clear()
             case.setup()
             res = case.run()

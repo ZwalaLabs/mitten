@@ -1,4 +1,14 @@
-import { MODEL, ROUTE, TurnRecorder, holdFor, upstreamBody, widened } from "./chat.ts";
+import {
+	benchModel,
+	MODEL,
+	ROUTE,
+	TurnRecorder,
+	cacheMarks,
+	outTokens,
+	holdFor,
+	upstreamBody,
+	widened,
+} from "./chat.ts";
 import { DurableObjectMeter, type Hold, type Meter } from "./meter.ts";
 import { idHash, mint, verify } from "./token.ts";
 import {
@@ -159,18 +169,25 @@ export async function chat(
 		return fail(400, "bad_request", "The body must be a JSON object.");
 
 	const maxTokens = num(env.MAX_TOKENS, 1024);
-	const inPerM = num(env.HOLD_PRICE_IN_PER_M, 1);
-	const outPerM = num(env.HOLD_PRICE_OUT_PER_M, 4);
-	const shaped = upstreamBody(client as Record<string, unknown>, maxTokens, {
-		prompt: inPerM,
-		completion: outPerM,
-	});
+	const asked = (client as Record<string, unknown>).model;
+	const bench =
+		(env as TraceEnv).BUILD === "dev" && typeof asked === "string" ? benchModel(asked) : undefined;
+	const model = bench?.model ?? MODEL;
+	const inPerM = bench?.price?.prompt ?? num(env.HOLD_PRICE_IN_PER_M, 1);
+	const outPerM = bench?.price?.completion ?? num(env.HOLD_PRICE_OUT_PER_M, 4);
+	const shaped = upstreamBody(
+		client as Record<string, unknown>,
+		maxTokens,
+		{ prompt: inPerM, completion: outPerM },
+		model,
+		bench?.hosts,
+	);
 	if ("error" in shaped) {
 		log({ at: "chat", install: who, status: 400 });
 		return fail(400, "bad_request", shaped.error);
 	}
-	const body = new TextEncoder().encode(JSON.stringify(shaped.body));
-	const amount = holdFor(body.byteLength, maxTokens, inPerM, outPerM);
+	const body = new TextEncoder().encode(JSON.stringify(cacheMarks(shaped.body)));
+	const amount = holdFor(body.byteLength, outTokens(model, maxTokens), inPerM, outPerM);
 
 	// Everything from the first hold to the last charge runs under waitUntil, so a client that hangs up at any point
 	// can't cancel the work that settles its holds; holds also expire on their own (meter.ts).
@@ -245,12 +262,13 @@ export async function chat(
 				try {
 					up = await post(body);
 					// 404: no host left among HOSTS, and the app doesn't retry a 404. 503: all three busy or an OpenRouter blip. Either way, ask once more, open to other hosts.
-					if (up.status === 404 || up.status === 503) {
+					// A host-pinned bench run stays on its hosts, so its result is theirs.
+					if ((up.status === 404 || up.status === 503) && !bench?.hosts) {
 						await up.body?.cancel();
 						log({ at: "widened", install: who, status: up.status });
 						widenedFrom = up.status;
 						sent = widened(shaped.body);
-						up = await post(new TextEncoder().encode(JSON.stringify(sent)));
+						up = await post(new TextEncoder().encode(JSON.stringify(cacheMarks(sent))));
 					}
 				} catch {
 					// Cut off by the deadline, the request may still be billed.
@@ -339,6 +357,7 @@ export async function chat(
 					charged,
 					usage: scan.usage?.cost !== undefined,
 					provider: scan.provider,
+					model: bench ? asked : undefined,
 					widened: widenedFrom,
 					ms: Date.now() - t0,
 					error,
