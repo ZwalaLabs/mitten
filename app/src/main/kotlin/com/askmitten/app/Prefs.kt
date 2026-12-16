@@ -17,10 +17,17 @@ object Prefs {
 
     fun setListenOnOpen(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(LISTEN, on).apply()
 
+    private const val STEPS = "show_steps"
+
+    // Off by default: the sheet shows only what the user needs; on, it shows each step and lets words be added mid-task.
+    fun showSteps(ctx: Context) = prefs(ctx).getBoolean(STEPS, false)
+
+    fun setShowSteps(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(STEPS, on).apply()
+
     private const val SPEAK = "speak_answers"
 
-    // Off by default: answers are spoken only when the task was said aloud or asks to be read out.
-    fun speakAnswers(ctx: Context) = prefs(ctx).getBoolean(SPEAK, false)
+    // Off, an answer is spoken only when the task asks for it or a saved task was set to read aloud.
+    fun speakAnswers(ctx: Context) = prefs(ctx).getBoolean(SPEAK, true)
 
     fun setSpeakAnswers(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(SPEAK, on).apply()
 

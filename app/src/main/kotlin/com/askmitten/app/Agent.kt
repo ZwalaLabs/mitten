@@ -942,7 +942,7 @@ object Agent {
     // Judges the address first with nothing requested, so a link it backs off from is never touched; otherwise follows it, and
     // judges again only when it ends on another host or can't be followed. Bounded so a slow site or model can't hold the step;
     // a null verdict couldn't answer.
-    fun checkLink(ctx: Context, url: String?, shown: String, how: String, near: String): LinkCheck {
+    fun checkLink(ctx: Context, url: String?, shown: String, how: String, near: String, follow: Boolean = true): LinkCheck {
         val t0 = SystemClock.elapsedRealtime()
         if (!running || halted()) return LinkCheck(null, null, 0)
         val link = url ?: shown
@@ -953,7 +953,7 @@ object Agent {
         val f = java.util.concurrent.FutureTask {
             val first = Links.judge(ctx, Links.prompt(link, how, seen, Links.NOT_YET, words, yes), yes, src)
             val start = Links.host(url)
-            if (first == null || first.say == Links.Say.BACK_OFF) return@FutureTask Triple(null, first, 1)
+            if (first == null || first.say == Links.Say.BACK_OFF || !follow) return@FutureTask Triple(null, first, 1)
             // An address with no host to follow can't be looked at, so a go on its words alone goes to the user.
             if (start == null) return@FutureTask Triple(null, if (first.say == Links.Say.GO) Links.Verdict(Links.Say.ASK, first.basis, "the address has no host to follow") else first, 1)
             val page = Links.fetch(url!!)
@@ -1065,9 +1065,8 @@ object Agent {
     // Words the user adds in the sheet mid-run. Held under this lock so they can't arrive just as the run ends unread:
     // false means no run could take them.
     @Synchronized
-    fun follow(ctx: Context, text: String, voice: Boolean = false): Boolean {
+    fun follow(ctx: Context, text: String): Boolean {
         if (!running || stopped || !inApp || !AgentLoop.add(runId, text)) return false
-        if (voice) this.voice = true
         userWords += "\n$text"
         // A yes judged on the first words can't stand once more arrive ("wait, no").
         draftOk = null
@@ -1108,10 +1107,6 @@ object Agent {
     @Volatile
     var outcome: RunOutcome? = null
         private set
-
-    // The user said this run's task (or words added to it) in the sheet, so its answer is spoken back.
-    @Volatile
-    private var voice = false
 
     // The rule or schedule behind this run was saved to read its answer aloud.
     @Volatile
@@ -1384,7 +1379,7 @@ object Agent {
     }
 
     @Synchronized
-    fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null, watched: Boolean = interactive, from: RunSource? = null, voice: Boolean = false, maySend: Boolean? = null): String? {
+    fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null, watched: Boolean = interactive, from: RunSource? = null, maySend: Boolean? = null): String? {
         val ctx = context.applicationContext
         if (running) return "the agent is still working on the last task"
         // Mitten is tapping through its own setup; its end starts what waited.
@@ -1413,7 +1408,6 @@ object Agent {
         steps = listOf(step)
         this.interactive = interactive
         this.watched = watched
-        this.voice = voice
         aloud = when {
             origin == null -> false
             origin.startsWith(Rules.ORIGIN) -> Rules.aloud(origin)
@@ -1574,7 +1568,7 @@ object Agent {
         draftSent = false
         val alone = unattended() && !watched
         val answered = !stopped && alone
-        val asked = Features.SPEECH && (aloud || (watched && (voice || Prefs.speakAnswers(ctx) || (say && interactive))))
+        val asked = Features.SPEECH && (aloud || (watched && (Prefs.speakAnswers(ctx) || (say && interactive))))
         running = false
         resultOk = !stopped && !failed && !text.startsWith("Timed out")
         // Saved tasks keep "Didn't finish" as the outcome's name; people read "Couldn't do it".

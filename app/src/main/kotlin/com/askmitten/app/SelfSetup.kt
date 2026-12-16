@@ -20,12 +20,14 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-// Mitten turns on its own setup by tapping through Android's pages for it. The user's tap on the button is the yes for
-// exactly these steps: every page is opened for Mitten's own package, and Mitten taps only in that page while it is on top.
+// Mitten turns on its own setup by tapping through Android's pages for it, as the user agreed to: it taps only in the page it opened.
 object SelfSetup {
     // The microphone's prompt shows over Mitten itself, so it goes first; running in the background usually turns on exact
     // timing too, so that comes after it. Notification access waits for the user's own tap, so it goes last.
-    private val STEPS = listOf(Checks.Id.MIC, Checks.Id.NOTIFS, Checks.Id.BACKGROUND, Checks.Id.EXACT, Checks.Id.READ_NOTIFS)
+    private val STEPS = listOf(Checks.Id.MIC, Checks.Id.POWER, Checks.Id.NOTIFS, Checks.Id.BACKGROUND, Checks.Id.EXACT, Checks.Id.READ_NOTIFS)
+
+    // First-run setup leaves out notification access: only rules need it, and it costs the user two taps and a warning.
+    val FIRST_RUN = STEPS - Checks.Id.READ_NOTIFS
     private const val TAG = "mitten-setup"
     private const val PAGE_MS = 5000L
     private const val TURNED_ON_MS = 3000L
@@ -123,12 +125,45 @@ object SelfSetup {
 
     private fun step(svc: MittenService, act: WeakReference<MittenActivity>, id: Checks.Id): Boolean = when (id) {
         Checks.Id.MIC -> mic(svc, act)
+        Checks.Id.POWER -> power(svc)
         Checks.Id.NOTIFS -> page(svc, id, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, svc.packageName)) { _, root -> switchOn(svc, root) }
         Checks.Id.READ_NOTIFS -> readNotifs(svc)
         Checks.Id.BACKGROUND -> page(svc, id, background(svc)) { pkg, _ -> confirm(svc, pkg) }
         Checks.Id.EXACT -> Build.VERSION.SDK_INT >= 31 &&
             page(svc, id, Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${svc.packageName}"))) { _, root -> switchOn(svc, root) }
         else -> false
+    }
+
+    // Android won't let an app ask to be the assistant; the first non-switch row opens the picker on every version seen.
+    private fun power(svc: MittenService): Boolean {
+        val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+        val pkg = intent.resolveActivity(svc.packageManager)?.packageName ?: return false
+        val picker = promptPackage(svc) ?: return false.also { Log.i(TAG, "no permission controller") }
+        fun root(p: String) = top(svc)?.root?.takeIf { it.packageName?.toString() == p }
+        val before = svc.windows.map { it.id }.toSet()
+        svc.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY))
+        waitFor(PAGE_MS) { top(svc)?.takeIf { it.id !in before && it.root?.packageName?.toString() == pkg } } ?: return false.also { Log.i(TAG, "assistant page didn't come up") }
+        Thread.sleep(SETTLE_MS)
+        val page = root(pkg) ?: return false
+        val row = find(page) { n -> n.isClickable && n.isVisibleToUser && !n.isCheckable && find(n) { it.isCheckable } == null && find(n) { !it.text.isNullOrBlank() } != null }
+            ?: return false.also { Log.i(TAG, "no assistant row") }
+        if (!click(row)) return false
+        val label = label(svc)
+        val mine = waitFor(PAGE_MS) {
+            root(picker)?.let { r -> all(r) { n -> n.isVisibleToUser && n.text?.toString()?.trim() == label }.singleOrNull() }
+        } ?: return false.also { Log.i(TAG, "picker doesn't list Mitten once") }
+        if (root(picker) == null || !click(mine)) return false
+        waitFor(2500) { root(picker)?.let { r -> find(r) { it.viewIdResourceName == "android:id/button1" && it.isEnabled && it.isVisibleToUser } } }?.let {
+            Log.i(TAG, "confirming assistant")
+            click(it)
+        }
+        return turnedOn(svc, Checks.Id.POWER)
+    }
+
+    private fun all(n: AccessibilityNodeInfo, test: (AccessibilityNodeInfo) -> Boolean): List<AccessibilityNodeInfo> {
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        find(n) { if (test(it)) out += it; false }
+        return out
     }
 
     @android.annotation.SuppressLint("BatteryLife")
@@ -200,9 +235,12 @@ object SelfSetup {
     private fun promptPackage(ctx: Context) =
         ctx.packageManager.resolveActivity(Intent("android.content.pm.action.REQUEST_PERMISSIONS"), 0)?.activityInfo?.packageName
 
-    // The topmost app window, when it is the active one: what a tap lands on.
-    private fun top(svc: MittenService): AccessibilityWindowInfo? =
-        svc.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.maxByOrNull { it.layer }?.takeIf { it.isActive }
+    // The topmost app window, when it is the active one: what a tap lands on. ColorOS 7 can leave every window inactive
+    // under a Settings page opened from the background; the topmost app window is then the one on screen.
+    private fun top(svc: MittenService): AccessibilityWindowInfo? {
+        val all = svc.windows
+        return all.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.maxByOrNull { it.layer }?.takeIf { it.isActive || all.none { w -> w.isActive } }
+    }
 
     // The page Mitten opened, fetched afresh: only while it is still the active window on top and names Mitten.
     private fun mine(svc: MittenService, pkg: String): AccessibilityNodeInfo? =

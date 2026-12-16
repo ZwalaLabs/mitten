@@ -170,6 +170,49 @@ object Endpoint {
         else "You've used today's free allowance. I can take new tasks again at $at."
     }
 
+    // `phone search`, answered by the proxy: a few web results read by the model, in one call. True with the answer, false
+    // with an error for the agent; the flag, not the text, says which, since a web page can make the answer say anything.
+    fun search(ctx: Context, query: String): Pair<Boolean, String> {
+        val ep = load(ctx)
+        val fallback = "use phone link with a Google search instead"
+        if (!ep.proxy) return false to "error: web search needs Mitten's server, which this setup doesn't use; $fallback"
+        fun post(bearer: String): Pair<Int, String> {
+            val c = open(ctx, "${ep.base}/search")
+            try {
+                c.requestMethod = "POST"
+                c.instanceFollowRedirects = false
+                c.doOutput = true
+                c.connectTimeout = 15_000
+                c.readTimeout = 50_000
+                c.setRequestProperty("Content-Type", "application/json")
+                c.setRequestProperty("Accept-Encoding", "identity")
+                c.setRequestProperty("Authorization", "Bearer $bearer")
+                val body = JSONObject().put("query", query).toString().toByteArray()
+                c.setFixedLengthStreamingMode(body.size)
+                c.outputStream.use { it.write(body) }
+                val code = c.responseCode
+                val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                return code to text
+            } finally {
+                c.disconnect()
+            }
+        }
+        return try {
+            val first = token(ctx, ep)
+            var (code, text) = post(first)
+            if (code == 401) post(renew(ctx, ep, first)).let { code = it.first; text = it.second }
+            // A server from before search answers 404 for the route.
+            if (code == 404) return false to "error: web search isn't available yet; $fallback"
+            if (code !in 200..299) return false to "error: ${http(code, text).detail.take(160).trimEnd('.')}; $fallback"
+            JSONObject(text).optString("answer").takeIf { it.isNotBlank() }?.let { true to it }
+                ?: (false to "error: the web search found no answer; $fallback")
+        } catch (e: IOException) {
+            false to "error: the web search couldn't be reached; check the internet connection, or $fallback"
+        } catch (e: org.json.JSONException) {
+            false to "error: the web search sent a broken answer; $fallback"
+        }
+    }
+
     // This install's proxy token, minted on first use and kept in app-private files.
     @Synchronized
     fun token(ctx: Context, ep: Config): String = line(ctx, TOKEN_FILE) ?: mint(ctx, ep)

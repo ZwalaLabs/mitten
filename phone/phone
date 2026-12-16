@@ -32,6 +32,7 @@ case "${1:-}" in
   saved) call saved ;;
   cancel) WAIT=200 call cancel --data-urlencode "id=${2:-}" ;;
   remember) call remember --data-urlencode "text=${*:2}" ;;
+  search) WAIT=200 call search --data-urlencode "q=${*:2}" ;;
   # Old verbs, kept working but no longer taught.
   rules) call rules ;;
   once|every) a=(); s=; for x in "${@:2}"; do if [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done

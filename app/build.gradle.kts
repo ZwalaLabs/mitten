@@ -40,8 +40,7 @@ val versionParts = Regex("""^(\d+)\.(\d+)\.(\d+)$""").matchEntire(mittenVersion)
     ?: throw GradleException("mitten.version must be MAJOR.MINOR.PATCH, got \"$mittenVersion\"")
 if (versionParts[1] >= 1000 || versionParts[2] >= 1000) throw GradleException("mitten.version: minor and patch must be below 1000")
 
-// Spoken answers (Features.SPEECH) are on in the dev build and off in release until they ship: flip the release default here.
-// -Pmitten.speech=true|false overrides both, for testing either state.
+// Spoken answers (Features.SPEECH); -Pmitten.speech=false builds without them, for testing that state.
 fun speech(default: Boolean): String {
     val v = (findProperty("mitten.speech") as String?)?.trim() ?: return default.toString()
     if (v != "true" && v != "false") throw GradleException("mitten.speech must be true or false, got \"$v\"")
@@ -101,7 +100,7 @@ android {
             buildConfigField("String", "HOSTED_BASE", "\"https://api-dev.askmitten.com/v1\"")
         }
         release {
-            buildConfigField("boolean", "SPEECH", speech(false))
+            buildConfigField("boolean", "SPEECH", speech(true))
             buildConfigField("String", "POSTHOG_KEY", posthogKey("mitten.posthog.prod"))
             buildConfigField("String", "HOSTED_BASE", "\"https://api.askmitten.com/v1\"")
             isMinifyEnabled = true

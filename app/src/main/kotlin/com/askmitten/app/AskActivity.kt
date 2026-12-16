@@ -78,16 +78,33 @@ class AskActivity : Activity() {
     private lateinit var field: EditText
     private lateinit var action: ImageButton
     private lateinit var inputRow: View
-    private lateinit var home: View
+    private lateinit var talkRow: View
+    private lateinit var talkMic: View
+    // At rest the sheet offers the mic, as home does; the field shows once the user picks the keyboard.
+    private var typed = false
+    private lateinit var menu: View
     private lateinit var sheet: LinearLayout
     private lateinit var pane: FrameLayout
     private lateinit var block: LinearLayout
+    private lateinit var voice: LinearLayout
+    private lateinit var voiceEye: PebbleView
+    private lateinit var ripples: Ripples
+    private lateinit var voiceText: TextView
     private var shownState = ""
     private var swipeFrom = -1f
 
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
     private var heard = ""
+    // Sentences already finished this turn; the mic reopens after each, so a pause to think doesn't send half a request.
+    private var spoken = ""
+    private var settleAt = 0L
+    private val settle = Runnable { settleAt = 0L; doneListening() }
+    private var quietAt = 0L
+    private var startedAt = 0L
+    private var wordsAt = 0L
+    // Typing was asked for during a run, so its field shows even without "show my steps".
+    private var typingInRun = false
     private var oops = false
     private var showResult = false
     private var wasRunning = false
@@ -200,6 +217,7 @@ class AskActivity : Activity() {
         if (Look.stale(this)) return recreate()
         resumed = true
         showing = true
+        MittenActivity.covered()
         // What the user was writing survives a sheet that closed or was replaced, and the end of the run it was meant for.
         if (field.text.isEmpty() && draft.isNotEmpty()) put(draft)
         // The power button opens the sheet in the assistant's own task, so a question or an answer started from the app opens a
@@ -222,7 +240,7 @@ class AskActivity : Activity() {
     }
 
     // A sheet that rose by itself can land under a finger already on its way to something else, so for a moment
-    // it ignores taps outside it, on the mic, the chips and home.
+    // it ignores taps outside it, on the mic, the chips and the menu button.
     private fun rose(i: Intent?) {
         if (i?.getBooleanExtra(EXTRA_ROSE, false) == true) roseAt = SystemClock.uptimeMillis()
     }
@@ -250,6 +268,8 @@ class AskActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
+        // Home may still be resumed beside the sheet in split screen, so it would never hear its own onResume to come back.
+        if (!isChangingConfigurations) MittenActivity.uncovered()
         // Closing the sheet closes its answer too.
         if (!isChangingConfigurations) Speaker.stop(this)
         if (!isChangingConfigurations && openedAt > 0) {
@@ -399,7 +419,7 @@ class AskActivity : Activity() {
                 val t = field.text.toString()
                 when {
                     t.isNotBlank() -> send(t)
-                    listening -> recognizer?.stopListening()
+                    listening -> doneListening()
                     else -> listen()
                 }
             }
@@ -407,7 +427,7 @@ class AskActivity : Activity() {
         val input = LinearLayout(this).apply {
             inputRow = this
             gravity = Gravity.CENTER_VERTICAL
-            // The same bar as Home's dock: a 64 pill holding a 48 round button.
+            // A 64 pill holding a 48 round button, as Memory's field is.
             background = Look.pill(Look.well, dp(Radius.pill(Size.input)).toFloat())
             // A Tangerine ring on the Tangerine button would not show, so it circles the button with a gap, at the bar's edge.
             addView(field, LinearLayout.LayoutParams(0, dp(Size.input), 1f))
@@ -423,11 +443,33 @@ class AskActivity : Activity() {
             addView(grabber, FrameLayout.LayoutParams(dp(Space.s32), dp(Space.s4), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = dp(Space.s12) })
             setOnTouchListener { _, e -> swipe(e) }
         }
-        home = round(R.drawable.ic_home, "open mitten") { if (!settling()) openHome() }
+        menu = round(R.drawable.ic_menu, "menu") { if (!settling()) openHome(MittenActivity.Page.MENU) }
+        voiceEye = PebbleView(this).apply { mood = PebbleView.Mood.LISTENING }
+        ripples = Ripples(this).apply { inner = dp(Space.s48).toFloat() }
+        voiceText = text(Type.text20, "", Look.ink, Weight.strong).apply {
+            gravity = Gravity.CENTER
+            maxLines = 5
+            ellipsize = TextUtils.TruncateAt.START
+            balanced()
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
+        }
+        voice = column {
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(FrameLayout(this@AskActivity).apply {
+                addView(ripples, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                addView(voiceEye, FrameLayout.LayoutParams(dp(Space.s96), dp(Space.s96), Gravity.CENTER))
+                contentDescription = "done talking"
+                // Tapping Mitten sends what was said without waiting out the pause.
+                setOnClickListener { if (!settling() && listening) doneListening() }
+            }, lp(dp(Space.s256), dp(Space.s192)))
+            addView(voiceText, lp { topMargin = dp(Space.s8) })
+            addView(round(R.drawable.ic_keyboard, "type instead") { if (!settling()) typeInstead() }, lp(dp(Size.round), dp(Size.round)) { topMargin = dp(Space.s24) })
+        }
         // Everything under the Head, so a change of state can move it as one piece while the Head stays put.
         block = column {
             // The answer's box and the chips' touch targets reach past what they draw, so their margins take that back.
             val chipBleed = dp((Size.touch - Size.chip) / 2f)
+            addView(voice, lp { topMargin = dp(Space.s8) })
             addView(steps, lp { topMargin = dp(Space.s24) })
             addView(askCard, lp { topMargin = dp(Space.s24) })
             addView(memoCard, lp { topMargin = dp(Space.s24) })
@@ -440,6 +482,15 @@ class AskActivity : Activity() {
             addView(stopBtn, lp { topMargin = dp(Space.s16) })
             addView(fix, lp { topMargin = dp(Space.s24) })
             addView(input, lp { topMargin = dp(Space.s16) })
+            addView(FrameLayout(this@AskActivity).apply {
+                talkRow = this
+                clipChildren = false
+                talkMic = round(R.drawable.ic_mic, "talk", Look.accent, Look.face, Size.input) { if (!settling()) listen() }
+                addView(talkMic,
+                    FrameLayout.LayoutParams(dp(Size.input), dp(Size.input), Gravity.CENTER))
+                addView(round(R.drawable.ic_keyboard, "type instead") { if (!settling()) { type(null); render() } },
+                    FrameLayout.LayoutParams(dp(Size.round), dp(Size.round), Gravity.END or Gravity.CENTER_VERTICAL))
+            }, lp(MATCH_PARENT, dp(Size.input)) { topMargin = dp(Space.s16) })
         }
         sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -453,20 +504,20 @@ class AskActivity : Activity() {
             clipToPadding = false
         }
         head.title.id = View.generateViewId()
-        home.accessibilityTraversalAfter = head.title.id
+        menu.accessibilityTraversalAfter = head.title.id
         head.title.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         head.title.heading()
         question.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        // The sheet and its home button move as one layer, so a growing sheet never leaves the button behind.
+        // The sheet and its menu button move as one layer, so a growing sheet never leaves the button behind.
         pane = FrameLayout(this).apply {
             addView(sheet)
-            addView(home, FrameLayout.LayoutParams(dp(Size.round), dp(Size.round), Gravity.TOP or Gravity.END).apply { topMargin = dp(Space.s16); rightMargin = dp(Space.s16) })
+            addView(menu, FrameLayout.LayoutParams(dp(Size.round), dp(Size.round), Gravity.TOP or Gravity.END).apply { topMargin = dp(Space.s16); rightMargin = dp(Space.s16) })
         }
         return pane
     }
 
     private fun swipe(e: MotionEvent): Boolean {
-        if (home.visibility != View.VISIBLE) return false
+        if (menu.visibility != View.VISIBLE) return false
         if (settling()) return true
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> swipeFrom = e.rawY
@@ -521,6 +572,7 @@ class AskActivity : Activity() {
 
     private fun type(fill: String?) {
         if (Agent.running) return
+        typed = true
         showResult = false
         oops = false
         trouble = null
@@ -568,7 +620,11 @@ class AskActivity : Activity() {
         rendered = true
         wasRunning = Agent.running
         val running = Agent.running
-        if (!running) busy = false
+        val dev = Prefs.showSteps(this)
+        if (!running) {
+            busy = false
+            typingInRun = false
+        }
         val proposal = if (!running) Agent.proposal() else null
         val memo = Agent.memory()
         var memoVisible = false
@@ -594,13 +650,15 @@ class AskActivity : Activity() {
             listening -> {
                 state = "listening"
                 head.eye.mood = PebbleView.Mood.LISTENING
-                head.title.say("listening…")
-                loudLine(heard.isNotBlank())
-                head.line.text = heard.ifBlank { "go ahead, i'm all ears." }
-                // Listening for an addition mid-run, the run's steps and stop stay in reach.
+                voiceText.text = heard.ifBlank { "listening…" }
+                voiceText.setTextColor(if (heard.isBlank()) Look.soft else Look.ink)
+                // Listening for an addition mid-run, stop stays in reach.
                 if (running) {
-                    steps.show(Agent.steps)
-                    stepsVisible = true
+                    stopBtn.relabel("stop")
+                    if (dev) {
+                        steps.show(Agent.steps)
+                        stepsVisible = true
+                    }
                     stopVisible = true
                 }
             }
@@ -650,8 +708,10 @@ class AskActivity : Activity() {
                     missed && Agent.inApp -> "i couldn't add that to the task. it's still below."
                     else -> "“${Agent.task}”"
                 }
-                steps.show(Agent.steps)
-                stepsVisible = true
+                if (dev) {
+                    steps.show(Agent.steps)
+                    stepsVisible = true
+                }
                 stopVisible = true
                 // A remember offer doesn't stop the run, so it sits under the steps with stop still in reach.
                 memoVisible = memo != null
@@ -738,9 +798,15 @@ class AskActivity : Activity() {
             }
         }
         // An answer being read out can be stopped from whatever the sheet shows next.
-        if (Speaker.speaking && !running) stopVisible = true
-        home.visibility = if (resting) View.VISIBLE else View.GONE
-        // Clear of the home button, which reaches this far past the sheet's padding.
+        if (Speaker.speaking && !running) {
+            stopVisible = true
+            stopBtn.relabel("stop reading")
+        }
+        menu.visibility = if (resting) View.VISIBLE else View.GONE
+        head.view.visibility = if (listening) View.GONE else View.VISIBLE
+        voice.visibility = if (listening) View.VISIBLE else View.GONE
+        ripples.active = listening
+        // Clear of the menu button, which reaches this far past the sheet's padding.
         head.title.setPadding(0, 0, if (resting) dp(Space.s16 + Size.round - Space.s24) else 0, 0)
         if (justStarted) stopShown = SystemClock.uptimeMillis()
         steps.visibility = if (stepsVisible) View.VISIBLE else View.GONE
@@ -793,16 +859,19 @@ class AskActivity : Activity() {
         deny.visibility = askCard.visibility
         resultBox.visibility = if (resultVisible) View.VISIBLE else View.GONE
         fix.visibility = if (fixVisible) View.VISIBLE else View.GONE
-        // Mid-question the only useful controls are yes and no. Mid-run the field stays under stop, so more words can go to
-        // the built-in engine's run; Termux's can't take them.
-        inputRow.visibility = if ((approveVisible || memoVisible || running && !Agent.inApp) && !listening) View.GONE else View.VISIBLE
+        // Mid-question the only useful controls are yes and no. Mid-run only stop shows, unless steps are shown: then the field
+        // stays under stop, so more words can go to the built-in engine's run; Termux's can't take them.
+        val inputOk = !(listening || approveVisible || memoVisible || running && (!Agent.inApp || !dev && !typingInRun))
+        val talk = inputOk && resting && !typed && field.text.isEmpty()
+        inputRow.visibility = if (inputOk && !talk) View.VISIBLE else View.GONE
+        talkRow.visibility = if (talk) View.VISIBLE else View.GONE
         setChips(chipList)
         renderAction()
         if (state != shownState) {
             changed(shownState.isNotEmpty())
             // Out of touch mode the window would hand focus to the first focusable, the answer; it goes where the user acts next.
             if (!sheet.isInTouchMode) when (state) {
-                "result", "oops", "idle" -> field.requestFocus()
+                "result", "oops", "idle" -> if (talk) talkMic.requestFocus() else field.requestFocus()
                 "waiting", "proposal" -> slide.requestFocus()
             }
         }
@@ -909,10 +978,15 @@ class AskActivity : Activity() {
 
     // cancel() leaves Google's recogniser recording for seconds; destroy() closes the mic.
     private fun stopMic() {
+        sheet.removeCallbacks(settle)
+        settleAt = 0L
+        sheet.removeCallbacks(quiet)
         recognizer?.destroy()
         recognizer = null
         if (listening) Agent.typing(false)
         listening = false
+        spoken = ""
+        part = ""
     }
 
     private fun decide(yes: Boolean) {
@@ -1001,42 +1075,8 @@ class AskActivity : Activity() {
         hideKeyboard()
         // The mic would hear the answer being read out as the next task.
         Speaker.stop(this)
-        recognizer?.destroy()
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this, service).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) = head.eye.hear(rmsdB)
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-                override fun onPartialResults(partial: Bundle?) {
-                    if (Agent.running) Agent.typing(true)
-                    words(partial)?.let { heard = it; render() }
-                }
-                override fun onResults(results: Bundle?) {
-                    listening = false
-                    val said = words(results).orEmpty().ifBlank { heard }
-                    head.eye.hear(-2f)
-                    if (said.isBlank()) { oops = true; render(); return }
-                    if (heardInRun && !Agent.running) {
-                        Agent.typing(false)
-                        put(said)
-                        return render()
-                    }
-                    field.setText(said)
-                    // A mic left open in a pocket must not start a run on its own.
-                    if (awake() && resumed) send(said, voice = true) else render()
-                }
-                override fun onError(error: Int) {
-                    listening = false
-                    Agent.typing(false)
-                    head.eye.hear(-2f)
-                    oops = true
-                    render()
-                }
-            })
-        }
+        stopMic()
+        voiceService = service
         heard = ""
         oops = false
         if (!Agent.running) showResult = false
@@ -1044,13 +1084,165 @@ class AskActivity : Activity() {
         listening = true
         heardInRun = Agent.running
         Agent.typing(Agent.running)
+        startedAt = SystemClock.uptimeMillis()
+        wordsAt = 0L
+        postQuiet(QUIET_MS)
         render()
-        recognizer?.startListening(
+        recognizer = session()
+    }
+
+    private var voiceService: ComponentName? = null
+    // The words of the sentence being said now, not yet final.
+    private var part = ""
+    private val quiet = Runnable { if (listening && join(spoken, part).isBlank()) nothingHeard(SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }
+
+    private fun session(): SpeechRecognizer? {
+        val service = voiceService ?: return null
+        val r = SpeechRecognizer.createSpeechRecognizer(this, service)
+        r.setRecognitionListener(Hearing(r))
+        r.startListening(
             Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName),
         )
+        return r
+    }
+
+    // Google's recogniser takes one sentence and refuses a second session alongside it, so each sentence gets a fresh one.
+    private fun next() {
+        recognizer?.destroy()
+        recognizer = session()
+    }
+
+    private fun postQuiet(ms: Long) {
+        quietAt = SystemClock.uptimeMillis() + ms
+        sheet.removeCallbacks(quiet)
+        sheet.postDelayed(quiet, ms)
+    }
+
+    // A voice starting holds off sending, or turning to typing, until its words show up. Noise is loud too, so holds stop
+    // MAX_HOLD_MS after the last words (or the typing deadline), and steady music or traffic can't keep the mic open.
+    private fun hold() {
+        val now = SystemClock.uptimeMillis()
+        if (join(spoken, part).isBlank()) {
+            if (quietAt - now in 0..HOLD_MS && now - startedAt < QUIET_MS + MAX_HOLD_MS) postQuiet(HOLD_MS)
+        } else if (settleAt - now in 0..HOLD_MS && now - wordsAt < MAX_HOLD_MS) waitOut(HOLD_MS)
+    }
+
+    private fun waitOut(ms: Long) {
+        settleAt = SystemClock.uptimeMillis() + ms
+        sheet.removeCallbacks(settle)
+        sheet.postDelayed(settle, ms)
+    }
+
+    private inner class Hearing(val me: SpeechRecognizer) : RecognitionListener {
+        private fun mine() = listening && me === recognizer
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {
+            if (mine()) hold()
+        }
+        override fun onRmsChanged(rmsdB: Float) {
+            if (!mine()) return
+            hear(rmsdB)
+            // Google's level jumps within a fifth of a second of a voice, a second before it reports speech or words.
+            if (rmsdB >= LOUD) hold()
+        }
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+        override fun onPartialResults(partial: Bundle?) {
+            if (!mine()) return
+            val w = words(partial)?.takeIf { it.isNotBlank() } ?: return
+            sheet.removeCallbacks(settle)
+            settleAt = 0L
+            sheet.removeCallbacks(quiet)
+            wordsAt = SystemClock.uptimeMillis()
+            if (Agent.running) Agent.typing(true)
+            part = w
+            heard = join(spoken, part)
+            render()
+        }
+        override fun onResults(results: Bundle?) {
+            if (!mine()) return
+            spoken = join(spoken, words(results)?.takeIf { it.isNotBlank() } ?: part)
+            part = ""
+            heard = spoken
+            wordsAt = SystemClock.uptimeMillis()
+            Log.i(TAG, "sentence ended, ${spoken.length} chars so far")
+            next()
+            if (spoken.isNotBlank()) {
+                hear(-2f)
+                waitOut(PAUSE_MS)
+            }
+            render()
+        }
+        override fun onError(error: Int) {
+            if (!mine()) return
+            Log.i(TAG, "mic error $error, heard ${join(spoken, part).length} chars")
+            if (part.isNotBlank()) {
+                spoken = join(spoken, part)
+                part = ""
+            }
+            if (error !in AGAIN) {
+                recognizer?.destroy()
+                recognizer = null
+                if (spoken.isBlank()) return nothingHeard(error)
+                return waitOut((settleAt - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            }
+            // Silence or noise: keep listening until the pause after the last sentence, or the quiet before the first, runs out.
+            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                recognizer?.destroy()
+                recognizer = null
+                sheet.postDelayed({ if (listening && recognizer == null) next() }, 150)
+            } else next()
+            if (spoken.isNotBlank() && settleAt == 0L) waitOut(PAUSE_MS)
+        }
+    }
+
+    private fun join(a: String, b: String) = listOf(a, b).filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
+
+    private fun hear(rmsDb: Float) {
+        head.eye.hear(rmsDb)
+        voiceEye.hear(rmsDb)
+        ripples.hear(rmsDb)
+    }
+
+    private fun doneListening() {
+        if (!listening) return
+        val said = join(spoken, part)
+        val inRun = heardInRun
+        Log.i(TAG, "done listening, ${said.length} chars")
+        stopMic()
+        if (said.isBlank()) return nothingHeard(SpeechRecognizer.ERROR_NO_MATCH)
+        if (inRun && !Agent.running) {
+            put(said)
+            return render()
+        }
+        field.setText(said)
+        // A mic left open in a pocket must not start a run on its own.
+        if (awake() && resumed) send(said, voice = true) else render()
+    }
+
+    // Silence turns the sheet to typing; a mic that failed says so.
+    private fun nothingHeard(error: Int) {
+        stopMic()
+        if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+            if (awake() && resumed) return typeInstead()
+        } else oops = true
+        render()
+    }
+
+    private fun typeInstead() {
+        val said = join(spoken, part)
+        stopMic()
+        if (said.isNotBlank() && field.text.isEmpty()) put(said)
+        render()
+        if (!Agent.running) return type(null)
+        typingInRun = true
+        render()
+        field.requestFocus()
+        field.post { getSystemService(InputMethodManager::class.java).showSoftInput(field, 0) }
     }
 
     private fun words(b: Bundle?): String? = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
@@ -1072,10 +1264,11 @@ class AskActivity : Activity() {
     private fun send(text: String, voice: Boolean = false) {
         val prompt = text.trim()
         if (prompt.isEmpty()) return
+        typed = false
         if (listening) stopMic()
         // Mid-run, the words join the task under way; the model reads them before its next step.
         if (Agent.running) {
-            if (!Agent.follow(this, prompt, voice)) {
+            if (!Agent.follow(this, prompt)) {
                 missed = true
                 return render()
             }
@@ -1089,7 +1282,7 @@ class AskActivity : Activity() {
             return
         }
         // Only words sent from the field clear it; a Try again leaves the user's draft alone.
-        if (start(Agent.Retry(prompt, prompt, null, interactive = true), voice)) {
+        if (start(Agent.Retry(prompt, prompt, null, interactive = true))) {
             submittedNow(prompt, voice, added = false)
             clearSent(prompt)
         }
@@ -1124,7 +1317,7 @@ class AskActivity : Activity() {
 
     // A task typed here, or a Try again: a rule's or routine's run comes back with its own words, origin and trust,
     // and only "watched" changes, since the user is here to see it.
-    private fun start(r: Agent.Retry, voice: Boolean = false): Boolean {
+    private fun start(r: Agent.Retry): Boolean {
         val prompt = r.prompt
         val task = r.display.trim().ifEmpty { prompt }
         // A Try again while another task runs must not join it as added words: the sheet says it has to wait.
@@ -1156,7 +1349,7 @@ class AskActivity : Activity() {
             return false
         }
         AgentLoop.submitAt = at
-        val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, voice = voice, maySend = r.maySend)
+        val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, maySend = r.maySend)
         if (error != null) {
             Log.w(TAG, "could not start: $error")
             hideKeyboard()
@@ -1246,6 +1439,16 @@ class AskActivity : Activity() {
         private const val SETUP_LINE = "i can't see your screen yet. it takes a minute to fix."
         private const val ENGINE_LINE = "my engine isn't answering."
         private const val TAG = "AskActivity"
+        // Quiet after a sentence before it is sent; Google's recogniser has already waited about 1.2 s (measured on the Oppo) to end it.
+        private const val PAUSE_MS = 2000L
+        // A voice starting again holds the send this long, until its first words show up (about 2 s later on the Oppo).
+        private const val HOLD_MS = 2500L
+        // Google's level for a voice at arm's length is 8 to 10; room noise stays under 6.
+        private const val LOUD = 7.5f
+        // Silence before the first word, after which the sheet turns to typing.
+        private const val QUIET_MS = 8000L
+        private const val MAX_HOLD_MS = 6000L
+        private val AGAIN = setOf(SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
         private const val REQ_RUN = 2
         private const val REQ_MIC = 3
         private const val REQ_NOTIFY = 4

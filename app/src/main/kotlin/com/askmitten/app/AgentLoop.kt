@@ -51,7 +51,7 @@ object AgentLoop {
     private const val SLOW_WRITE_MS = 1_000L
     private val READS = setOf("/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
     // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s, a batch 60 s, the rest 30 s.
-    private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/call")
+    private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/call", "/search")
     private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply"
     // What every asking command except phone ask prints when the user says no or doesn't answer.
     const val DECLINE = "error: the user did not approve"

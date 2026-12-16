@@ -28,11 +28,11 @@ object Checks {
         val title: String,
         val line: String,
         val icon: Int,
-        // Names the problem in Home's status line.
+        // Names the problem on Home and in the sheet.
         val short: String = "",
         val button: String? = null,
         val fix: ((MittenActivity) -> Unit)? = null,
-        // Names it on Home's settings tile.
+        // Names it on the menu page and in Settings' summary.
         val tag: String = "",
     )
 
@@ -46,7 +46,7 @@ object Checks {
         readNotifs(ctx), background(ctx), exact(ctx), notifs(ctx), shortcut(ctx), contacts(ctx), calls(ctx),
     )
 
-    // The power button and the microphone are optional: the dock opens the sheet, and typing always works.
+    // The power button and the microphone are optional: Home's mic opens the sheet, and typing always works.
     // Exact timing is needed only for one-time tasks and routines, which can't be saved without it, so it is listed here.
     fun required(ctx: Context) = listOfNotNull(screen(ctx), engine(ctx), exact(ctx))
 
@@ -70,8 +70,8 @@ object Checks {
     // Exact timing only matters when saving a one-time task or routine, and Scheduler.blocker says so then.
     fun firstOff(ctx: Context) = required(ctx).firstOrNull { it.state == State.OFF && it.id != Id.EXACT }
 
-    // What breaks something the user relies on, worst first: the dot on Home's settings tile and Settings' summary. A step
-    // skipped in setup isn't one. A power button that can't be read counts as not set.
+    // What breaks something the user relies on, worst first: the dot on Home's menu button, the menu's banner and Settings' summary. A step
+    // skipped in setup isn't one, except the power button. A power button that can't be read counts as not set.
     fun problems(ctx: Context): List<Check> {
         val power = power(ctx).state == State.ON
         val rules = Rules.load(ctx).any { !it.paused }
@@ -79,6 +79,8 @@ object Checks {
         return all(ctx).filter { ch ->
             ch.state == State.OFF && when (ch.id) {
                 Id.SCREEN, Id.ENGINE -> true
+                // Holding power is how most people open Mitten, so another assistant there is worth fixing.
+                Id.POWER -> true
                 // Holding power opens the sheet already listening, which fails without the microphone.
                 Id.MIC -> power && Prefs.listenOnOpen(ctx)
                 Id.READ_NOTIFS -> rules

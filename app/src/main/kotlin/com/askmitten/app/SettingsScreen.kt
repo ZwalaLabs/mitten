@@ -9,7 +9,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 
-private fun MittenActivity.lead(icon: Int, fill: Int, tint: Int) = FrameLayout(this).apply {
+fun MittenActivity.lead(icon: Int, fill: Int, tint: Int) = FrameLayout(this).apply {
     background = box(fill, Radius.pill(Size.round))
     addView(glyph(icon, tint), FrameLayout.LayoutParams(dp(Size.icon), dp(Size.icon), Gravity.CENTER))
 }
@@ -81,8 +81,12 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
 
     override fun refresh() {
         Engine.refresh(c)
+        val required = Checks.required(c)
+        val engine = required.first { it.id == Checks.Id.ENGINE }
+        // A ready engine is machinery, listed under advanced; the moment it isn't ready it is back with what i need.
+        val ready = engine.state == Checks.State.ON
         // Off rows grow to the top; a stable sort keeps the rest in the design's order.
-        val need = Checks.required(c).sortedBy { if (it.state == Checks.State.OFF) 0 else if (it.state == Checks.State.UNKNOWN) 1 else 2 }
+        val need = required.filter { it !== engine || !ready }.sortedBy { if (it.state == Checks.State.OFF) 0 else if (it.state == Checks.State.UNKNOWN) 1 else 2 }
         val nice = Checks.recommended(c)
         val restricted = Checks.mayBeRestricted(c)
         // The listen switch is left out on purpose, so flipping it doesn't rebuild the page under the user's finger.
@@ -90,14 +94,14 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         val problems = Checks.problems(c)
         // Only what the summary calls a problem: a step the user said "not now" to stays off.
         val fixable = if (SelfSetup.available(c)) SelfSetup.todo(c).filter { id -> problems.any { it.id == id } } else emptyList()
-        val states = (need + nice).joinToString("|") { "${it.id}:${it.state}" }
+        val states = (required + nice).joinToString("|") { "${it.id}:${it.state}" }
         SelfSetup.report?.let {
             report = it
             reportFor = states
             SelfSetup.report = null
         }
         if (states != reportFor) report = null
-        val key = (need + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|" + problems.joinToString { it.id.name } + "|$fixable|$report"
+        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|" + problems.joinToString { it.id.name } + "|$fixable|$report"
         if (key == drawn) return
         drawn = key
 
@@ -130,6 +134,18 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             linkRow("terms", "https://askmitten.com/terms/"),
             installRow(),
             c.groupRow(null, "version", "", trailing = c.text(Type.text16, version(), Look.soft)),
+        )))
+        rows.addView(c.section("advanced"))
+        rows.addView(c.group(listOfNotNull(
+            c.groupRow(null, "skills", "notes that help me find my way around your apps.", trailing = c.chevron()).apply {
+                setOnClickListener { app.push(MittenActivity.Page.SKILLS) }
+                pressable()
+            },
+            stepsRow(),
+            if (ready) c.groupRow(null, "my engine", engine.line, trailing = c.chevron()).apply {
+                setOnClickListener { app.push(MittenActivity.Page.ENGINE) }
+                pressable()
+            } else null,
         )))
         // Debug builds only: walk through first-run setup again without wiping the app's data.
         if (c.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
@@ -261,13 +277,22 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         return c.groupRow(null, "start listening when i open", "when you hold the power button", Look.soft, toggle)
     }
 
+    private fun stepsRow(): View {
+        val toggle = Toggle(c).apply {
+            set(Prefs.showSteps(c))
+            contentDescription = "show my steps"
+            onChange = { Prefs.setShowSteps(c, it) }
+        }
+        return c.groupRow(null, "show my steps", "each step while i work", Look.soft, toggle)
+    }
+
     private fun speakRow(): View {
         val toggle = Toggle(c).apply {
             set(Prefs.speakAnswers(c))
             contentDescription = "speak answers"
             onChange = { Prefs.setSpeakAnswers(c, it) }
         }
-        return c.groupRow(null, "speak answers", "read my answers out loud", Look.soft, toggle)
+        return c.groupRow(null, "speak answers", "read my answers out loud, unless the phone is on silent", Look.soft, toggle)
     }
 }
 

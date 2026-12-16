@@ -33,9 +33,8 @@ object Size {
     const val touch = Space.s48
     const val button = Space.s48
     const val buttonSmall = Space.s32
-    // The input pill everywhere: the sheet's, Memory's and Home's dock are one 64 pill around a 48 round button.
+    // The input pill everywhere, the sheet's and Memory's, is one 64 pill around a 48 round button; Home's mic is as tall.
     const val input = Space.s64
-    const val dock = input
     const val chip = Space.s32
     const val tag = Space.s24
     const val round = Space.s48

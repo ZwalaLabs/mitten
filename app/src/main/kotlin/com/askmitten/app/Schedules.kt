@@ -206,9 +206,6 @@ object Schedules {
 
     fun now(): LocalDateTime = LocalDateTime.now(ZoneId.systemDefault())
 
-    fun soonest(ctx: Context): Pair<Schedule, LocalDateTime>? =
-        load(ctx).mapNotNull { s -> nextOf(s)?.let { s to it } }.minByOrNull { it.second }
-
     fun nextOf(s: Schedule, after: LocalDateTime = now()): LocalDateTime? =
         if (s.paused) null else parse(s.spec)?.let { next(it, s.anchor?.let(LocalDate::parse), after) }
 
@@ -348,6 +345,4 @@ object SavedTasks {
         if (parts.isEmpty()) return "(nothing saved)"
         return parts.joinToString("\n") { (head, lines) -> "$head:\n" + lines.joinToString("\n") }
     }
-
-    fun on(ctx: Context) = Schedules.load(ctx).count { !it.paused } + Rules.load(ctx).count { !it.paused }
 }

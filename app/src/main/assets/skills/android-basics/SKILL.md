@@ -14,7 +14,6 @@ metadata:
 phone intent android.intent.action.SET_ALARM android.intent.extra.alarm.HOUR:int=6 android.intent.extra.alarm.MINUTES:int=15 'android.intent.extra.alarm.MESSAGE=Gym' android.intent.extra.alarm.SKIP_UI:bool=true
 phone intent android.intent.action.SET_TIMER android.intent.extra.alarm.LENGTH:int=300 android.intent.extra.alarm.SKIP_UI:bool=true
 phone intent android.intent.action.VIEW 'data=geo:0,0?q=coffee+near+me'
-phone intent android.intent.action.WEB_SEARCH 'query=weather in Pune'
 phone intent android.intent.action.INSERT type=vnd.android.cursor.dir/event title=Dentist
 phone intent android.intent.action.SENDTO data=smsto:+15551234567 'sms_body=Running late'
 phone intent android.intent.action.SEND type=text/plain 'android.intent.extra.TEXT=See you at 6'

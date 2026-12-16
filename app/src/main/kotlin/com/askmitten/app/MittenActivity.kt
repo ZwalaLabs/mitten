@@ -22,7 +22,7 @@ abstract class Screen(val app: MittenActivity) {
 }
 
 class MittenActivity : Activity() {
-    enum class Page { HOME, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP }
+    enum class Page { HOME, MENU, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP }
 
     class Entry(val page: Page, val arg: Any? = null)
 
@@ -40,7 +40,8 @@ class MittenActivity : Activity() {
     private var keyboard = 0
 
     private val changed: () -> Unit = { runOnUiThread { current?.refresh() } }
-    private val sheet = Agent.Sheet(userOpened = false, close = { runOnUiThread { moveTaskToBack(true) } })
+    private val leave: () -> Unit = { runOnUiThread { moveTaskToBack(true) } }
+    private var sheet: Agent.Sheet? = null
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
@@ -143,8 +144,10 @@ class MittenActivity : Activity() {
         Agent.onChange = changed
         SelfSetup.onChange = changed
         // The guard refuses the agent on these pages; stepping aside first saves it a wasted turn on a run started from here.
-        Agent.sheet = sheet
+        // Opened mid-run to press stop, Mitten gets the sheet's grace before the agent's next tap sends it away.
+        sheet = Agent.Sheet(userOpened = Agent.running, close = leave).also { Agent.sheet = it }
         current?.refresh()
+        (current as? HomeScreen)?.covered(false)
     }
 
     override fun onPause() {
@@ -270,6 +273,7 @@ class MittenActivity : Activity() {
 
     private fun build(e: Entry): Screen = when (e.page) {
         Page.HOME -> HomeScreen(this)
+        Page.MENU -> MenuScreen(this)
         Page.SETTINGS -> SettingsScreen(this)
         Page.ENGINE -> EngineScreen(this)
         Page.PRIVACY -> PrivacyScreen(this)
@@ -319,13 +323,13 @@ class MittenActivity : Activity() {
             View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
     }
 
-    // A system bar is never a third of the screen; anything bigger is a bad value, and would push the dock off screen.
+    // A system bar is never a third of the screen; anything bigger is a bad value, and would push Home's mic off screen.
     private fun sane(v: Int): Int {
         val h = root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
         return v.coerceIn(0, h / 3)
     }
 
-    // Only pages hold text fields; Home keeps its dock on the nav bar even if another window's keyboard reaches it.
+    // Only pages hold text fields; Home keeps its mic above the nav bar even if another window's keyboard reaches it.
     private fun below(s: Screen) = if (s is PageScreen) maxOf(barBottom, keyboard) else barBottom
 
     private fun typing(v: Int): Int {
@@ -356,7 +360,7 @@ class MittenActivity : Activity() {
     private fun trusted(i: Intent?): Entry? {
         if (i?.getStringExtra(EXTRA_KEY) != KEY) return null
         return runCatching { Page.valueOf(i.getStringExtra(EXTRA_PAGE).orEmpty()) }.getOrNull()
-            ?.takeIf { it == Page.HOME || it == Page.SAVED_TASKS || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN || it == Page.SETUP }
+            ?.takeIf { it == Page.HOME || it == Page.MENU || it == Page.SAVED_TASKS || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN || it == Page.SETUP }
             ?.let { p -> if (p == Page.RUN) i.getStringExtra(EXTRA_RUN)?.let { Entry(p, it) } else Entry(p) }
     }
 
@@ -378,6 +382,15 @@ class MittenActivity : Activity() {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         fun openRun(ctx: Context, id: String): Intent = open(ctx, Page.RUN).putExtra(EXTRA_RUN, id)
+
+        // Told by the sheet rather than read from window focus, which a ColorOS system window can hold while the sheet is up.
+        fun covered() {
+            shown?.get()?.let { a -> a.runOnUiThread { (a.current as? HomeScreen)?.covered(true) } }
+        }
+
+        fun uncovered() {
+            shown?.get()?.let { a -> a.runOnUiThread { (a.current as? HomeScreen)?.covered(false) } }
+        }
 
         // Closing the sheet would otherwise uncover these pages, which the guard refuses, and cost the agent a step to get past.
         fun away() {

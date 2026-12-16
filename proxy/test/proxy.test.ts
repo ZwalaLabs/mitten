@@ -9,7 +9,7 @@ import {
 	THINKING_TOKENS,
 	holdFor,
 } from "../src/chat.ts";
-import worker, { chat } from "../src/index.ts";
+import worker, { chat, search } from "../src/index.ts";
 import type { Meter } from "../src/meter.ts";
 import { CODE, clean, maskJson, maskNumbers, maskStored } from "../src/mask.ts";
 
@@ -302,6 +302,45 @@ it("lets only the dev Worker choose a listed model, and holds at that model's pr
 		expect(d.body.provider.only).toEqual(HOSTS);
 		expect(held.at(-1)).toBe(holdFor(d.bytes, 1024, 1, 4));
 	}
+});
+
+it("answers a web search with the pinned model and Exa, and charges the search on top of the tokens", async () => {
+	const t = await token();
+	const charged: number[] = [];
+	const meter: Meter = {
+		allow: async () => ({ ok: true, hold: { id: "h", day: "d" } }),
+		charge: async (_key, _hold, amount) => {
+			charged.push(amount);
+		},
+	};
+	const find = async (body: unknown) => {
+		const waits: Promise<unknown>[] = [];
+		const r = await search(
+			new Request("https://api.test/v1/search", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${t}` },
+				body: JSON.stringify(body),
+			}),
+			env,
+			{ waitUntil: (p) => waits.push(p) },
+			meter,
+		);
+		await Promise.all(waits);
+		return { status: r.status, json: (await r.json()) as any };
+	};
+	reply = "Sunny, 14 °C. Sources: bbc.co.uk";
+	const ok = await find({ query: "weather in Lisbon" });
+	expect(ok.status).toBe(200);
+	expect(ok.json.answer).toBe(reply);
+	const body = sent.at(-1)!.body;
+	expect(body.model).toBe(MODEL);
+	expect(body.plugins).toEqual([{ id: "web", engine: "exa", max_results: 3 }]);
+	expect(body.provider.zdr).toBe(true);
+	expect(body.messages.at(-1)).toEqual({ role: "user", content: "weather in Lisbon" });
+	expect(charged).toEqual([0.001, 0.001]);
+	for (const bad of [{}, { query: "" }, { query: "x".repeat(301) }])
+		expect((await find(bad)).status).toBe(400);
+	expect(sent).toHaveLength(1);
 });
 
 it("passes the stream through byte for byte", async () => {

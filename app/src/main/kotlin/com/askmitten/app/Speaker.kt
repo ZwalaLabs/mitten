@@ -20,7 +20,9 @@ import android.util.Log
 // Reads a finished run's answer aloud. The engine starts only for an answer and is released as soon as it ends.
 object Speaker {
     private const val TAG = "mitten-speak"
-    private const val MAX_CHARS = 600
+    // About 12 to 15 seconds of speech: the answer is heard, and its details are read on screen.
+    private const val SPOKEN = 220
+    private const val LONGEST = 300
     private const val REST = " The rest is on screen."
     private const val INIT_MS = 30_000L
     private val EARS = setOf(
@@ -84,17 +86,13 @@ object Speaker {
         val ctx = context.applicationContext
         speaking = true
         val g = ++gen
-        main.post { start(ctx, clip(text), g, onEnd) }
+        val spoken = clip(text)
+        Log.i(TAG, "speaking ${spoken.length} of ${text.length} chars")
+        main.post { start(ctx, spoken, g, onEnd) }
     }
 
-    // Exactly the written answer, so nothing it masks is ever said; only the masks themselves are put into words.
-    private fun clip(written: String): String {
-        val text = written.replace(Memory.NUMBER, "a hidden number").replace(Memory.CODE_VALUE, "a hidden code")
-        if (text.length <= MAX_CHARS) return text
-        val cut = text.take(MAX_CHARS)
-        val end = cut.lastIndexOfAny(charArrayOf('.', '!', '?')).takeIf { it > MAX_CHARS / 2 } ?: cut.lastIndexOf(' ')
-        return cut.take(if (end > 0) end + 1 else MAX_CHARS).trimEnd() + REST
-    }
+    // Only masks are put into words, so nothing the written answer masks is ever said.
+    private fun clip(written: String) = firstSentences(written.replace(Memory.NUMBER, "a hidden number").replace(Memory.CODE_VALUE, "a hidden code"), SPOKEN, LONGEST, REST)
 
     @Synchronized
     private fun start(ctx: Context, text: String, g: Int, end: () -> Unit) {
@@ -216,3 +214,21 @@ object Speaker {
         changed()
     }
 }
+
+// The answer's first sentences, up to a length, and the tail when something was left out. A search's source list is for
+// reading, never for hearing.
+internal fun firstSentences(written: String, spoken: Int, longest: Int, tail: String): String {
+    val text = written.replace(SOURCES, "").trim()
+    val sentences = text.split(SENTENCE).filter { it.isNotBlank() }
+    var said = sentences.firstOrNull().orEmpty()
+    for (next in sentences.drop(1)) if (said.length + 1 + next.length <= spoken) said += " $next" else break
+    if (said.length > longest) {
+        val cut = said.take(longest)
+        val at = cut.lastIndexOfAny(charArrayOf(',', ';')).takeIf { it > longest / 3 } ?: cut.lastIndexOf(' ')
+        said = cut.take(if (at > 0) at else longest).trimEnd(',', ';', ':', ' ') + "."
+    }
+    return if (said.length < text.length - 1) said.trimEnd() + tail else text
+}
+
+private val SOURCES = Regex("""\s*\bSources?:[^\n]*\s*\z""")
+private val SENTENCE = Regex("""(?<=[.!?])\s+""")

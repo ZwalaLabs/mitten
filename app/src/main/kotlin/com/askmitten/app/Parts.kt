@@ -7,7 +7,6 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
@@ -20,7 +19,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -234,14 +232,6 @@ fun Context.card(radius: Float = Radius.card, color: Int = Look.card) = column {
 fun Context.ellipsized(t: Text, color: Int = Look.ink, weight: Int = Weight.text) = text(t, "", color, weight).apply {
     maxLines = 1
     ellipsize = TextUtils.TruncateAt.END
-}
-
-// Rounds only the top corners and still clips, which a rounded-corner background alone cannot do before Android 11.
-fun View.clipTop(radius: Float) {
-    outlineProvider = object : ViewOutlineProvider() {
-        override fun getOutline(view: View, outline: Outline) = outline.setRoundRect(0, 0, view.width, view.height + radius.toInt(), radius)
-    }
-    clipToOutline = true
 }
 
 fun topRounded(color: Int, radius: Float) = GradientDrawable().apply {

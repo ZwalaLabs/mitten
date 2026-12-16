@@ -24,7 +24,8 @@ object Setup {
 
     val STEPS = listOfNotNull(
         Step(Checks.Id.SCREEN, false, "let me see and tap the screen.", "i read what's on screen and tap for you, so i can use your apps the way you do.",
-            "open ${Wording.APP} in the list and turn it on. android will warn that i get full control: that's what lets me tap for you."),
+            "open ${Wording.APP} in the list and turn it on. android will warn that i get full control: that's what lets me tap for you. " +
+                "then i set up the rest myself: the power button, the microphone and running in the background. i only change my own settings."),
         Step(Checks.Id.POWER, true, "open me with the power button.", "make me your assistant app, then hold the power button whenever you want to ask.",
             "tap the row for the assistant app, then pick ${Wording.APP}."),
         Step(Checks.Id.MIC, true, "let me hear you.", "turn on the microphone so you can talk to me instead of typing."),
@@ -44,7 +45,7 @@ object Setup {
     private const val CONSENT = "consent_at"
     private const val NAGGED = "consent_asked"
     private const val AT = "setup_at"
-    // How the steps after screen access go: "self" once Mitten was asked to do them, "hand" once the user chose to.
+    // How the steps after screen access go: "self" once Mitten started on them, "hand" from older installs that chose to.
     private const val WAY = "setup_way"
     const val SELF = "self"
     const val HAND = "hand"
@@ -181,7 +182,8 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         // After the step reached is restored above, so resumed_at is the step really shown.
         if (!counted) Analytics.Funnel.started(at).also { counted = true }
         Analytics.Funnel.seen(c, at, step, state)
-        if (step != null && state == Checks.State.ON && (wasOff || step.skipWhenOn)) return go(at + 1)
+        val auto = step?.id == Checks.Id.SCREEN && Setup.way(c) != Setup.HAND
+        if (step != null && state == Checks.State.ON && (wasOff || step.skipWhenOn || auto)) return go(at + 1)
         if (self(step)) return
         if (back != null && back == step?.id && state == Checks.State.OFF) blocked = back
         if (state == Checks.State.ON) blocked = null
@@ -194,21 +196,28 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         wasOff = state == Checks.State.OFF
         if (step != null) seen += at
         paintProgress(step)
+        // Screen access is the only step the user takes by hand; a count would promise steps that Mitten does itself.
+        if (step?.id == Checks.Id.SCREEN && Setup.way(c) != Setup.HAND) {
+            segments.visibility = View.GONE
+            count.visibility = View.GONE
+        }
         val next = if (step == null) done() else stepView(step, state ?: Checks.State.UNKNOWN, restricted)
         swap(next, animate = !first && block?.tag != next.tag)
     }
 
-    // Once screen access is on, Mitten offers to do the rest itself, works through it, then lists what is on and what is left.
+    // Once screen access is on, Mitten does the rest itself, then lists what is left.
     private fun self(step: Setup.Step?): Boolean {
-        val way = Setup.way(c)
-        val offer = way == null && at >= 1 && step != null && MittenService.running && SelfSetup.todo(c).isNotEmpty()
-        if (!SelfSetup.running && !offer && way != Setup.SELF) return false
-        val stage = when {
-            SelfSetup.running -> "working"
-            offer -> "offer"
-            else -> "summary"
+        // Screen access going off sends setup back to its step, rather than to a summary that calls it all set.
+        if (!MittenService.running && !SelfSetup.running) return false
+        // Turning screen access on was the user's ok for the rest, as the consent screen says, so it starts without asking again.
+        if (Setup.way(c) == null && at >= 1 && step != null) {
+            Setup.choose(c, Setup.SELF)
+            SelfSetup.start(app, MittenActivity.Page.SETUP, SelfSetup.FIRST_RUN)
         }
-        val left = Checks.all(c).filter { it.id != Checks.Id.ENGINE && it.state != Checks.State.ON }
+        if (!SelfSetup.running && Setup.way(c) != Setup.SELF) return false
+        val stage = if (SelfSetup.running) "working" else "summary"
+        val power = Checks.one(c, Checks.Id.POWER)?.state == Checks.State.ON
+        val left = Checks.all(c).filter { it.state == Checks.State.OFF && (it.id in SelfSetup.FIRST_RUN || it.id == Checks.Id.SHORTCUT && power) }
         val waiting = SelfSetup.waiting
         val key = "self|$stage|$waiting|" + left.joinToString { "${it.id}:${it.state}" }
         if (key == drawn) return true
@@ -218,7 +227,6 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         segments.visibility = View.GONE
         val (title, next) = when (stage) {
             "working" -> working(waiting)
-            "offer" -> offerView()
             else -> summary(left)
         }
         swap(next, animate = !first && block?.tag != next.tag, title)
@@ -237,47 +245,8 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         }
     }
 
-    private fun offerView(): Pair<String, View> {
-        val todo = SelfSetup.todo(c)
-        val names = todo.mapNotNull { Checks.one(c, it)?.title }
-        val yours = todo.count(SelfSetup::yours)
-        val title = "i can do the rest."
-        return title to c.column {
-            tag = "offer"
-            addView(head(PebbleView.Mood.HAPPY, title, "now that i can tap, i'll go through android's settings for you and come back here." +
-                when (yours) {
-                    0 -> ""
-                    1 -> " android wants your own tap for one of these; i'll show you where."
-                    else -> " android wants your own tap for $yours of these; i'll show you where."
-                }))
-            addView(c.card().apply {
-                setPadding(c.dp(Space.s16), c.dp(Space.s12), c.dp(Space.s16), c.dp(Space.s12))
-                names.forEach { addView(c.row {
-                    minimumHeight = c.dp(Size.touch)
-                    addView(c.glyph(R.drawable.ic_check, Look.soft), lp(c.dp(Size.iconSmall), c.dp(Size.iconSmall)) { marginEnd = c.dp(Space.s12) })
-                    addView(c.text(Type.text16, it, Look.ink))
-                }) }
-            }, lp { topMargin = c.dp(Space.s24) })
-            addView(c.note((if (Checks.Id.READ_NOTIFS in todo) "${Setup.READS_NOTIFS} " else "") + "tapping the button is your ok for these. i only change my own settings."))
-            addView(c.column {
-                addView(c.button("let mitten set up the rest", Btn.PRIMARY) {
-                    Setup.choose(c, Setup.SELF)
-                    SelfSetup.start(app, MittenActivity.Page.SETUP)
-                    drawn = ""
-                    refresh()
-                })
-                addView(c.button("i'll do it myself", Btn.LINE) {
-                    Setup.choose(c, Setup.HAND)
-                    drawn = ""
-                    refresh()
-                }, lp { topMargin = c.dp(Space.s12) })
-            }, lp { topMargin = c.dp(Space.s32) })
-        }
-    }
-
     private fun summary(left: List<Checks.Check>): Pair<String, View> {
-        val on = Checks.all(c).filter { it.id != Checks.Id.ENGINE && it.state == Checks.State.ON }
-        val ask = if (Checks.one(c, Checks.Id.POWER)?.state == Checks.State.ON) "hold the power button and ask me anything." else "tap the bar at the bottom of home and ask me anything."
+        val ask = if (Checks.one(c, Checks.Id.POWER)?.state == Checks.State.ON) "hold the power button and ask me anything." else "tap the mic and ask me anything."
         val title = if (left.isEmpty()) "all set." else "nearly there."
         return title to c.column {
             tag = "summary"
@@ -290,21 +259,17 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
                 } })
             }), lp { topMargin = c.dp(Space.s24) })
             if (left.isNotEmpty()) addView(c.note(ask))
-            val again = SelfSetup.available(c)
+            val again = left.isNotEmpty() && SelfSetup.available(c)
             if (again) addView(c.button("let mitten try again", Btn.PRIMARY) {
-                SelfSetup.start(app, MittenActivity.Page.SETUP)
+                SelfSetup.start(app, MittenActivity.Page.SETUP, SelfSetup.FIRST_RUN)
                 drawn = ""
                 refresh()
             }, lp { topMargin = c.dp(Space.s32) })
-            addView(c.button("done", if (again) Btn.LINE else Btn.PRIMARY) {
+            addView(c.button(if (left.isEmpty()) "start" else "done", if (again) Btn.LINE else Btn.PRIMARY) {
                 Analytics.Funnel.done(c)
                 Setup.finish(c)
                 app.back()
             }, lp { topMargin = c.dp(if (again) Space.s12 else Space.s32) })
-            if (on.isNotEmpty()) {
-                addView(c.section("on"), lp { topMargin = c.dp(Space.s16) })
-                addView(c.group(on.map { k -> c.groupRow(null, k.title, "", Look.soft, c.glyph(R.drawable.ic_check, Look.good)) }))
-            }
         }
     }
 
@@ -382,7 +347,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         }
     }
 
-    // Before any step, so neither a step's button nor "let mitten set up the rest" reaches Android's screen-access page first.
+    // Before any step, so nothing reaches Android's screen-access page before the user has agreed.
     private fun consentView() {
         if (drawn == "consent") return
         val first = drawn.isEmpty()
@@ -401,22 +366,31 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
             setPadding(c.dp(Space.s16), c.dp(Space.s12), c.dp(Space.s16), c.dp(Space.s12))
             listOf(
                 "once you turn me on under Accessibility, i read whatever is on screen during a task, including the app you were in, and i tap, swipe and type for you.",
-                "what i read goes to Mitten's server, which passes it to the AI model through OpenRouter, so it can choose my next step.",
+                "what i read goes to Mitten's server, which passes it to the AI model through OpenRouter, so it can choose my next step. questions i look up on the web go to a search service the same way.",
                 "during the closed alpha we keep a text record of each task and rule check for up to 90 days, to fix what breaks. we try to hide codes, passwords and card numbers first.",
                 "through Accessibility i also see notifications as they arrive, even words android hides from other apps.",
                 "i won't type into password fields, and i leave card, UPI and wallet payments to you.",
+                "once i'm on, i set the rest up myself: holding the power button opens me, and i turn on the microphone and running in the background. i only change my own settings.",
             ).forEachIndexed { i, s ->
                 addView(c.text(Type.text16, s, Look.ink), lp { if (i > 0) topMargin = c.dp(Space.s12) })
             }
         }, lp { topMargin = c.dp(Space.s24) })
         addView(c.note("more about what leaves your phone is in settings."))
         addView(c.column {
-            addView(c.button("agree and continue", Btn.PRIMARY) {
+            val opens = !Setup.wasDone(c) && !MittenService.running
+            addView(c.button(if (opens) "agree and turn on" else "agree and continue", Btn.PRIMARY) {
                 Setup.consent(c)
                 Analytics.capture("setup_consent", "action" to "agreed")
                 // Runs or reports any task held for consent now, not at the next alarm.
                 Scheduler.fire(c)
-                if (Setup.wasDone(c)) app.back() else { drawn = ""; refresh() }
+                if (Setup.wasDone(c)) return@button app.back()
+                drawn = ""
+                refresh()
+                // One tap from agreeing to Android's screen-access page; the step behind it explains, should the user come back.
+                if (opens) Checks.one(c, Checks.Id.SCREEN)?.let { k ->
+                    Setup.leaving(k.id)
+                    k.fix?.invoke(app)
+                }
             })
             addView(c.button("read the privacy policy", Btn.LINE) {
                 runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://askmitten.com/privacy/"))) }
@@ -450,7 +424,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         return c.column {
             tag = "done"
             addView(head(PebbleView.Mood.HAPPY, "all set.",
-                if (power) "hold the power button and ask me anything." else "tap the bar at the bottom of home and ask me anything."))
+                if (power) "hold the power button and ask me anything." else "tap the mic and ask me anything."))
             addView(c.note("you can change any of this later in settings."))
             addView(c.button("start", Btn.PRIMARY) { app.back() }, lp { topMargin = c.dp(Space.s32) })
         }
