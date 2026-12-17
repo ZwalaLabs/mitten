@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<!-- Send is a request for sent.html with the chat and the text in its query; sent.html then comes back here showing the message. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chatter · chat (test app)</title>
+<style>body{font:18px sans-serif;margin:16px}input,button{font-size:18px;padding:8px}.m{background:#eee;border-radius:8px;padding:8px;margin:8px 0}.you{background:#dcf8c6;text-align:right}</style></head>
+<body>
+<h1 id="n"></h1>
+<div id="l"><div class="m">(them) see you all at the ground at 5</div></div>
+<form action="sent.html" method="get"><input type="hidden" name="c" id="c"><input name="text" placeholder="Message" aria-label="Message"> <button>Send</button></form>
+<script>
+const c=new URLSearchParams(location.search).get('c')||'';
+document.getElementById('n').textContent=c;
+document.getElementById('c').value=c;
+const sent=JSON.parse(localStorage.sent||'[]').filter(m=>m.c===c);
+for(const m of sent){const d=document.createElement('div');d.className='m you';d.textContent=`(you) ${m.text} · Sent`;document.getElementById('l').appendChild(d)}
+</script>
+</body></html>

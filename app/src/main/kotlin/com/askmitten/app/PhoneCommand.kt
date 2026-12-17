@@ -28,7 +28,7 @@ object PhoneCommand {
     // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask link`, `phone ask send`, `phone ask change`.
     private val KIND_ASKS = setOf("call", "join", "delete", "link", "send", "change")
     private val VERBS = setOf(
-        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "type", "swipe", "back", "home", "recents",
+        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
         "remember", "search", "look", "done", "fail", "wait", "help", "plan",
         // Old verbs, kept working but no longer taught.
@@ -124,12 +124,13 @@ object PhoneCommand {
         val n = args.size
         return when (val verb = args[0]) {
             "screen", "apps", "brief", "ping", "saved", "rules", "schedules" -> route("/$verb")
-            "skill" -> route("/skill", "name" to arg(2))
+            "skill" -> route("/skill", "name" to rest(2))
             "tap" -> route("/tap", "sel" to arg(2))
             "tapxy" -> route("/tapxy", "x" to arg(2), "y" to arg(3))
             "set" -> route("/set", "sel" to arg(2), "to" to arg(3))
             "volume" -> if (n == 1) route("/volume") else route("/volume", "stream" to arg(2), "to" to arg(3))
             "media" -> if (n == 1) route("/media") else route("/media", "do" to arg(2))
+            "torch", "dnd", "dark" -> if (n == 1) route("/$verb") else route("/$verb", "to" to arg(2))
             "longpress" -> if (n >= 3) route("/longpress", "x" to arg(2), "y" to arg(3)) else route("/longpress", "sel" to arg(2))
             "type" -> if (n >= 3) route("/type", "sel" to arg(2), "text" to rest(3)) else route("/type", "text" to arg(2))
             "swipe" -> route("/swipe", "dir" to arg(2))
@@ -146,7 +147,8 @@ object PhoneCommand {
             }
             "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
             "reply" -> route("/reply", "to" to arg(2), "text" to rest(3))
-            "ask" -> if (n == 2 && (arg(2) == "send" || arg(2) == "change" || arg(2) == "link")) route("/ask", "kind" to arg(2), "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3)) else route("/ask", "q" to rest(2))
+            "ask" -> if (n == 2 && (arg(2) == "send" || arg(2) == "change" || arg(2) == "link")) route("/ask", "kind" to arg(2), "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3))
+                else args.indexOf(PICK).let { i -> if (i < 0) route("/ask", "q" to rest(2)) else Call.Route("/ask", listOf("q" to args.subList(1, i).joinToString(" ")) + args.drop(i + 1).map { "pick" to it }.ifEmpty { listOf("pick" to "") }) }
             "when" -> rule(args.drop(1))
             "remember" -> args.indexOf("--replace").let { i ->
                 if (i < 0) route("/remember", "text" to rest(2))
@@ -165,8 +167,10 @@ object PhoneCommand {
             "done" -> Call.Done(from(2).filter { it != SAY }.joinToString(" "), say = SAY in from(2))
             "fail" -> Call.Fail(rest(2))
             "wait" -> {
+                // Words are a step for the user; anything that starts like a number (`5s`, `.5`, `+2`) still reads as seconds.
+                if (n >= 2 && arg(2).trim().let { a -> a.any { it.isLetter() } && a.first() !in "0123456789.+-" }) return route("/turn", "text" to rest(2))
                 val s = arg(2).toDoubleOrNull()?.takeIf { n == 2 && it > 0 && it <= MAX_WAIT_S }
-                    ?: throw Rejected("wait needs a number of seconds up to $MAX_WAIT_S, such as `phone wait 5`")
+                    ?: throw Rejected("wait needs a number of seconds up to $MAX_WAIT_S, such as `phone wait 5`, or the user's step in words, such as `phone wait \"type the code from the SMS\"`")
                 Call.Wait(s)
             }
             else -> Call.Help()
@@ -223,6 +227,9 @@ object PhoneCommand {
         return t.takeIf { Regex("[A-Za-z][A-Za-z0-9_]{3,31}").matches(it) }
     }
 
+    // phone ask "which Mei?" --pick "Mei Lin" "Mei Tanaka": each option after it is its own argument.
+    private const val PICK = "--pick"
+
     // --say, anywhere after the verb: read the answer aloud. On a save it is the user's request, kept with the rule or schedule.
     private const val SAY = "--say"
 
@@ -256,6 +263,10 @@ phone volume [S N]      the volume levels; with S (media, ring, alarm, notificat
                         something plays is media
 phone media [pause|play|next|previous]   what is playing (app, title, playing or paused); with a word it pauses,
                         resumes or skips whatever plays, in any app and from any screen
+phone torch [on|off]    whether the torch is on; with a word it turns it on or off at once, from any screen
+phone dnd [on|off]      whether Do Not Disturb is on; with a word it turns it on or off at once, from any screen
+phone dark [on|off]     whether the dark theme is on; with a word it switches it, or opens its settings page when
+                        Android doesn't let an app switch it
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,
@@ -273,8 +284,8 @@ phone key enter|search|send|done   press the focused field's keyboard action (su
 phone key tab           move to the next text field on the screen
 phone open NAME         open an app by name or part of it, or by package; run phone apps when it fails
 phone open --fresh NAME open it on its first screen, not where it was left (a chat app's chat list)
-phone apps              list installed apps
-phone skill NAME        read a skill card by name or app package
+phone apps              list every app on the phone; ★ marks the ones Mitten has notes on, with the command that prints them
+phone skill NAME        read Mitten's notes on an app, by card name, app name or package
 phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
                         start an Android intent; each extra is its own argument, quoted when it has spaces;
                         extras are text unless typed: k:int=6, k:long=..., k:bool=true, k:ints=2,3
@@ -282,7 +293,7 @@ phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
                         for a phone call use phone call; android.intent.action.CALL is refused
 phone link URL          open a web or app link; a web link opens in whatever app handles it (wa.me in WhatsApp, zoom.us in Zoom),
                         and once the task has read someone else's words it is checked against the task first
-                        alarms, timers, dialling, maps, search and settings panels open at once;
+                        alarms, timers, dialling, maps, search, the camera and settings panels open at once;
                         opening an app link (upi:, intent:, market: and the like) asks the user first (waits up to 3 minutes); with "ask before acting" on, so do sends and shares;
                         card, UPI and wallet payments stay with the user
 phone search "question" search the web and get a short answer with its sources, in one step; for facts, news, weather,
@@ -295,6 +306,9 @@ phone chat telegram "@username" ["text"] [--name "NAME"]
 phone chat sms "NAME" ["text"]   open the text-message chat with a contact, by the name the user gave, or with a number,
                         in the phone's messages app, without searching; with text, it types it into the empty message box;
                         it never sends: tap "Send" yourself if the task says to; if several contacts match, it lists them
+phone chat whatsapp "NAME" ["text"]   the same in WhatsApp: the contact's or number's WhatsApp chat, opened by its link
+                        without searching; phone chat "whatsapp business" "NAME" puts WhatsApp Business first; for a group or the user's own chat,
+                        open WhatsApp as its skill card says
 phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; Mitten checks the call
                         against the user's words or asks the user itself, so run no phone ask first; if several contacts
                         match, it lists them: call again with the full name or the number; hanging up needs no check
@@ -310,8 +324,10 @@ phone notifs [N]        the N most recent notifications, SMS too, newest first (
 phone reply "NAME" "text"   send text to NAME's chat through their message notification, without opening the app,
                         when the task message offers it; NAME as the user wrote it; only in a task the user started
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
-                        yes or no only: for any other question, end the task with the question as your reply
-                        a no or no answer ends that goal: stop, don't do it another way and don't ask again
+phone ask "question" --pick "A" "B" ...   ask the user to pick one of 2 to 4 short options, each its own quoted argument,
+                        such as phone ask "which Mei?" --pick "Mei Lin" "Mei Tanaka"; prints picked "A", or denied when they
+                        pick none of these; then carry on with the one they picked
+                        a no, none of these or no answer ends that goal: stop, don't do it another way and don't ask again
 phone ask call "NAME"   ask right before a tap in an app that starts or answers a call (phone ask call "Amara, video" for video;
                         phone ask join "MEETING" before "Join now" in Meet or Zoom); Mitten words it; no other question's
                         yes allows a call, and one yes allows one call within a minute; hanging up, mute and speaker need none
@@ -355,6 +371,12 @@ phone remember "fact"   remember a lasting fact or preference the user tells you
 phone remember "fact" --replace "old fact"   the same, for a fact that changes one already remembered ("I moved to Pune" for
                         "I live in Mumbai"); the old fact exactly as remembered, so saving swaps it for the new one
 phone wait N            wait N seconds (up to 60), then print the screen
+phone wait "STEP"       hand the user a step only they may do (sign in, a captcha, a code to type, their own payment) and wait:
+                        Mitten says "your turn: STEP" aloud and on screen, leaves this screen as it is, and prints continue
+                        with the new screen once they tap Continue; if they tap Stop the task ends; with no answer within
+                        5 minutes (3 in a task nobody watches) it ends as your turn. STEP is only the step, short and plain,
+                        for someone who may not read well: "type the code from the SMS", "pay ₹349 by UPI"; Mitten
+                        adds how to carry on, so never say continue in it. To wait for a page to load or an SMS to arrive, use phone wait N
 phone fail "why"        end the task as not done: what went wrong and what the user can do about it
 phone done --say "answer"   end the task with this answer, all of it read aloud, when the user asked to hear it"""
 

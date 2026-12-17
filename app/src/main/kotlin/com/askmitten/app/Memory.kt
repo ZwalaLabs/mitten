@@ -9,7 +9,7 @@ import java.io.File
 // Facts from the user's own words, in filesDir/memory.json: saved when the memory check finds them there, else on the remember
 // sheet's save; the Memory page forgets them.
 object Memory {
-    const val MAX = 20
+    const val MAX = 50
     const val MAX_TEXT = 150
     const val OPEN = "<about-the-user>"
     const val CLOSE = "</about-the-user>"

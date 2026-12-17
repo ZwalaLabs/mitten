@@ -6,12 +6,7 @@ import java.util.Locale
 
 object Skills {
     const val BASICS = "android-basics"
-    const val NOT_ON = "no skill by that name is on; use a name or package from the More skills list"
-
-    // AGENTS.md, the engine note and android-basics took 19.7k chars on 2026-12-16, so at 19.7k no index line fit; the 13 index
-    // lines add 1.9k. 24k fits them all with about 2.3k for brief growth before index lines start to drop again.
-    // Memories have their own budget outside CAP, so the whole brief stays under CAP + Memory.BUDGET.
-    const val CAP = 24_000
+    const val NOT_ON = "Mitten has no notes on that app; `phone apps` marks the ones it has with ★. Carry on without them."
 
     private const val MAX_UP_FRONT = 2
     private const val PREFS = "skills"
@@ -27,8 +22,6 @@ object Skills {
         val covers get() = list("covers")
         val verifiedOn get() = meta["verified-on"].orEmpty()
     }
-
-    class Entry(val skill: Skill, val label: String, val pkg: String)
 
     // Only top-level `key: value` lines and one indented `metadata:` block; cards are ours, so no YAML library.
     fun parse(text: String): Skill {
@@ -70,7 +63,8 @@ object Skills {
         return s.packages.firstOrNull { installed(ctx, it) }
     }
 
-    private fun installed(ctx: Context, pkg: String) = runCatching { ctx.packageManager.getApplicationInfo(pkg, 0) }.isSuccess
+    // A disabled app can't be opened, so its card isn't on (Chrome and Google Photos are disabled on the Oppo test phone).
+    private fun installed(ctx: Context, pkg: String) = runCatching { ctx.packageManager.getApplicationInfo(pkg, 0).enabled }.getOrDefault(false)
 
     fun label(ctx: Context, pkg: String): String = runCatching {
         val pm = ctx.packageManager
@@ -126,11 +120,27 @@ object Skills {
 
     fun add(ctx: Context, name: String) {
         prefs(ctx).edit().putStringSet(REMOVED, removedIds(ctx).apply { remove(name) }).apply()
+        stars = null
     }
 
     fun remove(ctx: Context, name: String) {
         prefs(ctx).edit().putStringSet(REMOVED, removedIds(ctx).apply { add(name) }).apply()
+        stars = null
     }
+
+    // Package to the name of the card that is on for it, over every package a card lists (YT Music gets the youtube card). Kept
+    // between screens, since the screen header asks on every one and on() reads every card; each run's start rebuilds it.
+    @Volatile
+    private var stars: Map<String, String>? = null
+
+    fun fresh() {
+        stars = null
+    }
+
+    fun star(ctx: Context, pkg: String): String? = (stars ?: LinkedHashMap<String, String>().also { m ->
+        for ((s, _) in on(ctx)) for (p in s.packages) m.putIfAbsent(p, s.name)
+        stars = m
+    })[pkg]
 
     private fun installedSkills(ctx: Context) = catalogue(ctx).mapNotNull { s -> installedPackage(ctx, s)?.let { s to it } }
 
@@ -166,8 +176,7 @@ object Skills {
     }
 
     // AGENTS.md holds what is true for both engines; the short note after it says how this one runs commands.
-    fun brief(ctx: Context, inApp: Boolean = false, on: List<Pair<Skill, String>> = on(ctx)): String {
-        val entries = on.map { (s, pkg) -> Entry(s, label(ctx, pkg), pkg) }
+    fun brief(ctx: Context, inApp: Boolean = false): String {
         val askFirst = Prefs.askFirst(ctx)
         // Swapped rather than appended: a model given both sets of rules follows the first.
         val both = read(ctx, "agent/AGENTS.md").trim() + "\n\n" + read(ctx, if (inApp) "agent/app.md" else "agent/termux.md").trim()
@@ -175,7 +184,7 @@ object Skills {
             if (!askFirst) it.groupValues[1] else it.groups[2]?.value ?: read(ctx, "agent/ask-first.md").trim()
         }
         val rules = speech(agents, Features.SPEECH).trim()
-        return compose(rules, basics(ctx), entries, Memory.load(ctx))
+        return compose(rules, basics(ctx), Memory.load(ctx))
     }
 
     // AGENTS.md's (and the engine note's) wording for acting without asking, `<!-- act -->A<!-- ask -->B<!-- /act -->`. With "ask before acting" on, B is
@@ -189,22 +198,10 @@ object Skills {
 
     fun speech(text: String, on: Boolean) = SPEECH.replace(text) { if (on) it.groupValues[1] + it.groupValues[2] else "" }
 
-    fun indexLine(e: Entry) = "- ${e.label} (${e.pkg}): ${e.skill.covers.joinToString(", ")}. Run `phone skill ${e.skill.name}` for details."
-
-    // Index lines only, no cards: in the persona evals this passed as often as briefs with cards in full, for about one more turn
-    // when the agent reads a card, and the brief grows by a line per skill instead of a card. Memories are never dropped.
-    fun compose(agents: String, basics: Skill, entries: List<Entry> = emptyList(), memories: List<Memory.Item> = emptyList(), cap: Int = CAP): String {
-        val base = listOf(agents.trim(), basics.card()).joinToString("\n\n")
-        val index = entries.map(::indexLine).toMutableList()
-        fun size() = base.length + if (index.isEmpty()) 0 else 2 + HEAD.length + index.sumOf { 1 + it.length }
-        while (index.isNotEmpty() && size() > cap) index.removeAt(index.lastIndex)
-        val parts = mutableListOf(base)
-        if (index.isNotEmpty()) parts += (listOf(HEAD) + index).joinToString("\n")
-        Memory.block(memories).takeIf { it.isNotEmpty() }?.let { parts += it }
-        return parts.joinToString("\n\n")
-    }
-
-    private const val HEAD = "# More skills\n\nNotes on apps on this phone. Before you work in one, run `phone skill NAME`:"
+    // No list of apps or cards: the brief is the same size on every phone. The agent finds apps with `phone apps` and a card by the
+    // ★ there or on a screen's first line; an index here was trimmed to fit and dropped apps silently (issue #345).
+    fun compose(agents: String, basics: Skill, memories: List<Memory.Item> = emptyList()): String =
+        (listOf(agents.trim(), basics.card()) + listOfNotNull(Memory.block(memories).takeIf { it.isNotEmpty() })).joinToString("\n\n")
 
     private fun read(ctx: Context, path: String) = ctx.assets.open(path).bufferedReader().use { it.readText() }
 }

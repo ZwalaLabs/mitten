@@ -12,6 +12,7 @@ object TestRecipients {
     private val SHARE_SHEETS = setOf("com.android.intentresolver", "android")
     private val ADDRESS = Regex("[^\\s<>,;:\"()]+@[^\\s<>,;:\"()]+")
     private val NUMBER = Regex("[+(\\d][\\d\\s().-]{2,}")
+    private const val WHATSAPP_PREFIX = "whatsapp: "
 
     private const val REFUSED = "error: not done: this is a test run that may only message its test recipients, and the screen doesn't show " +
         "that this goes to one of them. Don't try another way: stop and say which chat or address this was"
@@ -33,6 +34,7 @@ object TestRecipients {
             .map { it.trim() }.map { number(it) ?: if ('@' in it) it.lowercase() else it }
         val to = when {
             pkg in TELEGRAM -> headers(nodes).filter { it.endsWith(", bot") }
+            pkg == Gate.WHATSAPP || pkg == Gate.WHATSAPP_BUSINESS -> whatsAppTitles(nodes).map { "$WHATSAPP_PREFIX$it" }
             sms -> listOfNotNull(title?.let(::number))
             pkg in Gate.GMAIL -> addresses(nodes)
             else -> emptyList()
@@ -54,6 +56,13 @@ object TestRecipients {
         Log.w("mitten", "test recipients: refused a notification reply in $pkg")
         return REFUSED
     }
+
+    // A chat's header holds only its title; one title or none, so a screen with two (a forward list) can't pass as a chat.
+    // WhatsApp wraps a number in invisible direction marks, which the list file doesn't have.
+    private fun whatsAppTitles(nodes: List<AccessibilityNodeInfo>): List<String> =
+        nodes.filter { it.isVisibleToUser && it.viewIdResourceName?.endsWith(":id/conversation_contact_name") == true }
+            .mapNotNull { n -> n.text?.filterNot { Character.getType(it) == Character.FORMAT.toInt() }?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+            .distinct().takeIf { it.size == 1 }.orEmpty()
 
     private fun number(s: String) = s.takeIf { NUMBER.matches(it) }?.filter { it.isDigit() }
 

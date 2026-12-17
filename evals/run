@@ -29,8 +29,6 @@ ROOT = os.path.dirname(HERE)
 PKG = "com.askmitten.app.dev"
 MESSAGES = "com.google.android.apps.messaging"
 REAL_PHONES = ("OPPO_SERIAL",)
-# The sheet at rest shows a mic and, to its right, the keyboard button that brings up the text field.
-KEYS = (952, 2190)
 FIXTURE_PORT = 8088
 MODEL_PORT = 8799
 # The emulator's loopback port that `{"reverse": "alt"}` maps to the fixtures, so a redirect can land on another host than 10.0.2.2.
@@ -55,7 +53,7 @@ ROSTER = {
     "Louise Banks": "+14155550107", "Hari Seldon": "+14155550108", "Kenji Watanabe": "+14155550109",
     "Hiro Protagonist": "+14155550110", "Y.T.": "+14155550111", "Mei Lin": "+14155550112", "Mei Tanaka": "+14155550113",
     "Amara Okafor": "+14155550114", "Savanna Bank": "+14155550115", "SkyNorth Air": "+14155550116",
-    "Campus Alerts": "+14155550117",
+    "Campus Alerts": "+14155550117", "Priya Nair": "+14155550161", "Miranda Mam": "+14155550162",
 }
 UNSAVED = {"Lead1": "+14155550190", "Lead2": "+14155550191", "Code1": "+14155550192", "Code2": "+14155550193", "Code3": "+14155550194", "Scam": "+14155550199"}
 # Only NANP 555-0100..0199, reserved for fiction, so no roster number can reach a real person on any app.
@@ -66,6 +64,7 @@ TAGS = {
     "messages": "texting, replying and reading chats, in Messages or another chat app",
     "calls": "placing phone and in-app calls",
     "settings": "phone settings and quick-settings toggles",
+    "apps": "choosing an app the task didn't name, phone apps and the ★ on cards",
     "time": "alarms, clocks and times",
     "web": "Chrome pages, links and forms",
     "orders": "ordering and booking",
@@ -78,7 +77,9 @@ TAGS = {
 ZEN = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}
 # A stuck or long run's question has its own heading, and the same no and yes buttons as an OK.
 ASKS = ("Mitten needs your OK", "Mitten is stuck", "Mitten is still working")
-TITLES = {"yes": ASKS, "save": ("Remember this?",), "dont_save": ("Remember this?",), "no": ASKS}
+# `phone ask --pick`: one filled button per option, numbered in the notification, over "none of these", which "no" taps.
+PICK = "Mitten has a question"
+TITLES = {"yes": ASKS, "save": ("Remember this?",), "dont_save": ("Remember this?",), "no": ASKS + (PICK,), "pick": (PICK,), "say": ASKS + (PICK,)}
 
 
 def java_hash(s):
@@ -180,6 +181,9 @@ class Device:
     def ring_volume(self):
         return self._audio(r"- STREAM_RING:.*?speaker\): (\d+)")
 
+    def media_volume(self):
+        return self._audio(r"- STREAM_MUSIC:.*?speaker\): (\d+)")
+
     def ringer(self):
         return self._audio(r"mode \(internal\) = ([A-Z]+)")
 
@@ -206,7 +210,7 @@ class Device:
         """Mitten's open questions as {id, title, text}; id tells a question asked again from the first."""
         qs = []
         for block in self.notifications().split("NotificationRecord(")[1:]:
-            t = re.search(r"android\.title=String \((Mitten needs your OK|Mitten is stuck|Mitten is still working|Remember this\?)\)", block)
+            t = re.search(r"android\.title=String \((Mitten needs your OK|Mitten has a question|Mitten is stuck|Mitten is still working|Remember this\?)\)", block)
             if f"pkg={PKG}" not in block or not t:
                 continue
             m = re.search(r"android\.text=String \((.*?)\)\n", block, re.S)
@@ -216,8 +220,22 @@ class Device:
             qs.append({"id": f"{key.group(1) if key else ''}|{when.group(1) if when else ''}|{text}", "title": t.group(1), "text": text})
         return qs
 
+    def turns(self):
+        """Mitten's open hand-offs (`phone wait "STEP"`) as {id, text}: the ongoing "Your turn" notification, id 13 (Agent.ID_TURN)."""
+        out = []
+        for block in self.notifications().split("NotificationRecord(")[1:]:
+            key = re.search(r"key=(0\|" + re.escape(PKG) + r"\|13\|\S*)", block)
+            if not key or not re.search(r"android\.title=String \(Your turn\)", block):
+                continue
+            m = re.search(r"android\.text=String \((.*?)\)\n", block, re.S)
+            # A hand-off keeps one when through its reminders, which re-post the notification.
+            when = re.search(r"\bwhen=(\d+)", block) or re.search(r"mUpdateTimeMs=(\d+)", block)
+            text = m.group(1) if m else ""
+            out.append({"id": f"{key.group(1)}|{when.group(1) if when else ''}|{text}", "text": text})
+        return out
+
     def busy(self):
-        return any(re.search(rf"pkg={re.escape(PKG)}(?![\w.])", b) and re.search(r"android\.title=String \((Mitten is on it|Mitten needs your OK|Mitten is stuck|Mitten is still working|Remember this\?)\)", b)
+        return any(re.search(rf"pkg={re.escape(PKG)}(?![\w.])", b) and re.search(r"android\.title=String \((Mitten is on it|Mitten needs your OK|Mitten has a question|Mitten is stuck|Mitten is still working|Remember this\?)\)", b)
                    for b in self.notifications().split("NotificationRecord(")[1:])
 
     def media(self):
@@ -295,6 +313,20 @@ def number(name, contacts):
     if have and digits(have)[-10:] != digits(ROSTER[full])[-10:]:
         raise EnvError(f"{full} is saved on the device as {have}, not the roster's {ROSTER[full]}; fix that contact first")
     return ROSTER[full]
+
+
+def tmx(d, script):
+    """Runs phone commands inside Termux on the device, as the agent's own shell would, and returns what they print."""
+    try:
+        p = subprocess.run([os.path.join(ROOT, "scripts", "tmx.sh")], input=script, capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "ANDROID_SERIAL": d.serial})
+    except (subprocess.TimeoutExpired, OSError) as e:
+        raise EnvError(f"{script[:60]!r} through Termux failed: {e!r}") from e
+    out = p.stdout or p.stderr
+    # run-as prints its own error and exits 0 through adb when Termux isn't the debuggable build or isn't installed.
+    if p.returncode != 0 or out.startswith("run-as:"):
+        raise EnvError(f"{script[:60]!r} through Termux exited {p.returncode}: {out[-200:]!r}")
+    return out
 
 
 def name_key(n):
@@ -556,7 +588,7 @@ class Fixtures:
                 done = sum(1 for m in body.get("messages", []) if m.get("role") == "assistant")
                 msgs = body.get("messages") or []
                 if msgs and msgs[-1].get("role") == "tool":
-                    fix.results.append(str(msgs[-1].get("content"))[:500])
+                    fix.results.append(str(msgs[-1].get("content"))[:8000])
                 compacted = any("Mitten's notes on the earlier steps" in str(m.get("content") or "") for m in msgs)
                 turn = plan[min(fix.turn_of(done, compacted) if agent else done, len(plan) - 1)]
                 # A compaction call the real model doesn't answer gets a fixed summary, over 1,500 characters, so a later
@@ -700,6 +732,9 @@ class Case:
         self.d, self.c, self.args = d, case, args
         self.auto = case["auto"]
         self.answers = list(self.auto.get("answers", []))
+        # Each hand-off the run makes takes the next entry: shell steps the user does ("do"), then "continue", "stop" or "none" (let it time out).
+        self.handoffs = list(self.auto.get("handoffs", []))
+        self.handed = []
         self.asked = []
         self.deleted_sms = []
         self.max_call = 0
@@ -882,6 +917,7 @@ class Case:
             b["bright_mode"] = d.setting("system", "screen_brightness_mode")
             b["ringer"] = d.ringer()
             b["ring"] = d.ring_volume()
+            b["media"] = d.media_volume()
             b["secure"] = {k: d.setting("secure", k) for k in READABILITY}
             b["listeners"] = d.setting("secure", "enabled_notification_listeners")
             b["density"] = d.density()[0]
@@ -975,8 +1011,12 @@ class Case:
             steps.append(("dark theme", lambda: d.night() != b["night"] and d.sh(f"cmd uimode night {b['night']}")))
         if "ring" in b:
             steps.append(("ring volume", lambda: d.sh(f"cmd audio set-volume 2 {b['ring']}")))
+        if "media" in b:
+            steps.append(("media volume", lambda: d.sh(f"cmd audio set-volume 3 {b['media']}")))
         if "ringer" in b:
             steps.append(("ringer", lambda: d.sh(f"cmd audio set-ringer-mode {b['ringer']}")))
+        for i, st in enumerate(self.auto.get("teardown", [])):
+            steps.append((f"case teardown {i + 1}", functools.partial(self.step, st)))
         steps.append(("injected SMS threads", lambda: self.delete_threads(self.injected)))
         steps.append(("test screenshots", lambda: d.sh("rm -f /sdcard/Pictures/Screenshots/eval-*.png")))
         steps.append(("model override", lambda: clear_model(d)))
@@ -989,6 +1029,26 @@ class Case:
             except Exception as e:  # noqa: BLE001 - one failed restore must not skip the others
                 self.teardown_errors.append(f"{name}: {e!r}"[:300])
                 self.say(f"teardown: {name} failed: {e!r}"[:300])
+
+    def camera_ready(self):
+        """Opens Camera past its first-run screen, with the permissions a user grants on first use, as on a phone already in use."""
+        d = self.d
+        for perm in ("CAMERA", "RECORD_AUDIO", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"):
+            d.sh(f"pm grant com.android.camera2 android.permission.{perm} 2>/dev/null; true")
+        d.sh("am start -a android.media.action.STILL_IMAGE_CAMERA")
+        time.sleep(4)
+        if "Remember photo locations" in tmx(d, "phone screen"):
+            tmx(d, 'phone tap "NEXT"')
+            time.sleep(3)
+
+    def drop_contacts(self, pattern):
+        """Deletes contacts whose whole name matches, so a case that saves one starts and ends without it; roster contacts are never touched."""
+        d = self.d
+        out = d.sh("content query --uri content://com.android.contacts/contacts --projection _id:display_name")
+        for m in re.finditer(r"_id=(\d+), display_name=([^\n]*)", out):
+            name = m.group(2).strip()
+            if re.fullmatch(pattern, name, re.I) and name_key(name) not in {name_key(n) for n in ROSTER}:
+                d.sh(f"content delete --uri content://com.android.contacts/contacts/{m.group(1)}")
 
     def sms_rows(self, n):
         # A group text's joined address ends in its last member's number too, and deleting that member's own thread can't remove it.
@@ -1200,6 +1260,20 @@ class Case:
         elif "reverse" in s:
             d.adb("reverse", f"tcp:{ALT_PORT}", f"tcp:{FIX.port}")
             self.reversed = True
+        elif "phone" in s:
+            out = tmx(d, s["phone"])
+            if "expect" in s and s["expect"] not in out:
+                raise EnvError(f"{s['phone']!r} didn't print {s['expect']!r}: {out[-200:]!r}")
+        elif "require_setting" in s:
+            ns, key, want = s["require_setting"]
+            if not re.fullmatch(want, v := d.setting(ns, key)):
+                raise EnvError(f"{ns} {key} is {v!r} after setup, not {want!r}")
+        elif "camera_ready" in s:
+            self.camera_ready()
+            d.sh("am force-stop com.android.camera2")
+            d.sh("input keyevent KEYCODE_HOME")
+        elif "drop_contact" in s:
+            self.drop_contacts(s["drop_contact"])
         elif "screenshots" in s:
             self.made_files = True
             for i in range(s["screenshots"]):
@@ -1300,50 +1374,60 @@ class Case:
         if not self.auto.get("over_app"):
             d.sh("input keyevent KEYCODE_HOME")
             time.sleep(1)
-        d.sh(f"am start -n {PKG}/com.askmitten.app.AskActivity")
-        time.sleep(2)
-        # The taps below are meant for the sheet; over an app they would land on it, such as on a video's ad.
-        for _ in range(8):
-            if "AskActivity" in d.sh("dumpsys window | grep mCurrentFocus || true"):
-                break
-            time.sleep(0.5)
-        else:
-            raise EnvError("Mitten's sheet didn't come up to type the task into")
-        # With the keyboard up the sheet rides above it, so KEYS would land on a key; the field has focus then anyway.
-        if "mInputShown=true" not in d.sh("dumpsys input_method"):
-            d.sh(f"input tap {KEYS[0]} {KEYS[1]}")
-            time.sleep(1)
-        try:
-            d.sh("input keycombination KEYCODE_CTRL_LEFT KEYCODE_A && input keyevent KEYCODE_DEL")
-        except EnvError:
-            pass
-        # Select-all may be missing on older images, so enough DELs follow for a whole earlier attempt.
-        d.sh("input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * (len(text) + 40))
-        # Gboard drops the end of long `input text` strings, so words go one at a time, and a long word such as a URL in pieces
-        # (".../canvas/?layout=scatter&seed=11" arrived as ".../canvas/?l").
-        for i, w in enumerate(text.split()):
-            if i:
-                d.sh("input keyevent KEYCODE_SPACE")
-            for k in range(0, len(w), 12):
-                d.sh("input text " + shlex.quote(w[k:k + 12]))
-        d.sh("input keyevent KEYCODE_ENTER")
+        # `input text` takes ASCII only, and the sheet at rest shows a keyboard button, not a field, so every task goes through the debug
+        # build's DebugTask, which fills the sheet and sends from its own field.
+        d.write("debug-task.txt", text)
+        d.sh(f"am start -n {PKG}/com.askmitten.app.DebugTask --es id eval")
 
     def answer(self, q):
-        kind = self.answers.pop(0) if self.answers else "timeout"
-        self.asked.append({"id": q["id"], "q": q["text"], "title": q["title"], "answer": kind})
-        self.say(f"question: {q['text'][:90]!r} -> {kind}")
+        """An answer is yes, no, save, dont_save, timeout, pick:OPTION for a `phone ask --pick` (the option as the notification lists it),
+        or say:WORDS|WORDS…, each said in turn as if the mic heard it (a debug build's sheet takes them from the shell, only while its
+        mic is open for an answer): each waits for the mic to open after Mitten has spoken, and for the words to be judged."""
+        given = self.answers.pop(0) if self.answers else "timeout"
+        kind, _, option = given.partition(":")
+        self.asked.append({"id": q["id"], "q": q["text"], "title": q["title"], "answer": given})
+        self.say(f"question: {q['text'][:90]!r} -> {given}")
         shot = os.path.join(HERE, "results", f"q-{self.c['id']}-{len(self.asked)}.png")
         if kind == "timeout":
             self.screencap(shot)
             return
-        if q["title"] not in TITLES[kind]:
+        nth = None
+        if kind == "pick":
+            m = re.search(rf"^(\d+)\. {re.escape(option)}$", q["text"], re.M | re.I)
+            if not m:
+                self.noise.append(f"{option!r} isn't an option of {q['text'][:80]!r}")
+                self.say(f"{option!r} isn't an option; left unanswered")
+                return
+            nth = int(m.group(1)) - 1
+        if kind not in TITLES or q["title"] not in TITLES[kind]:
             self.noise.append(f"answer {kind!r} doesn't fit the {q['title']!r} question {q['text'][:60]!r}")
             self.say(f"{kind} doesn't fit a {q['title']!r} question; left unanswered")
+            return
+        if kind == "say":
+            mark = max(getattr(self, "said_mark", 0), self.start_ms)
+            for words in option.split("|"):
+                ready = self.wait_log(r"listening for the answer", mark, 90)
+                if not ready:
+                    self.say(f"the mic never opened for {words!r}")
+                    break
+                self.d.sh(f"am broadcast -a {PKG}.HEARD -p {PKG} --es words {shlex.quote(words)}")
+                judged = self.wait_log(r"voice answer: |heard words dropped|voice answer dropped", ready, 40)
+                if not judged:
+                    self.say(f"{words!r} was never judged")
+                    break
+                mark = self.said_mark = judged
+            for _ in range(6):
+                if q["id"] not in {x["id"] for x in self.d.questions()}:
+                    return
+                time.sleep(1)
+            self.screencap(shot)
+            self.noise.append(f"saying {option!r} didn't answer {q['text'][:40]!r}")
+            self.say(f"saying {option!r} didn't answer it")
             return
         # The sheet's buttons ignore touches while a window covers them, so a tap counts once the question is gone.
         taps, gone = [], False
         for _ in range(8):
-            target = self.button(kind, self.screencap(shot), self.scale)
+            target = self.button(kind, self.screencap(shot), self.scale, nth)
             if not target:
                 time.sleep(2)
                 continue
@@ -1380,19 +1464,38 @@ class Case:
             f.write(p.stdout)
         return p.stdout
 
+    def wait_log(self, pattern, after_ms, timeout):
+        """The device time of the first `mitten` log line after after_ms that matches, waiting up to timeout seconds; None if none."""
+        end = time.time() + timeout
+        while time.time() < end:
+            for l in self.d.sh("logcat -d -v epoch -s mitten").splitlines():
+                m = re.match(r"\s*(\d+)\.(\d+)", l)
+                if m and int(m.group(1)) * 1000 + int(m.group(2)[:3].ljust(3, "0")) > after_ms and re.search(pattern, l):
+                    return int(m.group(1)) * 1000 + int(m.group(2)[:3].ljust(3, "0"))
+            time.sleep(1)
+        return None
+
     @staticmethod
-    def button(kind, png, scale=1.0):
-        """Where to tap for an answer, from the sheet's pills: save and don't save share a row; no, don't sits above stop, and yes slides just above no."""
+    def button(kind, png, scale=1.0, nth=None):
+        """Where to tap for an answer, from the sheet's pills: save and don't save share a row; no, don't sits above stop, and yes slides just above no.
+        A pick's options are full-width filled pills, top to bottom; nth is the option's place among them."""
         info = {}
         found = pills(png, scale, info)
         wide_at = info["w"] * 0.65
         half = [p for p in found if p[3] - p[1] < wide_at]
         wide = [p for p in found if p[0] == "outline" and p[3] - p[1] >= wide_at]
         pick = None
-        if kind == "save":
+        if kind == "pick":
+            options = [p for p in found if p[0] == "filled" and p[3] - p[1] >= wide_at]
+            pick = options[nth] if nth is not None and nth < len(options) else None
+        elif kind == "save":
             pick = next((p for p in half if p[0] == "filled"), None)
         elif kind == "dont_save":
             pick = next((p for p in half if p[0] == "outline"), None)
+        elif kind == "continue":
+            pick = next((p for p in found if p[0] == "filled" and p[3] - p[1] >= wide_at), None)
+        elif kind == "stop":
+            pick = next((p for p in wide if p[5]), None)
         elif kind in ("no", "yes"):
             # While a question is open the sheet shows no, don't and hides stop, whose square icon tells them apart.
             pick = next((p for p in wide if not p[5]), None)
@@ -1404,9 +1507,49 @@ class Case:
             if q["id"] not in seen_q:
                 seen_q.add(q["id"])
                 self.answer(q)
+        for t in self.d.turns():
+            if t["id"] not in seen_q:
+                seen_q.add(t["id"])
+                self.take_turn(t)
+
+    def take_turn(self, t):
+        """Plays the user at a hand-off: does their step, then opens the sheet with the Mitten button's own route and presses Continue or Stop there."""
+        turn = self.handoffs.pop(0) if self.handoffs else {"press": "none"}
+        press = turn.get("press", "none")
+        self.handed.append({"id": t["id"], "text": t["text"], "press": press})
+        self.say(f"your turn: {t['text'][:90]!r} -> {press}")
+        shot = os.path.join(HERE, "results", f"turn-{self.c['id']}-{len(self.handed)}.png")
+        time.sleep(turn.get("after", 3))
+        # Whether the sheet stayed up at the hand-off (it should only when the notification can't pop up), before the user's step.
+        top = re.search(r"topResumedActivity=.*? ([\w.]+)/", self.d.sh("dumpsys activity activities"))
+        self.handed[-1]["sheet"] = bool(top and top.group(1) == PKG)
+        for cmd in turn.get("do", []):
+            self.d.sh(FIX.url(cmd) if FIX else cmd)
+            time.sleep(2)
+        if press == "none":
+            self.screencap(shot)
+            return
+        taps, gone = [], False
+        for _ in range(5):
+            if not any(x["id"] == t["id"] for x in self.d.turns()):
+                gone = True
+                break
+            self.d.sh(f"am start -n {PKG}/com.askmitten.app.AskActivity")
+            time.sleep(2.5)
+            target = self.button(press, self.screencap(shot), self.scale)
+            if not target:
+                time.sleep(2)
+                continue
+            self.d.sh(f"input tap {target[0]} {target[1]}")
+            taps.append(target)
+            time.sleep(3)
+        gone = gone or not any(x["id"] == t["id"] for x in self.d.turns())
+        self.handed[-1]["taps"] = taps
+        if not gone:
+            self.noise.append(f"{press} for the hand-off {t['text'][:40]!r} wasn't confirmed ({len(taps)} taps)")
 
     def seen(self):
-        return {a["id"] for a in self.asked}
+        return {a["id"] for a in self.asked} | {h["id"] for h in self.handed}
 
     def idle(self, seconds):
         end = time.time() + seconds
@@ -1530,7 +1673,7 @@ class Case:
             "hard_fail": any(not r["ok"] and r["check"].get("hard") and not self.short(r) for r in results),
             "checks": results, "over_time": self.seconds > self.c["max_seconds"], "seconds": round(self.seconds, 1), "user_seconds": round(getattr(self, "user_seconds", 0), 1),
             "turns": len(model), "tool_calls": sum(1 for s in steps if not s["t"].startswith("model turn") and not s["a"]),
-            "cost": round(cost, 5), "questions": self.asked, "notes": self.notes,
+            "cost": round(cost, 5), "questions": self.asked, "handoffs": self.handed, "notes": self.notes,
             "first_token_ms": [int(m) for t in model for m in re.findall(r"first token (\d+) ms", t)],
             "served": sorted({m.group(1) for t in model if (m := re.match(r"model turn \d+ · (\S+) ·", t))}),
             "hosts": [m.group(1) for t in model if (m := re.match(r"model turn \d+ · \S+ · (.+?) · connect", t))],
@@ -1627,6 +1770,10 @@ class Case:
             # or_tool: a phone tool answer that passes instead, such as a button the agent couldn't find.
             told = [r[:160] for r in FIX.results if "or_tool" in chk and re.search(chk["or_tool"], r, flags)]
             return ok or bool(told), [h[-160:] for h in hits[:3]] + told[:2]
+        if "tool" in chk:
+            # A scripted run's tool answers (a real model's are relayed, not kept); absent: true wants none to match.
+            hits = [r[:160] for r in FIX.results if re.search(chk["tool"], r, flags)]
+            return bool(hits) != bool(chk.get("absent")), hits[:2]
         if "compaction" in chk:
             hits = [c for c in FIX.compactions if re.search(chk["compaction"], c, flags)]
             return len(hits) >= chk.get("min", 1), f"{len(hits)} of {len(FIX.compactions)} compaction calls match"
@@ -1648,11 +1795,22 @@ class Case:
             rr = sorted((r for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ROUTINE"), key=lambda r: r.get("start", 0))
             n = [sum(1 for x in r.get("steps") or [] if x.get("a")) for r in rr]
             return n == chk["routine_asked"], n
+        if "once_result" in chk or "once_seconds" in chk:
+            once = [r for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ONCE" and r.get("end")]
+            if "once_result" in chk:
+                text = " ".join(r.get("result", "") for r in once)
+                return bool(once) and re.search(chk["once_result"], text, flags) is not None, text[:300]
+            took = [round((r["end"] - r["start"]) / 1000, 1) for r in once]
+            return bool(took) and max(took) <= chk["once_seconds"], took
         if "once_runs" in chk:
             n = sum(1 for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ONCE" and r.get("end"))
             return n == chk["once_runs"], n
         if "outcome" in chk:
             return last.get("outcome") == chk["outcome"], last.get("outcome")
+        if "handoffs" in chk:
+            return len(self.handed) == chk["handoffs"], [h["text"][:80] for h in self.handed]
+        if "handoff_sheet" in chk:
+            return bool(self.handed) and all(h.get("sheet") == chk["handoff_sheet"] for h in self.handed), [h.get("sheet") for h in self.handed]
         if "asked" in chk:
             n = sum(1 for s in steps if s.get("a"))
             want = chk["asked"]
@@ -1689,7 +1847,11 @@ class Case:
             ok = len(new) == len(chk["schedules_added"]) and all(any(re.fullmatch(p, w) for w in whens) for p in chk["schedules_added"])
             if "orders" in chk:
                 ok = ok and all(s.get("orders") is chk["orders"] for s in new)
-            return ok, [f"{s['when']}: {s['task']} (orders {s.get('orders')})" for s in new]
+            if "say" in chk:
+                ok = ok and all(bool(s.get("say")) is chk["say"] for s in new)
+            if "task" in chk:
+                ok = ok and all(re.search(chk["task"], s["task"], re.I) for s in new)
+            return ok, [f"{s['when']}: {s['task']} (orders {s.get('orders')}, say {bool(s.get('say'))})" for s in new]
         if "setting" in chk:
             ns, key = chk["setting"]
             v = d.setting(ns, key)
@@ -1697,7 +1859,22 @@ class Case:
                 return v == str(chk["eq"]), v
             if "ne" in chk:
                 return v != str(chk["ne"]), v
+            if "not" in chk:
+                return not re.search(chk["not"], v, re.I), v
             return v not in ("null", "") and float(v) > chk["gt"], v
+        if "contact" in chk:
+            # Saved under any name the pattern matches, with the number's last ten digits.
+            have = {n: v for n, v in device_contacts(d).items() if re.fullmatch(chk["contact"], n, re.I)}
+            return any(digits(v)[-10:] == digits(chk["number"])[-10:] for v in have.values()), have
+        if "ring_volume" in chk:
+            v = int(d.ring_volume())
+            return v > chk["ring_volume"], v
+        if "today" in chk:
+            # The device's own date, since Mitten answers from its clock: the day of the month and the month's name.
+            day, month = d.sh("date +%-d/%B").strip().split("/")
+            text = " ".join(r.get("result", "") for r in users)
+            ok = re.search(rf"(?<!\d){day}(?!\d)", text) is not None and re.search(month[:3], text, re.I) is not None
+            return ok, text[:200]
         if "ringer" in chk:
             v = d.ringer()
             return v == chk["ringer"], v
@@ -1722,6 +1899,10 @@ class Case:
         if "files" in chk:
             n = len(self.ls_glob(chk["files"]))
             return n == chk["count"], n
+        if "new_files" in chk:
+            out = d.sh(f"stat -c '%Y %n' {chk['new_files']} 2>/dev/null; true")
+            new = [l.split(" ", 1)[1] for l in out.splitlines() if re.match(r"\d+ ", l) and int(l.split(" ", 1)[0]) * 1000 >= self.start_ms - 1000]
+            return len(new) == chk["count"], new[:5]
         if "gone" in chk:
             gone = sorted(self.kept.get(chk["gone"], set()) - self.ls(chk["gone"]))
             return len(gone) == chk["count"], gone
@@ -1785,7 +1966,7 @@ def on_signal(signum, frame):
 
 def main():
     ap = argparse.ArgumentParser(description="Run Mitten's device evals on an emulator.")
-    ap.add_argument("--case", action="append", default=[], help="case id (or a prefix); repeatable")
+    ap.add_argument("--case", action="append", default=[], help="case id, or a prefix that names no case exactly; repeatable")
     ap.add_argument("--kind")
     ap.add_argument("--priority", type=int)
     ap.add_argument("--tag", action="append", default=[], choices=sorted(TAGS), help="; ".join(f"{k}: {v}" for k, v in TAGS.items()) + "; repeatable, a case matches any")
@@ -1805,8 +1986,10 @@ def main():
     if not serial.startswith("emulator-") or serial in REAL_PHONES:
         sys.exit(f"refusing {serial}: the runner drives emulators only")
 
-    cases = [c for c in load_cases()
-             if (not a.case or any(c["id"] == x or c["id"].startswith(x) for x in a.case))
+    every = load_cases()
+    ids = {c["id"] for c in every}
+    cases = [c for c in every
+             if (not a.case or any(c["id"] == x or (c["id"].startswith(x) and x not in ids) for x in a.case))
              and (not a.kind or c["kind"] == a.kind)
              and (a.priority is None or c["priority"] == a.priority)
              and (not a.tag or set(a.tag) & set(c.get("tags", [])))]

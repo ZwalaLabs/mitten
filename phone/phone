@@ -3,14 +3,15 @@
 TOKEN=$(cat "$HOME/.phone_token" 2>/dev/null)
 # Sends neither the token nor the command until whatever holds the port proves it knows the token: another app can take the port while Mitten Dev is down.
 ours() { local n want; n=$(head -c 16 /dev/urandom | sha256sum); n=${n%% *}; want=$(printf %s "$TOKEN:$n" | sha256sum); [ -n "$TOKEN" ] && [ ${#want} -ge 64 ] && [ "$(curl -s --max-time 5 "http://127.0.0.1:8766/prove?n=$n")" = "${want%% *}" ]; }
-call() { ours && curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -H "X-Phone: 7" -G "http://127.0.0.1:8766/$1" "${@:2}" || echo "error: Mitten Dev is not reachable; is Mitten Dev on in Accessibility settings? If it is, run scripts/install.sh again"; }
+call() { ours && curl -s --max-time "${WAIT:-30}" -H "X-Token: $TOKEN" -H "X-Run: ${RUN_KEY:-none}" -H "X-Phone: 8" -G "http://127.0.0.1:8766/$1" "${@:2}" || echo "error: Mitten Dev is not reachable; is Mitten Dev on in Accessibility settings? If it is, run scripts/install.sh again"; }
 case "${1:-}" in
   screen|apps|brief|ping) call "$1" ;;
-  skill) call skill --data-urlencode "name=${2:-}" ;;
+  skill) call skill --data-urlencode "name=${*:2}" ;;
   tap) call tap --data-urlencode "sel=${2:-}" ;;
   set) call set --data-urlencode "sel=${2:-}" --data-urlencode "to=${3:-}" ;;
   volume) call volume --data-urlencode "stream=${2:-}" --data-urlencode "to=${3:-}" ;;
   media) call media --data-urlencode "do=${2:-}" ;;
+  torch|dnd|dark) call "$1" --data-urlencode "to=${2:-}" ;;
   tapxy) call tapxy --data-urlencode "x=${2:-}" --data-urlencode "y=${3:-}" ;;
   longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "sel=${2:-}"; fi ;;
   type) if [ $# -ge 3 ]; then call type --data-urlencode "sel=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
@@ -25,9 +26,9 @@ case "${1:-}" in
     call chat --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[1]:-}" --data-urlencode "text=${a[*]:2}" --data-urlencode "name=$n" ;;
   call) a=(); k=; p=(); for x in "${@:2}"; do if [ "$k" = --app ]; then p=(--data-urlencode "app=$x"); k=; elif [ "$x" = --app ]; then k=$x; p=(--data-urlencode "app="); else a+=("$x"); fi; done
     WAIT=200 call call --data-urlencode "who=${a[*]}" "${p[@]}" ;;
-  wait) if [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
+  wait) if [ $# -ge 2 ] && [[ "$2" =~ [[:alpha:]] && ! "$2" =~ ^[[:space:]]*[0-9.+-] ]]; then WAIT=330 call turn --data-urlencode "text=${*:2}"; elif [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
-  ask) if [ $# -eq 2 ] && { [ "$2" = send ] || [ "$2" = change ] || [ "$2" = link ]; }; then WAIT=200 call ask --data-urlencode "kind=$2"; elif [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ] || [ "$2" = delete ] || [ "$2" = link ] || [ "$2" = send ] || [ "$2" = change ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else WAIT=200 call ask --data-urlencode "q=${*:2}"; fi ;;
+  ask) if [ $# -eq 2 ] && { [ "$2" = send ] || [ "$2" = change ] || [ "$2" = link ]; }; then WAIT=200 call ask --data-urlencode "kind=$2"; elif [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ] || [ "$2" = delete ] || [ "$2" = link ] || [ "$2" = send ] || [ "$2" = change ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else q=(); o=(); k=; for x in "${@:2}"; do if [ -n "$k" ]; then o+=(--data-urlencode "pick=$x"); elif [ "$x" = --pick ]; then k=1; else q+=("$x"); fi; done; if [ -n "$k" ] && [ ${#o[@]} -eq 0 ]; then o=(--data-urlencode "pick="); fi; WAIT=200 call ask --data-urlencode "q=${q[*]}" "${o[@]}"; fi ;;
   when) a=(); k=; f=; c=; s=; for x in "${@:2}"; do if [ "$k" = --from ]; then f=$x; k=; elif [ "$k" = --if ]; then c=$x; k=; elif [ "$x" = --from ] || [ "$x" = --if ]; then k=$x; elif [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done
     WAIT=200 call when --data-urlencode "app=${a[0]:-}" --data-urlencode "match=${a[1]:-}" --data-urlencode "task=${a[*]:2}" --data-urlencode "from=$f" --data-urlencode "if=$c" --data-urlencode "say=$s" ;;
   saved) call saved ;;
@@ -61,6 +62,10 @@ phone volume [S N]      the volume levels; with S (media, ring, alarm, notificat
                         something plays is media
 phone media [pause|play|next|previous]   what is playing (app, title, playing or paused); with a word it pauses,
                         resumes or skips whatever plays, in any app and from any screen
+phone torch [on|off]    whether the torch is on; with a word it turns it on or off at once, from any screen
+phone dnd [on|off]      whether Do Not Disturb is on; with a word it turns it on or off at once, from any screen
+phone dark [on|off]     whether the dark theme is on; with a word it switches it, or opens its settings page when
+                        Android doesn't let an app switch it
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,
@@ -77,8 +82,8 @@ phone key enter|search|send|done   press the focused field's keyboard action (su
                         before pressing anything again, so nothing is sent twice
 phone key tab           move to the next text field on the screen
 phone open NAME         open an app by name or part of it, or by package; run phone apps when it fails
-phone apps              list installed apps
-phone skill NAME        read a skill card by name or app package
+phone apps              list every app on the phone; ★ marks the ones Mitten has notes on, with the command that prints them
+phone skill NAME        read Mitten's notes on an app, by card name, app name or package
 phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
                         start an Android intent; each extra is its own argument, quoted when it has spaces;
                         extras are text unless typed: k:int=6, k:long=..., k:bool=true, k:ints=2,3
@@ -99,8 +104,10 @@ phone call "NAME"       place a phone call to a contact, by the name the user ga
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
-                        yes or no only: for any other question, end the task with the question as your reply
-                        a no or no answer ends that goal: stop, don't do it another way and don't ask again
+phone ask "question" --pick "A" "B" ...   ask the user to pick one of 2 to 4 short options, each its own quoted argument,
+                        such as phone ask "which Mei?" --pick "Mei Lin" "Mei Tanaka"; prints picked "A", or denied when they
+                        pick none of these; then carry on with the one they picked
+                        a no, none of these or no answer ends that goal: stop, don't do it another way and don't ask again
 phone ask call "NAME"   ask right before a tap in an app that starts or answers a call (phone ask call "Amara, video" for video;
                         phone ask join "MEETING" before "Join now" in Meet or Zoom); Mitten words it; no other question's
                         yes allows a call, and one yes allows one call within a minute; hanging up, mute and speaker need none

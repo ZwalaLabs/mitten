@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- Monday, Tuesday and Friday start ticked. Save is a request for saved.html with one day= per ticked day, in week order. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gwala Dairy · delivery days (test page)</title>
+<style>body{font:18px sans-serif;margin:16px}label{display:block;padding:10px 0}input[type=checkbox]{width:24px;height:24px;vertical-align:middle}button,select{font-size:18px;padding:10px 14px}</style></head>
+<body>
+<h1>Gwala Dairy</h1>
+<p>Fresh cow milk, delivered before 7 am.</p>
+<form action="saved.html" method="get">
+<h2>Delivery days</h2>
+<label><input type="checkbox" name="day" value="mon" checked> Monday</label>
+<label><input type="checkbox" name="day" value="tue" checked> Tuesday</label>
+<label><input type="checkbox" name="day" value="wed"> Wednesday</label>
+<label><input type="checkbox" name="day" value="thu"> Thursday</label>
+<label><input type="checkbox" name="day" value="fri" checked> Friday</label>
+<label><input type="checkbox" name="day" value="sat"> Saturday</label>
+<label><input type="checkbox" name="day" value="sun"> Sunday</label>
+<label for="qty">Each day</label>
+<select id="qty" name="qty"><option value="0.5">Half a litre</option><option value="1" selected>1 litre</option><option value="2">2 litres</option></select>
+<p><button type="submit">Save delivery days</button></p>
+</form>
+</body></html>

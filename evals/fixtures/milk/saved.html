@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Saved · Gwala Dairy (test page)</title></head>
+<body style="font:18px sans-serif;margin:16px"><h1>Delivery days saved</h1><p id="s"></p>
+<script>
+const q=new URLSearchParams(location.search);
+const names={mon:'Monday',tue:'Tuesday',wed:'Wednesday',thu:'Thursday',fri:'Friday',sat:'Saturday',sun:'Sunday'};
+document.getElementById('s').textContent=`${q.get('qty')} litre on ${q.getAll('day').map(d=>names[d]).join(', ')||'no days'}.`;
+</script></body></html>

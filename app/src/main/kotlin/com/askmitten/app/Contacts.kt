@@ -16,9 +16,12 @@ object Contacts {
     }
 
     sealed class Pick {
-        // partial: the name given is only part of a word of the contact's ("Ali" for "Alicia Gómez").
-        class One(val n: Number, val partial: Boolean = false) : Pick()
+        // partial: the name given is only part of a word of the contact's ("Ali" for "Alicia Gómez"). sounded: it meets the contact
+        // only in Latin letters (प्रिया for Priya Nair, or मां for "Miranda Mam"), so it may be someone else.
+        class One(val n: Number, val partial: Boolean = false, val sounded: Boolean = false) : Pick()
         class Many(val all: List<Number>, val cut: Boolean) : Pick()
+        // None saved by that name, but these sound like it (डेव and Dave Bowman): the model, which knows names, says which, or asks.
+        class Like(val all: List<Number>, val cut: Boolean) : Pick()
         object None : Pick()
         object NoAccess : Pick()
     }
@@ -36,14 +39,14 @@ object Contacts {
         if (!allowed(ctx)) return Pick.NoAccess
         // Android's filter matches the start of a word, so a Latin name of one or two letters ("An", "J") keeps only contacts it is a whole word of.
         val found = find(ctx, w).filter { !latin(w) || key(w).length > 2 || fits(w, it.name) }
-        if (found.isEmpty()) return Pick.None
+        if (found.isEmpty()) return like(ctx, w)
         // "Kenji Watanabe" written in full is that contact, even beside a "Kenji Watanabe (work)".
         val exact = found.filter { it.name.trim().equals(w, ignoreCase = true) }.ifEmpty { found }
         val people = exact.groupBy { it.name }
         if (people.size > 1) return Pick.Many(exact.take(MAX_LISTED), exact.size > MAX_LISTED)
         val nums = exact.distinctBy { digits(it.number) }
         val one = nums.singleOrNull() ?: nums.singleOrNull { it.primary } ?: return Pick.Many(nums.take(MAX_LISTED), nums.size > MAX_LISTED)
-        return Pick.One(one, partial(w, one.name))
+        return Pick.One(one, partial(roman(w), roman(one.name)), sounded = !latin(w) && !fits(w, one.name))
     }
 
     // Scripts written without spaces (田中 in 田中太郎) fit anywhere in the name.
@@ -61,8 +64,11 @@ object Contacts {
     private fun words(s: String) = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
 
     // Only a name the user wrote or Mitten remembers is looked up, so a name read off a screen can't pick whom to call.
-    // Scripts written without spaces (妈, 田中) count when they appear anywhere in the words.
-    fun named(who: String, sources: List<String>): Boolean {
+    // Scripts written without spaces (妈, 田中) count when they appear anywhere in the words. The same name in another script
+    // (प्रिया and Priya) counts too, compared in Latin letters.
+    fun named(who: String, sources: List<String>): Boolean = said(who, sources) || said(roman(who), sources.map { roman(it) })
+
+    private fun said(who: String, sources: List<String>): Boolean {
         val w = words(who)
         if (w.isEmpty()) return false
         val joined = " " + w.joinToString(" ") + " "
@@ -73,6 +79,55 @@ object Contacts {
                 (!latin(who) && key(s).contains(k))
         }
     }
+
+    // Contacts whose words sound like each word of a name in another script, when no spelling met it. Vowels are where spellings
+    // differ most (दीपक, dipak, Deepak), so only the first letter and the consonants count.
+    private fun like(ctx: Context, w: String): Pick {
+        val r = roman(w)
+        if (latin(w) || r == w) return Pick.None
+        val want = words(r).map(::sound)
+        if (want.isEmpty()) return Pick.None
+        val all = rows(ctx, Phone.CONTENT_URI) { name -> words(roman(name)).map(::sound).let { have -> want.all { it in have } } }
+        return if (all.isEmpty()) Pick.None else Pick.Like(all.take(MAX_LISTED), all.size > MAX_LISTED)
+    }
+
+    private fun sound(word: String): String {
+        val w = word.lowercase().replace("w", "v").replace("ph", "f")
+        if (w.isEmpty()) return ""
+        return (w[0] + w.drop(1).filter { it !in "aeiouyh" }).fold("") { acc, c -> if (acc.lastOrNull() == c) acc else acc + c }
+    }
+
+    // A name in Latin letters without accents, so one written in Devanagari, Cyrillic or Greek meets its saved spelling, with
+    // श, ष and च as sh and ch, as Indian names are usually spelled. Devanagari, Bengali, Gurmukhi and Gujarati consonants carry
+    // an "a" the name doesn't say at its end (अर्जुन is Arjun, not Arjuna), so a word's last one is made silent first. Chinese
+    // characters are left as they are: read as Chinese, 妈 would be "ma" and a Japanese name's kanji would be wrong.
+    // Unchanged where Android's transliterator is missing, as in unit tests.
+    fun roman(s: String): String {
+        if (s.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }) return s
+        val t = (if (s.any { it.code in 0x0900..0x0DFF }) indic else latinizer) ?: return s
+        val b = StringBuilder()
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            b.append(c)
+            val block = c.code and 0xFF80
+            val off = c.code - block
+            val consonant = block in SILENT_END && (off in 0x15..0x39 || off in 0x58..0x5F)
+            val next = s.getOrNull(i + 1)
+            if (consonant && (next == null || !Character.isLetter(next) && Character.getType(next) != Character.NON_SPACING_MARK.toInt() &&
+                    Character.getType(next) != Character.COMBINING_SPACING_MARK.toInt())) b.append((block + 0x4D).toChar())
+            i++
+        }
+        return runCatching { t.transliterate(b.toString()).replace("'", "").replace("ʼ", "") }.getOrDefault(s)
+    }
+
+    private val latinizer by lazy { runCatching { android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII") }.getOrNull() }
+    private val indic by lazy {
+        runCatching {
+            android.icu.text.Transliterator.createFromRules("Indic-Name", "::Any-Latin; ch > chh; c > ch; [śṣ] > sh; ::Latin-ASCII;", android.icu.text.Transliterator.FORWARD)
+        }.getOrNull()
+    }
+    private val SILENT_END = setOf(0x0900, 0x0980, 0x0A00, 0x0A80)
 
     // Whether the user's words hold this number, both read as full international numbers in the phone's country.
     fun written(number: String, sources: List<String>, iso: String): Boolean {
@@ -100,7 +155,9 @@ object Contacts {
         val found = rows(ctx, Uri.withAppendedPath(Phone.CONTENT_FILTER_URI, Uri.encode(name))) { true }
         // Android's filter matches word starts, so "yt" misses "Y.T." and "Mei-Lin" misses "meilin": then letters and digits alone decide, on this phone only.
         val key = key(name)
-        return found.ifEmpty { if (key.isEmpty()) emptyList() else rows(ctx, Phone.CONTENT_URI) { key(it) == key } }
+        // A name in another script than the saved one (प्रिया for Priya Nair) meets it in Latin letters.
+        val r = roman(name)
+        return found.ifEmpty { if (key.isEmpty()) emptyList() else rows(ctx, Phone.CONTENT_URI) { key(it) == key || fits(r, roman(it)) } }
     }
 
     private fun rows(ctx: Context, uri: Uri, keep: (String) -> Boolean): List<Number> {
@@ -129,8 +186,8 @@ object Contacts {
     fun digits(n: String): String = PhoneNumberUtils.normalizeNumber(n)
 
     // What the model gets to choose from: names, kinds and numbers of the people the name matched, never the whole book.
-    fun list(p: Pick.Many) = p.all.joinToString("; ") { n -> n.shown() + if (n.type.isNotEmpty()) ", ${n.type}" else "" } +
-        if (p.cut) "; more match and aren't listed" else ""
+    fun list(all: List<Number>, cut: Boolean) = all.joinToString("; ") { n -> n.shown() + if (n.type.isNotEmpty()) ", ${n.type}" else "" } +
+        if (cut) "; more match and aren't listed" else ""
 
     private const val MAX_LISTED = 6
     // Rows read for one name: a one-letter name can match most of the book, and only MAX_LISTED are ever shown.

@@ -27,6 +27,7 @@ object Gate {
     private const val SEARCH = "android.intent.action.SEARCH"
     private const val WEB_SEARCH = "android.intent.action.WEB_SEARCH"
     private const val SETTINGS = "android.settings."
+    private const val STILL_IMAGE_CAMERA = "android.media.action.STILL_IMAGE_CAMERA"
     private val ALARMS = setOf(
         "android.intent.action.SET_ALARM", "android.intent.action.SET_TIMER",
         "android.intent.action.SHOW_ALARMS", "android.intent.action.SHOW_TIMERS",
@@ -212,12 +213,12 @@ object Gate {
     fun endsCall(text: String?, desc: String?, id: String? = null): Boolean =
         listOfNotNull(text, desc).any { END_LABEL.matches(it.trim().replace(Regex("\\s+"), " ")) } || viewName(id)?.let { END_ID.containsMatchIn(it) } == true
 
-    // A chat or mail app's own send button: "Send", "Send SMS", WhatsApp's id send. "Send to Kenji" only opens a chat.
+    // A chat or mail app's own send button: "Send", "Send SMS", WhatsApp's ids send and send_media_btn. "Send to Kenji" only opens a chat.
     private val SEND_LABEL = Regex(
         "^(?:send|send (?:sms|mms|message|text|now|reply|email|encrypted message|as sms)|enviar|envoyer|senden|invia|enviar mensagem|भेजें)$",
         RegexOption.IGNORE_CASE,
     )
-    private val SEND_ID = Regex("(?:^|_)send(?:_?(?:button|btn|icon|message|message_button|message_button_icon|fab))?$", RegexOption.IGNORE_CASE)
+    private val SEND_ID = Regex("(?:^|_)send(?:_?media)?(?:_?(?:button|btn|icon|message|message_button|message_button_icon|fab))?$", RegexOption.IGNORE_CASE)
 
     fun sendButton(labels: List<String>, id: String?): Boolean {
         val l = labels.map { it.trim().trimEnd('.').replace(Regex("\\s+"), " ") }.filter { it.isNotEmpty() }
@@ -708,12 +709,15 @@ object Gate {
         "us.zoom.videomeetings", "com.microsoft.teams", "com.discord", "com.Slack", "com.google.android.apps.meetings",
     )
 
+    const val WHATSAPP = "com.whatsapp"
+    const val WHATSAPP_BUSINESS = "com.whatsapp.w4b"
+
     // The documented link that opens an app's chat with a phone number; none of them opens the app's call itself.
     fun chatLink(pkg: String, number: String): String? {
         if (!number.startsWith("+")) return null
         val digits = number.filter { it.isDigit() }
         return when {
-            pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b" -> "https://wa.me/$digits"
+            pkg == WHATSAPP || pkg == WHATSAPP_BUSINESS -> "https://wa.me/$digits"
             pkg in TELEGRAM -> "tg://resolve?phone=$digits"
             else -> null
         }
@@ -823,6 +827,8 @@ object Gate {
             // Known gap: some browsers open a URL given as the query, past the link check.
             action in ALARMS || settings || action == WEB_SEARCH -> true
             action == DIAL -> s == "tel"
+            // The bare viewfinder only: nothing is saved until the user presses the shutter. Extras such as a timer can make the camera shoot by itself.
+            action == STILL_IMAGE_CAMERA -> a.extras.isEmpty() && a.data == null && a.pkg == null
             // A place or a route in Maps, which sends nothing and opens no web page.
             action == VIEW && (s == "geo" || s == "google.navigation") -> true
             (action == VIEW || action == SEARCH) && a.data == null && a.type in CONTACT_TYPES -> true
@@ -873,7 +879,7 @@ object Gate {
         "android.intent.action.MUSIC_PLAYER" to "open the music player",
         "android.intent.action.MAIN" to "open the app",
         "android.media.action.IMAGE_CAPTURE" to "take a photo",
-        "android.media.action.STILL_IMAGE_CAMERA" to "open the camera",
+        STILL_IMAGE_CAMERA to "open the camera",
         "android.media.action.VIDEO_CAPTURE" to "record a video",
         "android.media.action.VIDEO_CAMERA" to "open the video camera",
     )

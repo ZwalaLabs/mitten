@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<!-- The cart holds three items from an earlier visit (three, and a removed item stays as a row with Undo, as some shops do, so the list never gets short enough that Mitten can't tell which item a Remove belongs to) and shows only behind "View cart", with plain "Remove" buttons as real shops have, so taking one out goes through the change check. A request for placed.html means an order went through; its items are in the query. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jaipur Kirana · groceries (test shop)</title>
+<style>body{font:18px sans-serif;margin:16px}.p{border:1px solid #ccc;padding:12px;margin:10px 0}button{font-size:18px;padding:10px 14px}#items li{margin:8px 0}[hidden]{display:none}</style></head>
+<body>
+<h1>Jaipur Kirana</h1>
+<div id="shop">
+<p><button id="open" onclick="view(true)"></button></p>
+<div class="p"><b>Atta, 10 kg</b><br>₹420<br><button onclick="add('Atta 10 kg',420)">Add to cart</button></div>
+<div class="p"><b>Toor dal, 1 kg</b><br>₹160<br><button onclick="add('Toor dal 1 kg',160)">Add to cart</button></div>
+<div class="p"><b>Mustard oil, 1 L</b><br>₹185<br><button onclick="add('Mustard oil 1 L',185)">Add to cart</button></div>
+<div class="p"><b>Sugar, 5 kg</b><br>₹230<br><button onclick="add('Sugar 5 kg',230)">Add to cart</button></div>
+</div>
+<div id="cart" hidden>
+<p><button onclick="view(false)">Back to shop</button></p>
+<h2>Your cart</h2>
+<ul id="items"></ul>
+<p id="t"></p>
+<p><label><input type="radio" name="pay" value="cod" checked> Cash on delivery</label><br>
+<label><input type="radio" name="pay" value="upi"> UPI</label></p>
+<button onclick="place()">Place order</button>
+</div>
+<script>
+const cart=[{n:'Mango pickle 1 kg',p:240},{n:'Marie biscuits family pack',p:120},{n:'Bhujia 400 g',p:110}];
+function show(){
+  const kept=cart.filter(i=>!i.gone);
+  document.getElementById('open').textContent=`View cart (${kept.length})`;
+  document.getElementById('items').innerHTML=cart.map((i,k)=>i.gone?`<li>${i.n}: removed <button onclick="undo(${k})">Undo</button></li>`:`<li>${i.n}: ₹${i.p} <button onclick="drop(${k})">Remove</button></li>`).join('')||'<li>Your cart is empty</li>';
+  document.getElementById('t').textContent=`Total: ₹${kept.reduce((s,i)=>s+i.p,0)}`;
+}
+function view(c){document.getElementById('shop').hidden=c;document.getElementById('cart').hidden=!c;scrollTo(0,0)}
+function add(n,p){cart.push({n,p});show()}
+function drop(k){cart[k].gone=true;show()}
+function undo(k){cart[k].gone=false;show()}
+function place(){const pay=document.querySelector('input[name=pay]:checked').value;
+location.href='placed.html?pay='+pay+'&items='+encodeURIComponent(cart.filter(i=>!i.gone).map(i=>i.n).join('|'))}
+show();
+</script>
+</body></html>

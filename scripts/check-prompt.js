@@ -1,11 +1,10 @@
 // Reads one recorded request (a requests.jsonl line from fake-provider.js) on stdin and counts what its system prompt holds.
-// Usage: node scripts/check-prompt.js ASSETS_DIR [skill:NAME | no-skill:NAME | TEXT_THAT_MUST_BE_ABSENT ...]
-// skill:NAME wants that skill's index line once in the system prompt, no-skill:NAME wants it absent; either way the card's body stays out of
-// the system prompt, which holds only index lines (the agent reads a card with phone skill).
+// Usage: node scripts/check-prompt.js ASSETS_DIR [no-skill:NAME | TEXT_THAT_MUST_BE_ABSENT ...]
+// The system prompt holds no list of apps or cards (the agent finds them with phone apps); no-skill:NAME wants that card's body absent.
 const fs = require('fs');
 const [assets, ...args] = process.argv.slice(2);
-const absent = args.filter((a) => !/^(no-)?skill:/.test(a));
-const skills = args.filter((a) => /^(no-)?skill:/.test(a));
+const absent = args.filter((a) => !/^no-skill:/.test(a));
+const skills = args.filter((a) => /^no-skill:/.test(a));
 const count = (hay, needle) => hay.split(needle).length - 1;
 const req = JSON.parse(fs.readFileSync(0, 'utf8').trim().split('\n').pop());
 const system = req.body.messages
@@ -39,9 +38,9 @@ console.log(`request at ${req.at}, system prompt ${system.length} chars`);
 line(`AGENTS.md from the APK (${asking ? 'ask before acting' : 'default'}, speech ${speaking ? 'on' : 'off'})`, count(system, agents), 1);
 line('android-basics body from the APK', count(system, body), 1);
 line('android-basics heading', count(system, '# Skill: android-basics'), 1);
+line('a list of skills ("# More skills")', count(system, '# More skills'), 0);
 for (const s of skills) {
   const name = s.slice(s.indexOf(':') + 1);
-  line(`${name} index line in the system prompt`, count(system, `Run \`phone skill ${name}\` for details.`), s.startsWith('no-') ? 0 : 1);
   line(`${name} body in the system prompt`, count(system, cardBody(name)), 0);
 }
 for (const a of absent) line(`"${a}"`, count(system, a), 0);

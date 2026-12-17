@@ -34,6 +34,7 @@ import android.view.ViewTreeObserver
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -53,6 +54,8 @@ class AskActivity : Activity() {
     private lateinit var head: Head
     private lateinit var steps: Steps
     private lateinit var stopBtn: LinearLayout
+    private lateinit var goOn: LinearLayout
+    private var turnShown = 0L
     private lateinit var askCard: LinearLayout
     private lateinit var question: TextView
     private lateinit var questionScroll: ScrollView
@@ -160,6 +163,19 @@ class AskActivity : Activity() {
     private var restoring = false
     // Listening that began mid-run; if the run ends first, the words wait in the field rather than start a new task.
     private var heardInRun = false
+    // A question read aloud and answered by voice: the question it is for, whether its words are being read out, whether the mic
+    // is open for its answer rather than for a task, whether heard words are being judged, how many answers were unclear or
+    // silent, an answer heard once and waiting for its spoken yes, whether the question itself was read out whole, and the
+    // audio focus that keeps the phone's media paused meanwhile.
+    private var voiceKey = ""
+    private var asking = false
+    private var answering = false
+    private var judging = false
+    private var unclear = 0
+    private var held: String? = null
+    private var heardAll = false
+    private var media: android.media.AudioFocusRequest? = null
+    private var ears: android.content.BroadcastReceiver? = null
 
     private val closer = {
         runOnUiThread { finish() }
@@ -174,6 +190,7 @@ class AskActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null) MittenService.readUnder()
         Look.use(this)
         super.onCreate(savedInstanceState)
         window.setLayout(MATCH_PARENT, WRAP_CONTENT)
@@ -199,6 +216,7 @@ class AskActivity : Activity() {
     }
 
     override fun onNewIntent(intent: Intent?) {
+        if (!resumed) MittenService.readUnder()
         super.onNewIntent(intent)
         setIntent(intent)
         // onResume rebuilds a sheet that outlived a look change; listening or filling the field here would be lost with it.
@@ -244,11 +262,15 @@ class AskActivity : Activity() {
         }
         Agent.onChange = { runOnUiThread { render() } }
         Agent.sheet = Agent.Sheet(userOpened = Agent.running, close = closer)
+        listenForTests()
         if (!Agent.running) Endpoint.warm(this)
         recover()
+        // Opened during the user's step, it says the step again for someone who can't read it.
+        if (Agent.running && Agent.turn != null) Agent.sayTurn(this)
         // A sheet opened with nothing to do yet still says first what stops any task from starting.
         if (trouble == null && !listening && !showResult && !Agent.running && !Agent.waiting && Agent.proposal() == null && Agent.memory() == null && Checks.blocking(this) != null) setupFailed()
         render()
+        if (Agent.waiting) sheet.post { askAloud(approvalKey()) }
     }
 
     // A sheet that rose by itself can land under a finger already on its way to something else, so for a moment
@@ -286,6 +308,10 @@ class AskActivity : Activity() {
         super.onPause()
         Agent.onChange = null
         Agent.sheet = null
+        ears?.let { unregisterReceiver(it) }
+        ears = null
+        // Back in front, the question is read again from the start.
+        quietQuestion()
         Agent.typing(false)
         draft = field.text.toString()
         resumed = false
@@ -298,8 +324,9 @@ class AskActivity : Activity() {
         super.onStop()
         // Home may still be resumed beside the sheet in split screen, so it would never hear its own onResume to come back.
         if (!isChangingConfigurations) MittenActivity.uncovered()
-        // Closing the sheet closes its answer too, but not "on it.", which the sheet sliding away for the first step would cut off.
-        if (!isChangingConfigurations && !Speaker.acking) Speaker.stop(this)
+        // Closing the sheet closes its answer too, but not "on it.", which the sheet sliding away for the first step would cut off;
+        // the user's step isn't the sheet's, so it is still said as the sheet makes way.
+        if (!isChangingConfigurations && Agent.turn == null && !Speaker.acking) Speaker.stop(this)
         if (!isChangingConfigurations && openedAt > 0) {
             if (!submitted && abandonable) Analytics.capture("sheet_abandoned", "from" to openedFrom, "ms_open" to SystemClock.elapsedRealtime() - openedAt, "had_text" to field.text.isNotBlank())
             openedAt = 0L
@@ -325,6 +352,8 @@ class AskActivity : Activity() {
             if (!Agent.running) { Speaker.stop(this); Agent.forget(this, null); render() }
             else if (SystemClock.uptimeMillis() - stopShown >= 1500) { Agent.stop(this); render() }
         }
+
+        goOn = button("continue", Btn.PRIMARY, R.drawable.ic_check) { carryOn() }.apply { filterTouchesWhenObscured = true }
 
         question = text(Type.text18, "", Look.ink, Weight.strong)
         // About six lines tall, so a long question scrolls inside its card and never pushes the slide or "no" off screen.
@@ -362,6 +391,9 @@ class AskActivity : Activity() {
                 addView(source, lp(0, WRAP_CONTENT, 1f))
             }, lp { topMargin = dp(Space.s8) })
         }
+        // A tap on the question, or on me, reads it out again for someone who can't read it.
+        askCard.setOnClickListener { hearAgain() }
+        head.eye.setOnClickListener { hearAgain() }
         slide = Slide(this).apply { onYes = { decide(true) } }
         deny = button("no, don't", Btn.LINE) { decide(false) }
         choiceRow = row()
@@ -508,6 +540,7 @@ class AskActivity : Activity() {
             addView(choiceRow, lp { topMargin = dp(Space.s16) })
             addView(deny, lp { topMargin = dp(Space.s12) })
             addView(memoButtons, lp { topMargin = dp(Space.s16) })
+            addView(goOn, lp { topMargin = dp(Space.s24) })
             addView(stopBtn, lp { topMargin = dp(Space.s16) })
             addView(fix, lp { topMargin = dp(Space.s24) })
             addView(input, lp { topMargin = dp(Space.s16) })
@@ -670,6 +703,7 @@ class AskActivity : Activity() {
         var approveVisible = false
         var resultVisible = false
         var fixVisible = false
+        var goOnVisible = false
         var resting = false
         var chipList: List<Chip>? = null
         var slideLabel = ""
@@ -677,14 +711,17 @@ class AskActivity : Activity() {
         loudLine(false)
         // TalkBack reading the title aloud while the mic is open would be heard as the task.
         head.title.accessibilityLiveRegion = if (listening) View.ACCESSIBILITY_LIVE_REGION_NONE else View.ACCESSIBILITY_LIVE_REGION_POLITE
-        // A question outranks the mic: it can't be answered by voice, and words heard so far wait in the field.
-        if (Agent.waiting && listening) {
+        // A question outranks the mic for a task: words heard so far wait in the field, and the question has its own mic.
+        if (Agent.waiting && listening && !answering) {
             val kept = heard
             stopMic()
             if (kept.isNotBlank() && field.text.isEmpty()) put(kept)
         }
+        // A question answered or gone takes its voice and its mic with it.
+        if (voiceKey.isNotEmpty() && approvalKey() != voiceKey) quietQuestion()
+        val taskMic = listening && !answering
         when {
-            listening -> {
+            taskMic -> {
                 state = "listening"
                 head.eye.mood = PebbleView.Mood.LISTENING
                 voiceText.text = heard.ifBlank { "listening…" }
@@ -703,13 +740,20 @@ class AskActivity : Activity() {
                 state = "waiting"
                 head.eye.mood = PebbleView.Mood.ASKING
                 head.title.say(Agent.title ?: "can i go ahead?")
-                head.line.text = "i've stopped until you say."
+                head.line.text = when {
+                    judging -> "one moment…"
+                    held == APPROVED -> "you said yes. say it again, or slide."
+                    held != null -> Agent.choices.firstOrNull { it.first == held }?.let { "you said ${it.second}. say yes, or tap it." } ?: "i've stopped until you say."
+                    answering -> "listening…"
+                    else -> "i've stopped until you say."
+                }
+                if (answering) head.eye.mood = PebbleView.Mood.LISTENING
                 question.say(linkShown(Agent.question))
                 val (icon, from) = origin()
                 sourceIcon.setImageResource(icon)
                 source.text = from
                 slideLabel = "slide to say yes"
-                deny.relabel(if (Agent.choices.isEmpty()) "no, don't" else "cancel")
+                deny.relabel(if (Agent.picking) "none of these" else if (Agent.choices.isEmpty()) "no, don't" else "cancel")
                 approveVisible = true
             }
             memo != null && !running -> {
@@ -718,6 +762,16 @@ class AskActivity : Activity() {
                 head.title.say("remember this?")
                 head.line.text = "i'll keep it for next time."
                 memoVisible = true
+            }
+            running && Agent.turn != null -> {
+                state = "turn"
+                head.eye.mood = PebbleView.Mood.ASKING
+                head.title.say("your turn.")
+                loudLine(true)
+                // Continue sits right under it, so the line is the step alone, in the agent's words.
+                head.line.text = "${Agent.turn}."
+                goOnVisible = true
+                stopVisible = true
             }
             proposal != null -> {
                 state = "proposal"
@@ -846,9 +900,10 @@ class AskActivity : Activity() {
             stopBtn.relabel("stop reading")
         }
         menu.visibility = if (resting) View.VISIBLE else View.GONE
-        head.view.visibility = if (listening) View.GONE else View.VISIBLE
-        voice.visibility = if (listening) View.VISIBLE else View.GONE
-        ripples.active = listening
+        head.eye.isClickable = Agent.waiting
+        head.view.visibility = if (taskMic) View.GONE else View.VISIBLE
+        voice.visibility = if (taskMic) View.VISIBLE else View.GONE
+        ripples.active = taskMic
         // Clear of the menu button, which reaches this far past the sheet's padding.
         head.title.setPadding(0, 0, if (resting) dp(Space.s16 + Size.round - Space.s24) else 0, 0)
         if (justStarted) stopShown = SystemClock.uptimeMillis()
@@ -858,6 +913,8 @@ class AskActivity : Activity() {
         steps.alpha = if (Agent.stopped) 0.45f else 1f
         stopBtn.visibility = if (stopVisible) View.VISIBLE else View.GONE
         renderStop()
+        if (goOnVisible && goOn.visibility != View.VISIBLE) turnShown = SystemClock.uptimeMillis()
+        goOn.visibility = if (goOnVisible) View.VISIBLE else View.GONE
         val key = approvalKey()
         if (approveVisible && (askCard.visibility != View.VISIBLE || approveFor != key)) {
             approveShown = System.currentTimeMillis()
@@ -869,6 +926,7 @@ class AskActivity : Activity() {
             slide.arm(slideLabel)
             questionScroll.scrollTo(0, 0)
             question.requestLayout()
+            if (Agent.waiting) sheet.post { askAloud(key) }
         }
         if (memo != null) {
             memoText.text = "“${memo.second}”" + (Agent.memoryReplaces(memo.first)?.let { "\ninstead of “$it”" } ?: "")
@@ -891,10 +949,13 @@ class AskActivity : Activity() {
         if (picks != choicesShown) {
             choicesShown = picks
             choiceRow.removeAllViews()
-            // Saving is a button, not a slide; the last choice is the primary one.
+            // Saving is a button, not a slide; the last choice is the primary one. A pick stacks one full-width button per option,
+            // all alike, over "none of these".
+            val stack = Agent.picking
+            choiceRow.orientation = if (stack) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             picks.forEachIndexed { i, (answer, label) ->
-                val b = button(label, if (i == picks.lastIndex) Btn.PRIMARY else Btn.LINE) { choose(answer) }.apply { filterTouchesWhenObscured = true }
-                choiceRow.addView(b, lp(0, WRAP_CONTENT, 1f) { if (i > 0) marginStart = dp(Space.s12) })
+                val b = button(label, if (stack || i == picks.lastIndex) Btn.PRIMARY else Btn.LINE) { choose(answer) }.apply { filterTouchesWhenObscured = true }
+                choiceRow.addView(b, if (stack) lp { if (i > 0) topMargin = dp(Space.s12) } else lp(0, WRAP_CONTENT, 1f) { if (i > 0) marginStart = dp(Space.s12) })
             }
         }
         choiceRow.visibility = if (picks.isEmpty()) View.GONE else View.VISIBLE
@@ -1027,8 +1088,9 @@ class AskActivity : Activity() {
         sheet.removeCallbacks(quiet)
         recognizer?.destroy()
         recognizer = null
-        if (listening) Agent.typing(false)
+        if (listening && !answering) Agent.typing(false)
         listening = false
+        answering = false
         spoken = ""
         part = ""
     }
@@ -1056,6 +1118,15 @@ class AskActivity : Activity() {
         render()
     }
 
+    // The user did their step: the run goes on from the screen under the sheet, so the sheet makes way for it.
+    private fun carryOn() {
+        // Like the slide, continue ignores a tap that lands while it is still arriving.
+        if (settling() || SystemClock.uptimeMillis() - turnShown < 700) return
+        if (Agent.turn == null) return render()
+        Agent.carryOn()
+        finish()
+    }
+
     private fun keepMemo(save: Boolean) {
         // Like the slide, the buttons ignore a tap that lands while the card is still arriving.
         if (SystemClock.uptimeMillis() - memoShown < 700) return
@@ -1064,6 +1135,230 @@ class AskActivity : Activity() {
         Agent.sheet = Agent.Sheet(userOpened = false, close = closer)
         Agent.keepMemory(this, m.first, save)
         render()
+    }
+
+    private fun voiceOk(key: String) = Agent.waiting && approvalKey() == key && resumed && awake()
+
+    private fun logVoice(line: String) {
+        Log.i("mitten", line)
+    }
+
+    // Every question is read aloud, under the same rules as an answer (the speech switch, a silent ringer, a call, a run that
+    // woke the phone), and then the mic opens for its answer; the buttons stay either way.
+    private fun askAloud(key: String) {
+        if (!voiceOk(key) || voiceKey == key) return
+        voiceKey = key
+        unclear = 0
+        held = null
+        heardAll = false
+        sayThenHear(key, spokenQuestion(), question = true)
+    }
+
+    // A tap on the question or on me reads it again and listens again.
+    private fun hearAgain() {
+        if (!Agent.waiting || settling()) return
+        Log.i("mitten", "the question again, on a tap")
+        quietQuestion()
+        askAloud(approvalKey())
+        render()
+    }
+
+    private fun sayThenHear(key: String, text: String, question: Boolean = false, listen: Boolean = true) {
+        if (!voiceOk(key) || !Features.SPEECH || !Prefs.speakAnswers(this)) return
+        // TalkBack reads the sheet itself, and its words would be heard as the answer.
+        if (getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled) return logVoice("question not read aloud, TalkBack reads it")
+        Agent.questionQuiet(this)?.let { return logVoice("question not read aloud, $it") }
+        Log.i("mitten", if (question) "reading the question aloud" else "saying a line about the question")
+        holdMedia()
+        asking = true
+        Speaker.say(this, text, question = true, keep = listen) { said ->
+            if (voiceKey != key) return@say
+            asking = false
+            if (!said) return@say logVoice("the question wasn't said to the end")
+            if (question && Speaker.saysAll(text)) heardAll = true
+            if (listen) hearAnswer(key) else letMediaGo()
+        }
+    }
+
+    // Music or a video paused from the question until its answer, so nothing on the phone talks over it or answers it.
+    private fun holdMedia() {
+        if (media != null) return
+        val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(
+            android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build(),
+        ).setOnAudioFocusChangeListener {}.build()
+        media = req
+        getSystemService(android.media.AudioManager::class.java).requestAudioFocus(req)
+    }
+
+    private fun letMediaGo() {
+        media?.let { getSystemService(android.media.AudioManager::class.java).abandonAudioFocusRequest(it) }
+        media = null
+    }
+
+    // What the question says, and its options or choices: the user hears what the buttons say.
+    private fun spokenQuestion(): String {
+        val q = Agent.question.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && it != "Allow?" }.joinToString(" ")
+        val options = Agent.choices.map { it.second }
+        return when {
+            Agent.picking -> "$q ${spokenList(options)}?"
+            options.isEmpty() -> "$q $SAY_YES_NO"
+            else -> "$q say ${spokenList(options + "cancel")}."
+        }
+    }
+
+    private fun spokenList(items: List<String>) = if (items.size < 2) items.joinToString() else items.dropLast(1).joinToString(", ") + ", or " + items.last()
+
+    // The line that asks for the answer now: the question, or the check on an answer heard once.
+    private fun prompt(): String = held?.let { confirmLine(it) } ?: spokenQuestion()
+
+    private fun confirmLine(answer: String) = if (answer == APPROVED) CONFIRM
+        else Agent.choices.firstOrNull { it.first == answer }?.let { "${it.second}. is that the one? say yes or no." } ?: CONFIRM
+
+    private fun hearAnswer(key: String) {
+        if (!voiceOk(key) || listening) return
+        // No permission dialog over a question; the buttons answer it.
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return logVoice("no mic for the answer: no permission")
+        voiceService = googleRecognizer() ?: return logVoice("no mic for the answer: no recogniser")
+        heard = ""
+        spoken = ""
+        part = ""
+        answering = true
+        listening = true
+        startedAt = SystemClock.uptimeMillis()
+        wordsAt = 0L
+        postQuiet(QUIET_MS)
+        Log.i("mitten", "listening for the answer")
+        render()
+        recognizer = session()
+    }
+
+    // The words and the question go to a model call, which says which option, yes, no or unclear; code never reads the words.
+    private fun answerHeard(words: String) {
+        val key = approvalKey()
+        val why = when {
+            !Agent.waiting -> "no question"
+            judging -> "an answer is being judged"
+            asking -> "the question is still being read"
+            !voiceOk(key) -> "the sheet isn't in front"
+            else -> null
+        }
+        if (why != null) return logVoice("heard words dropped: $why")
+        voiceKey = key
+        judging = true
+        render()
+        val checking = held
+        val q = checking?.let { confirmLine(it) } ?: Agent.question
+        val options = if (checking != null) emptyList() else Agent.choices.map { it.second }
+        val ctx = applicationContext
+        val from = SystemClock.uptimeMillis()
+        Thread {
+            val a = Heard.judge(ctx, q, options, words)
+            runOnUiThread {
+                judging = false
+                Log.i("mitten", "voice answer judged in ${SystemClock.uptimeMillis() - from} ms")
+                judged(key, a, checking)
+            }
+        }.start()
+    }
+
+    // A yes by voice lets an irreversible step go, so it takes a second yes, said or slid: one heard yes from a TV or someone
+    // nearby never answers. A pick is said back and takes a yes too, since a send or call follows it. A no or none of these is
+    // answered at once; an unclear answer asks once more. In a run the user neither started nor watches, a yes or a pick is
+    // only ever a tap, and so is a yes to a question too long to read out whole.
+    private fun judged(key: String, a: Heard.Answer, checking: String?) {
+        if (!voiceOk(key)) {
+            Log.i("mitten", "voice answer dropped: the question or the sheet went away")
+            return render()
+        }
+        Log.i("mitten", "voice answer: " + when (a) {
+            Heard.Answer.Yes -> if (checking != null) "yes again" else "yes"
+            Heard.Answer.No -> "no"
+            Heard.Answer.Unclear -> "unclear"
+            is Heard.Answer.Pick -> "option ${a.n}"
+        })
+        when {
+            checking != null -> when (a) {
+                Heard.Answer.Yes -> answerByVoice(checking)
+                Heard.Answer.No -> if (checking == APPROVED) answerByVoice("denied") else {
+                    held = null
+                    tryAgain(key, "")
+                }
+                else -> tryAgain(key, ASK_AGAIN)
+            }
+            a == Heard.Answer.No -> answerByVoice("denied")
+            a == Heard.Answer.Unclear -> tryAgain(key, ASK_AGAIN)
+            a is Heard.Answer.Pick -> Agent.choices.getOrNull(a.n - 1)?.let { (answer, label) ->
+                when {
+                    !Agent.picking -> answerByVoice(answer)
+                    Agent.alone() -> byHand(key, "$label is the ${ORDINALS.getOrElse(a.n - 1) { "" }} button. tap it to choose.", "a pick in a run nobody watches")
+                    else -> {
+                        held = answer
+                        sayThenHear(key, confirmLine(answer))
+                    }
+                }
+            } ?: tryAgain(key, ASK_AGAIN)
+            Agent.alone() -> byHand(key, SLIDE_YES, "a yes in a run nobody watches")
+            !heardAll -> byHand(key, SLIDE_YES, "a yes to a question too long to read out whole")
+            else -> {
+                held = APPROVED
+                sayThenHear(key, CONFIRM)
+            }
+        }
+        render()
+    }
+
+    // Says how to answer by hand, then listens on, since a no still counts.
+    private fun byHand(key: String, line: String, what: String) {
+        Log.i("mitten", "left to the buttons: $what")
+        sayThenHear(key, line)
+    }
+
+    // An unclear answer or a silence is asked once more; after that the buttons are left, and a tap on me asks again.
+    private fun tryAgain(key: String, lead: String) {
+        if (++unclear < 2) return sayThenHear(key, lead + prompt(), question = held == null)
+        Log.i("mitten", "voice gives way to the buttons")
+        held = null
+        sayThenHear(key, GIVE_UP, listen = false)
+    }
+
+    private fun answerByVoice(answer: String) {
+        if (wordsAt > 0) Log.i("mitten", "voice answer given ${SystemClock.uptimeMillis() - wordsAt} ms after the last words")
+        letMediaGo()
+        Agent.sheet = Agent.Sheet(userOpened = false, close = closer)
+        Agent.answer(this, answer)
+    }
+
+    private fun quietQuestion() {
+        if (answering) stopMic()
+        if (asking) Speaker.stop(this)
+        Speaker.cool()
+        letMediaGo()
+        asking = false
+        voiceKey = ""
+        judging = false
+        unclear = 0
+        held = null
+        heardAll = false
+    }
+
+    // Debug builds only: the eval runner, with the shell's DUMP permission, says an answer the emulator's mic can't hear. It is
+    // taken only while the mic is open for an answer, as a real one would be.
+    private fun listenForTests() {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0 || ears != null) return
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val words = i.getStringExtra("words").orEmpty()
+                Log.i("mitten", "heard ${words.length} chars from the eval runner")
+                if (!answering) return logVoice("heard words dropped: the mic isn't open for an answer")
+                stopMic()
+                wordsAt = SystemClock.uptimeMillis()
+                if (words.isNotBlank()) answerHeard(words)
+            }
+        }
+        val f = android.content.IntentFilter("$packageName.HEARD")
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(r, f, Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
+        else registerReceiver(r, f, Manifest.permission.DUMP, null)
+        ears = r
     }
 
     private fun renderAction() {
@@ -1206,7 +1501,7 @@ class AskActivity : Activity() {
             settleAt = 0L
             sheet.removeCallbacks(quiet)
             wordsAt = SystemClock.uptimeMillis()
-            if (Agent.running) Agent.typing(true)
+            if (Agent.running && !answering) Agent.typing(true)
             part = w
             heard = join(spoken, part)
             render()
@@ -1218,10 +1513,13 @@ class AskActivity : Activity() {
             heard = spoken
             wordsAt = SystemClock.uptimeMillis()
             Log.i(TAG, "sentence ended, ${spoken.length} chars so far")
+            // An answer is a word or two, so it needs no pause for a next sentence.
+            if (answering && spoken.isNotBlank()) return doneListening()
             next()
             if (spoken.isNotBlank()) {
                 hear(-2f)
                 waitOut(PAUSE_MS)
+                if (!heardInRun && !Agent.running) early(spoken)
             }
             render()
         }
@@ -1248,6 +1546,18 @@ class AskActivity : Activity() {
         }
     }
 
+    // A one-step request needs no pause for a next sentence: once its instant pick is back and nothing more was said, it goes.
+    private fun early(said: String) = Instant.prefetch(applicationContext, said) { pick ->
+        if (pick != null) sheet.post {
+            if (listening && !answering && spoken == said && part.isBlank()) {
+                Log.i(TAG, "instant pick back before the pause ended; sending now")
+                sheet.removeCallbacks(settle)
+                settleAt = 0L
+                doneListening()
+            }
+        }
+    }
+
     private fun join(a: String, b: String) = listOf(a, b).filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
 
     private fun hear(rmsDb: Float) {
@@ -1258,6 +1568,11 @@ class AskActivity : Activity() {
 
     private fun doneListening() {
         if (!listening) return
+        if (answering) {
+            val words = join(spoken, part)
+            stopMic()
+            return if (words.isBlank()) render() else answerHeard(words)
+        }
         val said = join(spoken, part)
         val inRun = heardInRun
         Log.i(TAG, "done listening, ${said.length} chars")
@@ -1274,6 +1589,13 @@ class AskActivity : Activity() {
 
     // Silence turns the sheet to typing; a mic that failed says so.
     private fun nothingHeard(error: Int) {
+        // Silence to a question isn't an answer: it is asked once more, and its buttons stay.
+        if (answering) {
+            Log.i("mitten", "no answer heard by voice (mic $error)")
+            stopMic()
+            tryAgain(voiceKey, STILL_HERE)
+            return render()
+        }
         stopMic()
         if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
             if (awake() && resumed) return typeInstead()
@@ -1487,6 +1809,14 @@ class AskActivity : Activity() {
         const val OPEN_FAILED = "failed"
         private const val SETUP_LINE = "i can't see your screen yet. it takes a minute to fix."
         private const val ENGINE_LINE = "my engine isn't answering."
+        private const val SAY_YES_NO = "say yes or no."
+        private const val CONFIRM = "you said yes. to be sure, say yes again."
+        private const val ASK_AGAIN = "i didn't catch that. "
+        private const val STILL_HERE = "i'm listening. "
+        private const val SLIDE_YES = "to say yes, slide the big button."
+        private const val GIVE_UP = "use the buttons, or tap me to hear it again."
+        private const val APPROVED = "approved"
+        private val ORDINALS = listOf("first", "second", "third", "fourth")
         private const val TAG = "AskActivity"
         // Quiet after a sentence before it is sent; Google's recogniser has already waited about 1.2 s (measured on the Oppo) to end it.
         private const val PAUSE_MS = 2000L

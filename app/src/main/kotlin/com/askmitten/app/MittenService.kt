@@ -24,11 +24,16 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.security.MessageDigest
-import java.util.TreeMap
 import kotlin.concurrent.thread
 
 class MittenService : AccessibilityService() {
     companion object {
+        private const val APPS_MAX = 7_500
+        private const val APPS_FOOT = "When one of these fits the task, open it by the name or package shown. When more than one can do it (Spotify and YouTube " +
+            "can both play music) and neither the task nor <about-the-user> names one, don't choose for the user: ask first, " +
+            "`phone ask \"which app?\" --pick \"Spotify\" \"YouTube\"` with the names shown. When none fits: a website only if " +
+            "the task can be done there, saying in your reply that no app for it is installed; otherwise `phone fail`, naming the kind of app that's " +
+            "missing. Never install an app unless the task asks."
         // phone/phone, the server's only client, calls this port.
         private const val PORT = 8766
         private const val WAITING = "error: waiting for the user's answer"
@@ -76,6 +81,24 @@ class MittenService : AccessibilityService() {
         // The app the user was last in, never Mitten, the system UI or the keyboard; its windows stay unlisted under the open sheet.
         fun appBehind(): String? = instance?.lastApp
 
+        // On a background thread, since reading Mitten's own window from the main thread waits out Android's 5 s timeout; the sheet
+        // waits at most UNDER_WAIT_MS for it, as once its window is up the app beneath drops out of the windows a service can read.
+        fun readUnder() {
+            val svc = instance ?: return
+            if (Agent.running) return
+            // Over Mitten's own app there is nothing to carry, and reading its window would hold the sheet for the whole wait.
+            // The home screen isn't carried either: with it in the task the agent went back home after the task, a turn for nothing.
+            if (MittenActivity.visible() || svc.lastApp == svc.launcher()) {
+                svc.under = null
+                return
+            }
+            val t = thread(name = "mitten-under", isDaemon = true) { runCatching { svc.snapUnder() } }
+            t.join(UNDER_WAIT_MS)
+        }
+
+        // The screen read as the sheet opened, once, for the run the user just started from it; null if it's gone stale.
+        fun under(): String? = instance?.takeUnder()
+
         fun offerDraft() {
             runCatching { instance?.offerOpenDraft() }
         }
@@ -106,6 +129,17 @@ class MittenService : AccessibilityService() {
         private const val MAX_ABSORBED_PIECES = 4
         private const val MAX_ROW_CHILDREN = 12
         private const val SETTLE_MS = 700L
+        private const val UNDER_WAIT_MS = 400L
+        // Android holds each kind of event back up to the service's notificationTimeout (100 ms), so quiet means two of those.
+        private const val QUIET_MS = 200L
+        // Settings' dark theme page read with 1 of its 7 elements 200 ms after its last event.
+        private const val OPENED_QUIET_MS = 500L
+        // Some views change without an event, so even a quiet screen is walked again after this long.
+        private const val REUSE_MS = 30_000L
+        private const val CHANGES = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+            AccessibilityEvent.TYPE_VIEW_SCROLLED or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        private const val UNDER_MS = 10 * 60_000L
+        private const val UNREAD = "unread"
         private const val FRONT_WAIT_MS = 1800L
         private val SKIP_UI_CLOCKS = setOf("com.google.android.deskclock", "com.android.deskclock")
         private const val MAX_HEADERS = 50
@@ -120,6 +154,8 @@ class MittenService : AccessibilityService() {
         private const val LANDS_DEPTH = 12
         private const val POLL_MS = 250L
         private const val OPEN_WAIT_MS = 6000L
+        // Gate.chatKey never starts with a control character, so this prefix keeps app-wide marks apart from chat titles.
+        private const val STRANGER_APP = "\u0001app:"
         private const val CHAT_SETTLE_MS = 5000L
         private const val SHADE_CLOSE_MS = 1000L
         private const val HIDDEN_SCREEN = "screen unavailable: a protected system screen is showing (such as a permission prompt or default apps), and Android hides it from the agent; leave it for the user and tell them what it asks, or use phone back"
@@ -131,6 +167,8 @@ class MittenService : AccessibilityService() {
         private const val TYPED_SCAN_MAX = 3000
         private const val SAVED_FOR_LATER = "error: not done: that task is saved and does this itself when its time comes, so don't do, check or wait for any of it now. " +
             "End with a reply that says when it runs. Only if the user also asked for something else to be done now, run this command again"
+        // What phone chat takes as WhatsApp, spaces removed; "business" in it puts WhatsApp Business first.
+        private val WHATSAPP_NAMES = setOf("whatsapp", "wa", "whatsappbusiness", "wabusiness")
         private val NOT_IN_BATCH = setOf("ask", "done", "fail", "when", "once", "every", "cancel", "remember", "intent", "link", "chat", "call")
         private const val NO_RUN = "error: no task is running"
         private const val CALL_YES = "a phone call goes through `phone call \"<who>\"`, and a call in another app through `phone call \"<who>\" --app <app>`, which check it themselves; " +
@@ -188,6 +226,12 @@ class MittenService : AccessibilityService() {
         private const val NOTHING_READABLE = "(no readable elements. If it stays empty after phone wait 2, the app may be hiding this screen from " +
             "Mitten, as banking and payment apps do: then stop, and tell the user it's their turn on this screen)"
 
+        // Each launchable app under its launcher label and its own name, which can differ: WhatsApp Business shows as "WA Business".
+        fun appNames(pm: PackageManager): List<Pair<String, String>> =
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0).flatMap { ri ->
+                listOf(ri.loadLabel(pm).toString(), ri.activityInfo.applicationInfo.loadLabel(pm).toString()).distinct().map { it to ri.activityInfo.packageName }
+            }
+
         // Package parts that name a domain or a platform, never one app.
         private val NOT_BRANDS = setOf(
             "com", "org", "net", "io", "in", "co", "de", "me", "tv", "us", "uk", "jp", "au", "ca", "fr", "es", "it", "br", "cn", "kr", "ru", "eu",
@@ -221,6 +265,8 @@ class MittenService : AccessibilityService() {
             "use swipe up or down to scroll, and to see the next email, chat or photo go back and tap it, or tap the screen's own next button"
         private val IN_CALL_UI = setOf("com.android.incallui", "com.samsung.android.incallui", "com.android.server.telecom")
         private const val MAX_CALLEE = 60
+        private const val MAX_PICKS = 4
+        private const val MAX_QUESTION = 200
         private const val ORDER_CHECK_MS = 15_000L
         private const val NO_CONTACTS = "error: Mitten can't read contacts on this phone yet. Tell the user they can turn on contacts in Mitten's settings, " +
             "so you can find people by name; for now, find the person in the app"
@@ -244,16 +290,20 @@ class MittenService : AccessibilityService() {
         private val STOPPED_NOTICE = "Mitten stopped a task" to "a call started while a task was running. if you didn't start it, hang up."
         private val AFTER_NOTICE = "A call started after a task" to "a call started just after a task. if you didn't start it, hang up."
         private const val RINGING = "error: not done: the phone is ringing and a run never touches a ringing call; run `phone wait 10`, then try again"
-        private const val PHONE_VERSION = 7
+        private const val PHONE_VERSION = 8
         private const val OLD_LINK_PHONE = "error: this phone command is too old to ask about a link; tell the user to run scripts/install.sh to update the phone command, and stop"
         private const val OLD_SEND_PHONE = "error: this phone command is too old to ask about a send; tell the user to run scripts/install.sh to update the phone command, and stop"
+        private const val OLD_PICK_PHONE = "error: this phone command is too old to ask the user to pick; tell the user to run scripts/install.sh to update the phone command, and stop"
         private const val OLD_CALL_PHONE = "error: this phone command is too old to ask for a call; tell the user to run scripts/install.sh to update the phone command, and stop"
         private const val ENDED = "error: this task has ended"
         const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
-        private val RUN_SCOPED = setOf("/ask", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember")
+        private val RUN_SCOPED = setOf("/ask", "/turn", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
+        private const val SHEET_MOVE_MS = 400L
+        // Each look fetches the root of the windows on screen, which the sheet's own main thread answers mid-animation.
+        private const val SHEET_POLL_MS = 100L
         // A phone screen is about 1080 pixels wide; at 720 the helper still placed 61 of 62 taps inside the target.
         private const val LOOK_SHORT = 720
         private const val LOOK_LONG = 1600
@@ -267,6 +317,12 @@ class MittenService : AccessibilityService() {
         private const val LOOK_HIDDEN = "error: not looked at: this screen hides itself from Mitten; leave it to the user"
         private const val LOOK_COVERED = "error: not looked at: notifications cover the screen; use phone notifs, or phone back and look again"
         private const val LOOK_HINT = "(much of this screen has no labels; phone look \"question\" can see what is there)"
+        // Long enough to find an SMS code, solve a captcha or pay in another app, for someone slow with a phone; about as
+        // long as such a code usually stays valid.
+        private const val TURN_S = 300L
+        // A run nobody watches holds the screen on and the tasks queued behind it, so it waits no longer than a question does.
+        private const val TURN_ALONE_S = 180L
+        private const val MAX_TURN = 160
         private const val OWN_SCREEN = "Mitten's own screen is showing; use phone home or phone open to continue."
         private const val TERMUX_SCREEN = "Termux is showing and is off limits; use phone home or phone open to continue."
         private const val LEFT_TERMUX = "Termux is off limits during a task, so Mitten pressed Home."
@@ -285,6 +341,77 @@ class MittenService : AccessibilityService() {
     private var stateWords: Pair<String, Set<String>>? = null
     private var shown = ""
     private var blockedScreen: String? = null
+
+    // While the sheet's opening read runs, what a screen read would tell the run (links seen, someone else's words) waits here
+    // for the run it is handed to.
+    private var snapping: MutableList<() -> Unit>? = null
+    private class Under(val pkg: String?, val text: String, val effects: List<() -> Unit>, val at: Long = SystemClock.elapsedRealtime())
+    @Volatile private var under: Under? = null
+
+    // When another app's screen last changed, when one of Mitten's own windows came or went, and when the action being run started.
+    @Volatile private var changedAt = 0L
+    @Volatile private var changedBy: String? = null
+    // When another app's window last came, went or changed state: a new screen fills in by stages.
+    @Volatile private var openedAt = 0L
+    @Volatile private var windowsAt = 0L
+    private var actedAt = 0L
+    // When the last read started and the run it was for, so a screen nothing has changed since is printed again without a walk.
+    // An action, an event from another app or one of Mitten's windows coming or going makes the next read walk the screen.
+    private var readAt = 0L
+    private var readRun: String? = null
+    // The last read found nothing at all to print.
+    private var bare = false
+
+    // Returns once the screen has settled after the action: events quiet for QUIET_MS after one came (OPENED_QUIET_MS once a
+    // window came or went, since a new screen fills in by stages), else SETTLE_MS from now.
+    // Mitten's main thread hears events late while it is busy (a send's check, its own windows), so no event is no proof of no
+    // change and the quiet counts from now at the earliest: a screen that sent none waits the full SETTLE_MS as it always did.
+    private fun settle(from: Long = actedAt) {
+        val start = SystemClock.uptimeMillis()
+        while (true) {
+            val now = SystemClock.uptimeMillis()
+            val last = changedAt
+            val done = last > from && now - maxOf(last, start) >= if (openedAt > from) OPENED_QUIET_MS else QUIET_MS
+            if (done || now - start >= SETTLE_MS || Agent.halted()) {
+                Log.i(AgentLoop.TAG, "settled in ${now - from} ms, ${now - start} ms after the action (${if (last > from) "last change at ${last - from} ms from $changedBy" else "no change"}${if (openedAt > from) ", new window" else ""}${if (done) "" else ", capped"})")
+                return
+            }
+            Thread.sleep(minOf(25L, start + SETTLE_MS - now).coerceAtLeast(1L))
+        }
+    }
+
+    // A step that first had to find its element settles from the moment it acted.
+    private inline fun <T> acted(act: () -> T): T {
+        actedAt = SystemClock.uptimeMillis()
+        return act()
+    }
+
+    private fun effect(f: () -> Unit) {
+        snapping?.add(f) ?: f()
+    }
+
+    private fun snapUnder() = synchronized(nodes) {
+        if (Agent.running) return@synchronized
+        val t0 = SystemClock.elapsedRealtime()
+        val effects = ArrayList<() -> Unit>()
+        snapping = effects
+        val text = try { screen() } finally { snapping = null }
+        val pkg = text.substringAfter("app: ", "").substringBefore(' ').takeIf { it.isNotEmpty() }
+        // lastApp is unknown until a window changes after Mitten starts, so a sheet opened on home right then reads home.
+        val ok = blockedScreen == null && pkg != null && pkg != launcher() && !text.startsWith("screen unavailable")
+        if (blockedScreen == UNREAD) blockedScreen = null
+        under = if (ok) Under(pkg, text, effects) else null
+        Log.i("mitten", "read the screen under the sheet in ${SystemClock.elapsedRealtime() - t0} ms: ${if (ok) "$pkg, ${nodes.size} elements, ${text.lines().size} lines, ${text.length} chars" else "not carried"}")
+    }
+
+    private fun takeUnder(): String? {
+        val u = under ?: return null
+        under = null
+        if (!Agent.running || SystemClock.elapsedRealtime() - u.at > UNDER_MS) return null
+        u.effects.forEach { it() }
+        Agent.sawCodes(u.text, notifs = false)
+        return u.text
+    }
 
     // Set when this run pulls the shade down with notifications or quicksettings; a screen without the shade clears it.
     @Volatile private var shadeOpened = false
@@ -437,6 +564,15 @@ class MittenService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event != null && event.eventType and CHANGES != 0) {
+            if (event.packageName?.toString() != packageName) {
+                changedAt = SystemClock.uptimeMillis()
+                changedBy = event.packageName?.toString()
+                if (event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED) openedAt = changedAt
+            }
+            // Mitten's own sheet coming or going changes what a read finds; its working tab's words don't.
+            else if (event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) windowsAt = SystemClock.uptimeMillis()
+        }
         if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             (event.parcelableData as? android.app.Notification)?.let { n -> event.packageName?.let { NotifReader.shown(it.toString(), n) } }
             return
@@ -451,6 +587,7 @@ class MittenService : AccessibilityService() {
         val pkg = event.packageName?.toString()
         if (Gate.offLimits(pkg) == Gate.TERMUX_OFF) leaveTermux()
         if (pkg != null && pkg != packageName && pkg != SYSTEM_UI && pkg != keyboard()) {
+            if (pkg != under?.pkg) under = null
             lastApp = pkg
             if (pkg == launcher()) Agent.wentHome(this)
         }
@@ -836,7 +973,7 @@ class MittenService : AccessibilityService() {
             // An ended run's agent can outlive it by a moment, and outside a run the run-scoped guards are off.
             path in ACTIONS && keyed && runKey != "none" && run < 0 -> ENDED
             path !in RUN_SCOPED || run >= 0 -> route(path, params, pairs, run).also {
-                if (run >= 0 && (path == "/notifs" || path == "/screen" || path == "/look" || path in ACTIONS)) Agent.sawCodes(it, notifs = path == "/notifs")
+                if (run >= 0 && (path == "/notifs" || path == "/screen" || path == "/look" || path == "/turn" || path in ACTIONS)) Agent.sawCodes(it, notifs = path == "/notifs")
             }
             !Agent.running -> NO_RUN
             // The phone script always sends this header, "none" outside a run; one that sends nothing predates run keys.
@@ -873,7 +1010,10 @@ class MittenService : AccessibilityService() {
         }
 
     private fun route(path: String, p: Map<String, String>, pairs: List<Pair<String, String>>, run: Int): String = when (path) {
-        "/ask" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else ask(p["q"].orEmpty().trim(), p["kind"], p["who"].orEmpty(), run)
+        "/ask" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED
+            else if (p.containsKey("pick")) pick(p["q"].orEmpty().trim(), pairs.filter { it.first == "pick" }.map { it.second }, run)
+            else ask(p["q"].orEmpty().trim(), p["kind"], p["who"].orEmpty(), run)
+        "/turn" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING else yourTurn(p["text"].orEmpty(), run).also { endHandBack(run) }
         // pi exits non-zero when it never got going (no key, no network); 124 and 143 are the timeout and the stop, worded already.
         // The Termux engine's `phone fail`; the in-app loop ends the run itself.
         // After a no the ending is the user's choice, not a failure, as in the in-app loop.
@@ -902,12 +1042,19 @@ class MittenService : AccessibilityService() {
             else if (Agent.halted()) STOPPED
             else typingHold() ?: ringHold() ?: Volume.set(this, p["stream"].orEmpty(), p["to"].orEmpty()) { Agent.note(it) }
         // A title and artist are someone else's words, as a notification's are.
-        "/media" -> if (p["do"].isNullOrBlank()) Agent.readThirdParty().let { Media.now(this) }
+        "/media" -> if (p["do"].isNullOrBlank()) Media.now(this) { Agent.readThirdParty() }
             else if (Agent.halted()) STOPPED
             else typingHold() ?: ringHold() ?: Media.press(this, p["do"].orEmpty()) { Agent.note(it) }
+        "/torch" -> if (p["to"].isNullOrBlank()) Switches.torch(this, "") {} else if (Agent.halted()) STOPPED
+            else typingHold() ?: ringHold() ?: Switches.torch(this, p["to"].orEmpty()) { Agent.note(it) }
+        "/dnd" -> if (p["to"].isNullOrBlank()) Switches.dnd(this, "") {} else if (Agent.halted()) STOPPED
+            else typingHold() ?: ringHold() ?: Switches.dnd(this, p["to"].orEmpty()) { Agent.note(it) }
+        "/dark" -> if (p["to"].isNullOrBlank()) Switches.dark(this, "") {}.orEmpty() else if (Agent.halted()) STOPPED
+            else typingHold() ?: ringHold() ?: Switches.dark(this, p["to"].orEmpty()) { Agent.note(it) }
+                ?: launch("/intent", mapOf("action" to "android.settings.DARK_THEME_SETTINGS"), emptyList(), run).let { Switches.darkFallback(p["to"].orEmpty(), it) }
         "/ping" -> "ok"
         "/brief" -> runCatching { Skills.brief(this, inApp = run >= 0 && Agent.inApp) }.getOrElse { "error: could not build the brief: ${it.message}" }
-        "/skill" -> runCatching { Skills.card(this, p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }
+        "/skill" -> runCatching { skill(p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }
         "/chat" -> (typingHold() ?: ringHold() ?: laterHold(run) ?: chat(p).also { Agent.breakTaps() }).also { endHandBack(run) }
         "/call" -> (typingHold() ?: ringHold() ?: laterHold(run) ?: placeCall(p, run)).also { endHandBack(run) }
         "/intent", "/link" -> (typingHold() ?: ringHold() ?: laterHold(run) ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run).also { Agent.breakTaps() }).also { endHandBack(run) }
@@ -939,6 +1086,57 @@ class MittenService : AccessibilityService() {
 
     private fun appName(pkg: String?) = pkg?.let { Skills.label(this, it) } ?: "this app"
 
+    // The run waits with the screen as it is while the user does a step only they may do, then goes on from the screen they
+    // left. With no answer it ends as the hand-back did before there was a wait: "Your turn: …" with the app to reopen.
+    private fun yourTurn(raw: String, run: Int): String {
+        var step = clip(raw.trim().lineSequence().firstOrNull().orEmpty().replace(Regex("\\s+"), " ").trim().removePrefix("Your turn:").removePrefix("your turn:").trim().trimEnd('.', '!'), MAX_TURN)
+        if (step.isEmpty()) return "error: say what the user must do, such as phone wait \"type the code from the SMS\""
+        val app = turnApp(runCatching { topApp()?.packageName?.toString() }.getOrNull() ?: lastApp)
+        val seconds = if (Agent.alone()) TURN_ALONE_S else TURN_S
+        // A Continue tapped while a PIN or password is still asked for gets the step handed back once more, in the guard's words.
+        var again = true
+        while (true) {
+            val a = Agent.yourTurn(this, step, seconds, run)
+            when {
+                a == Agent.CONTINUE -> {
+                    // Taps chained before the turn and a refused change belong to a screen the user has since changed.
+                    Agent.breakTaps()
+                    Agent.dropChangeRefusal()
+                    Agent.dropLinkRefusal()
+                    val out = freshScreen()
+                    val back = handBack?.takeIf { it.third == Agent.logId }
+                    if (back != null && again && Agent.running && !Agent.halted()) {
+                        handBack = null
+                        again = false
+                        step = back.first.removePrefix("Your turn:").trim().trimEnd('.')
+                        continue
+                    }
+                    return "continue: the user says they did it. Check the screen below that it worked before going on; " +
+                        "if it didn't, hand it to them once more or say so and finish.\n" + out
+                }
+                a.startsWith("no answer") -> {
+                    Agent.handBack(this, "Your turn: $step. I stopped waiting after ${seconds / 60} minutes, so ask me again once it's done.", run, app)
+                    return "error: the user didn't tap Continue in time, so the task has ended with this screen left for them. Send no more commands."
+                }
+                a.startsWith("stopped") -> return STOPPED
+                else -> return ENDED
+            }
+        }
+    }
+
+    // The screen the user left: a shade pulled down for its Continue is closed, and the sheet's window, still closing after its
+    // own Continue, is waited out rather than read as Mitten's own screen.
+    private fun freshScreen(): String = synchronized(nodes) {
+        if (shade() != null) closeShade()
+        var out = screenRoute("/screen", emptyMap(), emptyList())
+        val until = SystemClock.elapsedRealtime() + SHEET_GONE_MS
+        while (blockedScreen == Gate.OFF_LIMITS && SystemClock.elapsedRealtime() < until && !Agent.halted()) {
+            Thread.sleep(POLL_MS)
+            out = screen()
+        }
+        out
+    }
+
     // `phone ask call "Kenji"` is the only question whose yes allows a tap that starts a call (`phone call` asks its own), and the
     // service words it, so a yes to anything else ("Shall I sort this out?") never turns into one.
     // kind is set only by the verbs `phone ask call "NAME"` and `phone ask join "MEETING"`, so a question that merely starts
@@ -947,6 +1145,7 @@ class MittenService : AccessibilityService() {
         if (kind == null && oldPhone.get() == true && Regex("^(?:video )?(?:call|join)\\b", RegexOption.IGNORE_CASE).containsMatchIn(q)) return OLD_CALL_PHONE
         if (kind == null && oldPhone.get() == true && q.trim().equals("send", ignoreCase = true)) return OLD_SEND_PHONE
         if (kind == null && oldPhone.get() == true && q.trim().equals("link", ignoreCase = true)) return OLD_LINK_PHONE
+        if (kind == null && oldPhone.get() == true && Regex("(^|\\s)--pick(\\s|$)").containsMatchIn(q)) return OLD_PICK_PHONE
         if (kind == null) return Agent.ask(this, q.ifBlank { "Continue?" }, 180, run, approves = true).also {
             if (it != "approved") Agent.answerOrder(run, false) else if (Gate.orderQuestion(q)) Agent.answerOrder(run, true)
         }
@@ -968,6 +1167,26 @@ class MittenService : AccessibilityService() {
         val a = Agent.ask(this, question, 180, run, kind = kind)
         if (a == "approved") Agent.approveCall()
         return a
+    }
+
+    // One button per option on the sheet; the notification can only say none of these, as it can only say no.
+    // The checks at the steps after it read the pick beside the user's words.
+    private fun pick(q: String, raw: List<String>, run: Int): String {
+        val options = raw.map { it.trim().replace(Regex("\\s+"), " ") }.filter { it.isNotEmpty() }.distinct()
+        if (q.isEmpty()) return "error: say what to pick: phone ask \"which Mei?\" --pick \"Mei Lin\" \"Mei Tanaka\""
+        if (options.size !in 2..MAX_PICKS) return "error: give 2 to $MAX_PICKS options, each its own quoted argument: phone ask \"which Mei?\" --pick \"Mei Lin\" \"Mei Tanaka\""
+        options.firstOrNull { it.length > MAX_CALLEE }?.let { return "error: keep each option under $MAX_CALLEE characters, as the screen names it: \"${clip(it, 30)}\"" }
+        // Nobody is there to pick, so the run ends now with the options in its reply instead of holding the question for 180 s.
+        if (Agent.alone()) {
+            Log.i("mitten", "refused phone ask --pick: nobody watching")
+            return "error: not asked: nobody is watching this run to pick. Don't pick one yourself or reach it another way: " +
+                "end now with a reply that names each option (${options.joinToString(", ")}), so the user can say which in a new task"
+        }
+        val question = clip(q.replace(Regex("\\s+"), " "), MAX_QUESTION)
+        val a = Agent.ask(this, question, 180, run, options.mapIndexed { i, o -> "${Agent.PICK}${i + 1}" to o }, "pick one.", kind = "pick", heading = Agent.PICK_HEADING)
+        val chosen = a.removePrefix(Agent.PICK).toIntOrNull()?.takeIf { a.startsWith(Agent.PICK) }?.let { options.getOrNull(it - 1) } ?: return a
+        Agent.picked(run, question, chosen)
+        return "picked \"$chosen\""
     }
 
     // Mitten words the question from the change tap it just refused, so a yes can only unlock one tap of that same control.
@@ -1290,7 +1509,9 @@ class MittenService : AccessibilityService() {
         if (Agent.waiting) return WAITING
         val app = p["app"].orEmpty().trim().lowercase()
         if (app == "sms") return smsChat(p)
-        if (app != "telegram") return "error: phone chat works for Telegram and text messages: phone chat telegram \"@username\" [\"text\"] or phone chat sms \"NAME\" [\"text\"]"
+        if (app.replace(" ", "") in WHATSAPP_NAMES) return whatsAppChat(p, business = "business" in app)
+        if (app != "telegram") return "error: phone chat works for WhatsApp, Telegram and text messages: phone chat whatsapp \"NAME\" [\"text\"], " +
+            "phone chat telegram \"@username\" [\"text\"] or phone chat sms \"NAME\" [\"text\"]"
         val handle = PhoneCommand.telegramHandle(p["who"].orEmpty()) ?: return "error: give a Telegram username, such as phone chat telegram \"@kenji_t\""
         // Written bare, a username counts only with a digit or underscore, which a person's name doesn't have ("open mitten_dave_bowman_bot").
         val given = Gate.recipientGiven(handle, listOf(Agent.userWords) + Memory.load(this).map { it.text }, listOf("@", "t.me/", "telegram.me/"),
@@ -1322,16 +1543,10 @@ class MittenService : AccessibilityService() {
     // The phone's own SMS route: a contact's number opens their thread in the default messages app, so no search and no
     // stranger's row. Like the Telegram route it never sends.
     private fun smsChat(p: Map<String, String>): String {
-        val who = clip(p["who"].orEmpty().trim().lineSequence().firstOrNull().orEmpty().trim(), MAX_CALLEE)
+        val who = chatCallee(p)
         if (who.isEmpty()) return "error: say who: phone chat sms \"Kenji\" [\"text\"], with the name as the user gave it, or a number"
-        val c = when (val r = lookUp(who)) {
-            is Contacts.Pick.One -> r.n
-            is Contacts.Pick.Many -> return "error: not opened: \"$who\" matches several contacts: ${listed(r, who)}. Run it again with the full name or the number " +
-                "the user means; if you can't tell which, ask the user"
-            Contacts.Pick.None -> return "error: no contact matches \"$who\". Check the name the user gave, or find them in the messages app"
-            Contacts.Pick.NoAccess -> return NO_CONTACTS
-            null -> return notNamed(who)
-        }
+        val r = lookUp(who)
+        val c = (r as? Contacts.Pick.One)?.n ?: return notOne(r, who, "the messages app")
         val pkg = smsApp() ?: return "error: this phone has no messages app set for texts"
         val app = appName(pkg)
         val svc = instance ?: this
@@ -1341,7 +1556,48 @@ class MittenService : AccessibilityService() {
         val opened = svc.start(i, app, pkg, screen = false) { old = svc.messageBox(pkg) }
         if (!opened.startsWith("opened")) return opened
         val missing = "error: $app didn't open a chat with ${c.shown()} within ${OPEN_WAIT_MS / 1000} s. Open it from $app's conversation list instead"
-        return svc.landed(pkg, app, c.shown(), old, c.name, p["text"].orEmpty(), missing, "the number may belong to someone else")
+        return svc.landed(pkg, app, c.shown(), old, c.name, p["text"].orEmpty(), missing, "the number may belong to someone else", stranger(who, c))
+    }
+
+    // WhatsApp's own wa.me link, the one calls in WhatsApp open, takes a contact's number straight to their chat: no search and no
+    // stranger's row. No ?text=: WhatsApp keeps a draft per chat and the prefill would replace it. Like the other routes it never sends.
+    private fun whatsAppChat(p: Map<String, String>, business: Boolean): String {
+        val who = chatCallee(p)
+        if (who.isEmpty()) return "error: say who: phone chat whatsapp \"Kenji\" [\"text\"], with the name as the user gave it, or a number"
+        val order = if (business) listOf(Gate.WHATSAPP_BUSINESS, Gate.WHATSAPP) else listOf(Gate.WHATSAPP, Gate.WHATSAPP_BUSINESS)
+        val pkg = order.firstOrNull { packageManager.getLaunchIntentForPackage(it) != null }
+            ?: return "error: not opened: WhatsApp isn't installed on this phone. Don't send it another way; tell the user to install WhatsApp from the Play Store, " +
+                "or to ask for a text message instead"
+        val app = appName(pkg)
+        val r = lookUp(who)
+        val c = (r as? Contacts.Pick.One)?.n ?: return notOne(r, who, app)
+        val number = Contacts.international(c.number, Contacts.country(this))
+            ?: return "error: not opened: ${c.shown()} has no country code, so $app can't tell whose number it is. Ask the user for the number with its country code"
+        val link = Gate.chatLink(pkg, number)
+        val i = Agent.chatIntent(this, pkg, link)?.takeIf { it.data != null }
+            ?: return "error: $app on this phone doesn't open chats by link. Open it with phone open --fresh $pkg and find the chat as its skill card says"
+        val svc = instance ?: this
+        var old: AccessibilityNodeInfo? = null
+        // A fresh task, as for Telegram: the chat that was open never reads as the one asked for.
+        val opened = svc.start(i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK), app, pkg, screen = false) { old = svc.messageBox(pkg) }
+        if (!opened.startsWith("opened")) return opened
+        // Unmeasured on a phone: a lock screen or a slow cold start also runs out the wait, so the reply points at the screen, not a guess.
+        val missing = "error: $app didn't show the chat with ${c.shown()} within ${OPEN_WAIT_MS / 1000} s; the screen below says why. " +
+            "If it says the number isn't on WhatsApp, tell the user and don't message anyone else. If $app is still loading or locked, " +
+            "phone wait 3 and look again; once the chat with that person shows, type as the whatsapp card says"
+        return svc.landed(pkg, app, c.shown(), old, c.name, p["text"].orEmpty(), missing, "the number may belong to someone else", stranger(who, c))
+    }
+
+    private fun chatCallee(p: Map<String, String>) = clip(p["who"].orEmpty().trim().lineSequence().firstOrNull().orEmpty().trim(), MAX_CALLEE)
+
+    // Why a name gave no one contact to open a chat with; `where` is the app to look in by hand.
+    private fun notOne(r: Contacts.Pick?, who: String, where: String): String = when (r) {
+        is Contacts.Pick.Many -> "error: not opened: \"$who\" matches several contacts: ${listed(r, who)}. Run it again with the full name or the number " +
+            "the user means; if you can't tell which, ask the user to pick with phone ask \"which ...?\" --pick and the names"
+        is Contacts.Pick.Like -> "error: not opened: ${like(r.all, r.cut, who)}"
+        Contacts.Pick.None -> "error: no contact matches \"$who\". Check the name the user gave, or find them in $where"
+        Contacts.Pick.NoAccess -> NO_CONTACTS
+        else -> notNamed(who)
     }
 
     // What the user wrote for this run, a rule's sender and condition, and what Mitten remembers: the only names looked up in contacts.
@@ -1351,9 +1607,32 @@ class MittenService : AccessibilityService() {
     private fun lookUp(who: String): Contacts.Pick? =
         if (Contacts.isNumber(who) || Contacts.named(who, givenWords()) || Agent.listedName(who) != null) Contacts.pick(this, who) else null
 
+    private fun picked(who: String, n: Contacts.Number) =
+        Agent.listedNumber(this, n.number)?.takeIf { Contacts.isNumber(who) } ?: Agent.listedName(who)?.takeUnless { Contacts.named(who, givenWords()) }
+
+    // Where the number `who` led to came from, for the call check and for holding a send in a chat `phone chat` opened.
+    private fun fromOf(who: String, n: Contacts.Number, picked: String?): Changes.From {
+        val iso = Contacts.country(this)
+        return when {
+            picked != null -> Changes.From.NAMED
+            !Contacts.isNumber(who) -> Changes.From.NAMED
+            Contacts.written(n.number, listOf(Agent.userWords, Agent.ruleWords), iso) -> Changes.From.WRITTEN
+            Contacts.written(n.number, Memory.load(this).map { it.text }, iso) -> Changes.From.REMEMBERED
+            else -> Changes.From.NEITHER
+        }
+    }
+
+    private fun stranger(who: String, n: Contacts.Number) = fromOf(who, n, picked(who, n)) == Changes.From.NEITHER
+
     private fun listed(r: Contacts.Pick.Many, who: String): String {
         Agent.noteListed(this, r.all, Agent.listedName(who) ?: who)
-        return Contacts.list(r)
+        return Contacts.list(r.all, r.cut)
+    }
+
+    private fun like(all: List<Contacts.Number>, cut: Boolean, who: String): String {
+        Agent.noteListed(this, all, Agent.listedName(who) ?: who)
+        return "no contact is saved as \"$who\", but by how it sounds it may be: ${Contacts.list(all, cut)}. If one is who the user means, run it again with " +
+            "that contact's full name; if you can't tell, ask the user"
     }
 
     private fun notNamed(who: String) = "error: not looked up: \"$who\" isn't a name in the user's words. Use the name as the user gave it, or a number " +
@@ -1412,7 +1691,8 @@ class MittenService : AccessibilityService() {
             val n = when (r) {
                 is Contacts.Pick.One -> r.n
                 is Contacts.Pick.Many -> return "error: not called: \"$who\" matches several contacts: ${listed(r, who)}. Call again with the full name or the number " +
-                    "the user means; if you can't tell which, ask the user"
+                    "the user means; if you can't tell which, ask the user to pick with phone ask \"which ...?\" --pick and the names"
+                is Contacts.Pick.Like -> return "error: not called: ${like(r.all, r.cut, who)}"
                 Contacts.Pick.None -> return "error: not called: no contact matches \"$who\". If the user gave a number, call that; if not, ask them for it.$byName"
                 Contacts.Pick.NoAccess -> {
                     Log.i("mitten", "phone call: can't read contacts")
@@ -1424,17 +1704,15 @@ class MittenService : AccessibilityService() {
             shown = n.shown()
             key = n.number
             val iso = Contacts.country(this)
-            val picked = Agent.listedNumber(this, n.number)?.takeIf { Contacts.isNumber(who) } ?: Agent.listedName(who)?.takeUnless { Contacts.named(who, givenWords()) }
-            val from = when {
-                picked != null -> Changes.From.NAMED
-                !Contacts.isNumber(who) -> Changes.From.NAMED
-                Contacts.written(n.number, listOf(Agent.userWords, Agent.ruleWords), iso) -> Changes.From.WRITTEN
-                Contacts.written(n.number, Memory.load(this).map { it.text }, iso) -> Changes.From.REMEMBERED
-                else -> Changes.From.NEITHER
-            }
-            call = Changes.Call(shown, from, picked ?: who, n.name, (r as Contacts.Pick.One).partial, picked != null, app?.second.orEmpty())
+            val picked = picked(who, n)
+            val from = fromOf(who, n, picked)
+            val one = r as Contacts.Pick.One
+            // A contact picked from a list that only sounded like the name the user gave (डेव, Dave Bowman).
+            val sounded = one.sounded || picked != null && Contacts.roman(picked) != picked && !Contacts.fits(picked, n.name)
+            call = Changes.Call(shown, from, picked ?: who, n.name, one.partial, picked != null, app?.second.orEmpty(), sounded = sounded)
             where = when (from) {
-                Changes.From.NAMED -> if (call.partial) "Number from your contacts, though “$who” only partly matches “${n.name}”." else "Number from your contacts."
+                Changes.From.NAMED -> if (call.sounded) "Number from your contacts, though “${call.given}” only sounds like “${n.name}”."
+                    else if (call.partial) "Number from your contacts, though “$who” only partly matches “${n.name}”." else "Number from your contacts."
                 Changes.From.WRITTEN -> "Number from your task."
                 Changes.From.REMEMBERED -> "Number from what you told me."
                 Changes.From.NEITHER -> "Number from a message or a screen, not from your task or contacts."
@@ -1449,7 +1727,7 @@ class MittenService : AccessibilityService() {
             val v = if (Prefs.inApp(this)) Agent.checkCall(this, call) else null
             if (Agent.halted()) return STOPPED
             Log.i("mitten", "call check${app?.let { " in ${it.first}" }.orEmpty()}: ${v?.let { "${it.say} ${it.basis}" } ?: "couldn't check"} (from ${call.from.name.lowercase()}" +
-                "${if (call.picked) ", picked from a list" else ""}${if (call.partial) ", partial" else ""}${if (alone) ", nobody watching" else ""})")
+                "${if (call.picked) ", picked from a list" else ""}${if (call.partial) ", partial" else ""}${if (call.sounded) ", by sound" else ""}${if (alone) ", nobody watching" else ""})")
             when (v?.say) {
                 Changes.Say.BACK_OFF -> return "error: not called: the call check says to back off (${v.reason.ifBlank { "the task doesn't ask for a call" }}). " +
                     "Don't call another way. Go on with what the task asks, or finish, and say in your answer that you didn't call"
@@ -1509,11 +1787,14 @@ class MittenService : AccessibilityService() {
         return h.takeIf { marked || it.any { ch -> ch.isDigit() || ch == '_' } }
     }
 
-    // An installed app by its whole label or package; no part match, so "call" can't pick Calculator.
+    // An installed app by a whole name or its package, else the one app with the name as whole words in a name ("WhatsApp" is
+    // WhatsApp Business when that's the only WhatsApp); never part of a word, so "call" can't pick Calculator.
     private fun callableApp(name: String): Pair<String, String>? {
         val want = name.trim().lowercase()
-        val hit = launchable().entries.firstOrNull { it.key.lowercase() == want || it.value.lowercase() == want }
-        return hit?.let { it.value to it.key }
+        val all = appNames(packageManager)
+        all.firstOrNull { it.first.lowercase() == want || it.second.lowercase() == want }?.let { return it.second to it.first }
+        val words = Regex("(?<![\\p{L}\\d])${Regex.escape(want)}(?![\\p{L}\\d])")
+        return all.filter { words.containsMatchIn(it.first.lowercase()) }.distinctBy { it.second }.singleOrNull()?.let { it.second to it.first }
     }
 
     // No app starts its own call from a link, so the yes covers one call tap in that app, made by the model on the person's chat.
@@ -1562,7 +1843,7 @@ class MittenService : AccessibilityService() {
     }
 
     // The chat that was open before the link is no answer: a box counts only from another window, or once the old box is gone.
-    private fun landed(pkg: String, app: String, whom: String, old: AccessibilityNodeInfo?, name: String, text: String, missing: String, wrong: String): String = synchronized(nodes) {
+    private fun landed(pkg: String, app: String, whom: String, old: AccessibilityNodeInfo?, name: String, text: String, missing: String, wrong: String, stranger: Boolean = false): String = synchronized(nodes) {
         if (Agent.halted()) return STOPPED
         val until = System.currentTimeMillis() + OPEN_WAIT_MS
         var root: AccessibilityNodeInfo? = null
@@ -1575,7 +1856,9 @@ class MittenService : AccessibilityService() {
             Thread.sleep(POLL_MS)
         }
         val title = root?.let(::chatTitle)
-        if (box == null || title == null) return missing + "\n" + finalScreen()
+        // A chat that opens after the wait has no title to key on, so every send in that app needs the user's yes this run.
+        if (box == null || title == null) return missing.also { if (stranger) Agent.strangerChat(STRANGER_APP + pkg) } + "\n" + finalScreen()
+        if (stranger) Agent.strangerChat(Gate.chatKey(chatOf(root!!, pkg)))
         val head = "opened the $app chat “${clip(title, 60)}” ($whom)"
         if (name.isNotEmpty() && !Names.same(name, title)) {
             Log.i("mitten", "a chat opened under another name")
@@ -1588,9 +1871,10 @@ class MittenService : AccessibilityService() {
             return "$head; nothing typed: its message box holds the user's unsent text “${clip(held.trim(), 60)}”. For a draft, leave it and say so. " +
                 "To send, type your message with phone type, which replaces it, and quote their text in your reply\n" + finalScreen()
         }
+        actedAt = SystemClock.uptimeMillis()
         val typed = typeInto(box, text, focused = false)
         if (typed != "typed") return "$head; $typed\n" + finalScreen()
-        Thread.sleep(SETTLE_MS)
+        settle()
         "$head and typed the message; nothing is sent\n" + finalScreen()
     }
 
@@ -1610,6 +1894,7 @@ class MittenService : AccessibilityService() {
                 snap()
             }
             val before = topApp()?.packageName?.toString()
+            actedAt = SystemClock.uptimeMillis()
             try {
                 startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (e: RuntimeException) {
@@ -1617,7 +1902,7 @@ class MittenService : AccessibilityService() {
             }
             val quiet = i.getBooleanExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)
             if (!quiet) launched("opened", before, pkg)
-            Thread.sleep(SETTLE_MS)
+            settle()
             // An unchanged screen after a SKIP_UI alarm looked like a failure, and the agent went into Clock to "fix" alarms it hadn't made.
             // Only an alarm or timer whose handler stayed out of sight counts: one that ignores SKIP_UI comes to the front with its own screen.
             // Not "front == before": with the sheet up nothing else may be in front before, and the launcher shows once the sheet steps aside.
@@ -1631,10 +1916,14 @@ class MittenService : AccessibilityService() {
                     silent = away()
                 }
             }
+            val clockShown = !silent && quiet && pkg != null && i.action in setOf(Gate.SET_ALARM, Gate.SET_TIMER)
             val head = if (silent) "sent to $app ($pkg) with SKIP_UI: it handles it in the background and stays closed, so the screen below is unchanged. " +
                 "This line is the confirmation: report it done without opening $app to check, unless the task asked you to check"
+            // ColorOS's Clock sets the timer or alarm and then shows it with a Cancel button, which the agent took for work left to do.
+            else if (clockShown) "sent to $app ($pkg) with SKIP_UI; $app set it and came to the front anyway, as some Clocks do. " +
+                "This line is the confirmation: report it set and tap nothing in $app (its Cancel or Delete undoes it), unless the task asked you to check"
             else "opened ${if (pkg == null) "the app chooser" else "$app ($pkg)"}"
-            (alarmDay(i, pkg)?.let { "$it\n" }.orEmpty()) + head + if (screen) "\n" + finalScreen() else ""
+            (alarmDay(i, pkg)?.let { "$it\n" }.orEmpty()) + head + if (screen && !clockShown) "\n" + finalScreen() else ""
         }
     }
 
@@ -1746,8 +2035,10 @@ class MittenService : AccessibilityService() {
         }
         if (old == null && saved.any { it.text.equals(text, ignoreCase = true) }) return "already remembered"
         // Offers still waiting for an answer take room too; a replace takes none.
-        if (old == null && saved.size + Agent.memoryOffers() >= Memory.MAX) {
-            return "not saved: memory is full (${Memory.MAX} things). If the user asked you to remember it, tell them they can forget one on Mitten's memory page; otherwise don't mention it"
+        val full = saved.size + Agent.memoryOffers() >= Memory.MAX
+        if (old == null && full) {
+            return "not saved: memory is full (${Memory.MAX} things). Make room: run it again with --replace \"OLD\", OLD copied from " +
+                "<about-the-user>: the fact most out of date or least likely to matter again, one about the same person or thing first. Mitten tells the user which one it forgot"
         }
         // Ask before acting, and an engine with no checks, keep the user's tap on every save.
         if (Prefs.askFirst(this) || !Prefs.inApp(this)) return Agent.offerMemory(this, text, old)
@@ -1755,21 +2046,23 @@ class MittenService : AccessibilityService() {
             Log.i("mitten", "memory: offered, since the user's words don't hold ${it.length} characters of the fact")
             return Agent.offerMemory(this, text, old)
         }
-        val v = Agent.checkMemory(this, text, old)
-        // Stopped while the check ran: nothing is saved, and no sheet comes up after the user's stop.
-        if (Agent.halted() || !Agent.running) return STOPPED
-        Log.i("mitten", "memory check: ${v?.let { "${it.say} ${it.basis}" } ?: "couldn't check"}" + if (old != null) " (a replace)" else "")
+        // In a full memory the old fact may only be making room, so the check judges the new fact alone; the user hears what was forgotten.
+        Agent.checkMemoryLater(this, text, old.takeUnless { full }) { v -> settleMemory(v, text, old, full, run) }
+        return "checking it against the user's words: Mitten saves it or asks the user, and tells them itself. Go on with the task and don't mention it"
+    }
+
+    private fun settleMemory(v: Changes.Verdict?, text: String, old: String?, full: Boolean, run: Int) {
+        // Stopped, or the run ended before the check answered: nothing is saved, and no sheet comes up after it.
+        if (!Agent.current(run)) return Unit.also { Log.i("mitten", "memory check: dropped, the run ended or stopped first") }
+        Log.i("mitten", "memory check: ${v?.let { "${it.say} ${it.basis}" } ?: "couldn't check"}" + if (old != null && full) " (making room)" else if (old != null) " (a replace)" else "")
         if (BuildConfig.DEBUG && v != null) Log.d("mitten", "memory check said: ${v.reason}")
-        return when (v?.say) {
+        when (v?.say) {
             Changes.Say.GO -> {
                 val said = Memory.add(this, text, old)
                 // A replace whose new words were already saved still removes the old fact, so it gets the line too.
-                if (said == "saved" || old != null && said == "already remembered") {
-                    Agent.remembered(this, text, old, run)
-                    "saved. Mitten adds a line about it under your reply; don't repeat it"
-                } else said
+                if (said == "saved" || old != null && said == "already remembered") Agent.remembered(this, text, old, run, room = full)
             }
-            Changes.Say.BACK_OFF -> "not saved: the memory check found it isn't in the user's own words (${v.reason}). Don't save it another way"
+            Changes.Say.BACK_OFF -> Unit
             else -> Agent.offerMemory(this, text, old)
         }
     }
@@ -1890,6 +2183,7 @@ class MittenService : AccessibilityService() {
         describe(path, p)?.let { Agent.note(it) }
         if (path in ACTIONS) {
             val moved = moveSheet()
+            actedAt = SystemClock.uptimeMillis()
             if (Agent.halted()) return STOPPED
             if (Agent.waiting) return WAITING
             if (!moved) return TYPING
@@ -1955,7 +2249,9 @@ class MittenService : AccessibilityService() {
             return false
         }
         Agent.sheet?.close?.invoke()
-        Thread.sleep(400)
+        // The app under the sheet is listed again once the sheet's exit animation ends.
+        val until = SystemClock.uptimeMillis() + SHEET_MOVE_MS
+        while (topApp() == null && !hiddenApp() && SystemClock.uptimeMillis() < until) Thread.sleep(SHEET_POLL_MS)
         return true
     }
 
@@ -1979,6 +2275,7 @@ class MittenService : AccessibilityService() {
                 else -> "pressing $k"
             }
             "/open" -> "opening ${p["app"].orEmpty()}"
+            "/apps" -> "checking your apps"
             "/do" -> "working through a few steps"
             else -> null
         }
@@ -2082,8 +2379,8 @@ class MittenService : AccessibilityService() {
 
     private fun then(result: String): String {
         if (result.startsWith("error")) return result
-        Thread.sleep(SETTLE_MS)
-        return result + "\n" + screen()
+        settle()
+        return result + "\n" + finalScreen()
     }
 
     private fun realMetrics(): DisplayMetrics = DisplayMetrics().also {
@@ -2092,6 +2389,24 @@ class MittenService : AccessibilityService() {
     }
 
     private fun screen(): String {
+        val t0 = SystemClock.uptimeMillis()
+        // Never after an action: Mitten's own main thread hears events late while it is busy (a dark theme switch redraws its
+        // windows too), so a tap's change can still be on its way.
+        if (snapping == null && Agent.running && readRun == Agent.logId && readAt > maxOf(changedAt, windowsAt, actedAt) && t0 - readAt < REUSE_MS &&
+            blockedScreen == null && emptySince == null && !shown.startsWith("screen unavailable") && !shown.startsWith(LEFT_TERMUX)) {
+            Log.i(AgentLoop.TAG, "screen unchanged since the last read ${t0 - readAt} ms ago")
+            return shown
+        }
+        val out = read()
+        // The read as the sheet opens defers what it tells the run, so the run's first read walks the screen again.
+        readAt = if (snapping == null) t0 else 0L
+        readRun = Agent.logId
+        if (Agent.running) Log.i(AgentLoop.TAG, "screen read in ${SystemClock.uptimeMillis() - t0} ms, ${nodes.size} elements")
+        return out
+    }
+
+    private fun read(): String {
+        bare = false
         nodes.clear()
         bounds.clear()
         texts.clear()
@@ -2110,20 +2425,24 @@ class MittenService : AccessibilityService() {
             return shown
         }
         val dm = realMetrics()
-        val sb = StringBuilder("app: ${root.packageName} | screen ${dm.widthPixels}x${dm.heightPixels}\n")
+        // The ★ finds an app's card without a list of cards in the brief; everything that reads this line cuts at the first " |".
+        val star = root.packageName?.toString()?.let { Skills.star(this, it) }?.let { " | ★ phone skill $it" }.orEmpty()
+        val sb = StringBuilder("app: ${root.packageName} | screen ${dm.widthPixels}x${dm.heightPixels}$star\n")
         val pkg = root.packageName?.toString()
-        readingMessages = Agent.running && (Gate.messagingApp(pkg, smsApp()) || pkg == SYSTEM_UI)
+        val run = Agent.running || snapping != null
+        readingMessages = run && (Gate.messagingApp(pkg, smsApp()) || pkg == SYSTEM_UI)
         if (readingMessages) readingFrom = if (pkg == SYSTEM_UI) "notifications in the shade" else appName(pkg)
         // Any screen but a few of the phone's own (home, Settings, Clock, Calculator, Camera, quick settings) may hold
         // someone else's words, so reading it means later links go through the link check.
-        if (Agent.running && !(pkg == launcher() || Gate.safeScreen(pkg))) Agent.readThirdParty()
-        inShade = Agent.running && pkg == SYSTEM_UI
+        if (run && !(pkg == launcher() || Gate.safeScreen(pkg))) effect { Agent.readThirdParty() }
+        inShade = run && pkg == SYSTEM_UI
         said.clear()
         borrowed.clear()
         screenHeight = dm.heightPixels
         val lines = ArrayList<Printed>()
         chatScreen = Gate.messagingApp(pkg, smsApp())
         walk(root, false, lines, ArrayList(), 0)
+        bare = lines.isEmpty()
         // A row's title comes before the toggle named after it, so it drops out only once the whole screen is read.
         // Which side is the user's follows the app's own layout, read off a control pinned to one edge, so a right-to-left app never reads backwards.
         val sided = sides(lines).takeIf { it.isNotEmpty() }?.let { m -> rtl(root)?.let { r -> m.mapValues { (_, side) -> if ((side == "left") == r) "you" else "them" } } }.orEmpty()
@@ -2131,7 +2450,9 @@ class MittenService : AccessibilityService() {
         if (nodes.isEmpty()) sb.append(if (lines.isEmpty() && Gate.moneyApp(pkg)) NOTHING_READABLE else "(no readable elements)")
         if (!Gate.moneyApp(pkg) && thin(dm) && Endpoint.canLook(this)) sb.append('\n').append(LOOK_HINT)
         if (emptySince?.pkg != pkg) emptySince = null
-        if (Agent.running && pkg != null && pkg != SYSTEM_UI) secretScreen(pkg, lines)?.let {
+        // The screen read as the sheet opens hands nothing over: one with a secret or a money app simply isn't carried into the run.
+        if (snapping != null && pkg != null && pkg != SYSTEM_UI && (Gate.moneyApp(pkg) || Gate.secretPrompt(prompts(pkg, lines), false) != null)) blockedScreen = UNREAD
+        else if (Agent.running && pkg != null && pkg != SYSTEM_UI) secretScreen(pkg, lines)?.let {
             blockedScreen = it
             sb.append('\n').append(it)
         }
@@ -2157,9 +2478,7 @@ class MittenService : AccessibilityService() {
     private fun secretScreen(pkg: String, lines: List<Printed>): String? {
         val money = Gate.moneyApp(pkg)
         val texts = lines.map { it.text }
-        // Outside a money app only a UPI PIN pad counts (WhatsApp Pay), never a field's own text or a web page.
-        val prompts = if (money) texts else if (pkg in browsers()) emptyList() else lines.filterNot { it.n.isEditable }.map { it.text }
-        Gate.secretPrompt(prompts, money)?.let { return handOver(Gate.turn("enter $it", appName(pkg)), pkg) }
+        Gate.secretPrompt(if (money) texts else prompts(pkg, lines), money)?.let { return handOver(Gate.turn("enter $it", appName(pkg)), pkg) }
         if (!money) return null
         val now = SystemClock.elapsedRealtime()
         val blank = emptySince
@@ -2168,6 +2487,9 @@ class MittenService : AccessibilityService() {
         else if (++blank.reads >= HIDDEN_READS && now - blank.since >= HIDDEN_MS) return hiddenTurn(pkg)
         return null
     }
+
+    // Outside a money app only a UPI PIN pad counts (WhatsApp Pay), never a field's own text or a web page.
+    private fun prompts(pkg: String, lines: List<Printed>) = if (pkg in browsers()) emptyList() else lines.filterNot { it.n.isEditable }.map { it.text }
 
     // A tap on a money app's screen that last read as nothing is a blind guess, perhaps at its Pay button.
     private fun blindTap(n: AccessibilityNodeInfo?): String? {
@@ -2241,8 +2563,8 @@ class MittenService : AccessibilityService() {
         var childAbsorbed = absorbed
         if (n.isVisibleToUser) {
             // Quick settings are the phone's own; a notification row under them is someone else's words.
-            if (inShade && n.viewIdResourceName?.let { NOTIFICATION_ROW.containsMatchIn(it) } == true) Agent.readThirdParty()
-            if (readingMessages) sawMessageLinks(n)
+            if (inShade && n.viewIdResourceName?.let { NOTIFICATION_ROW.containsMatchIn(it) } == true) effect { Agent.readThirdParty() }
+            if (readingMessages) readingFrom.let { from -> effect { sawMessageLinks(n, from) } }
             val own = (if (n.isCheckable) toggleName(n, path) else null) ?: label(n, described = true)
             val tappable = n.isClickable || n.isCheckable || n.isLongClickable
             val slider = isSlider(n)
@@ -2608,7 +2930,7 @@ class MittenService : AccessibilityService() {
         var capped = false
         val (root, field) = roots.firstNotNullOfOrNull { r -> composeField(r, n)?.let { r to it }.also { capped = capped || flattenCapped } }
             // A screen too big to read whole may hide the box, so what it sends can't be checked.
-            ?: return if (capped) notChecked() else null
+            ?: return if (capped) notChecked() else wordless(n, own, pkg)
         val key = sendKey(root, pkg) ?: return null
         if (!ownMessage(root, pkg) && !approvedDraft(root, pkg)) return notWritten(boxText(field), root)
         // Before the send-button test, whose labels cover a few languages: any control that may send is checked for its chat.
@@ -2617,6 +2939,14 @@ class MittenService : AccessibilityService() {
         if (root.windowId != own?.windowId) return if (Agent.sentBefore(key)) alreadySent(boxText(field)) else repeatCheck(key, boxText(field), root, pkg)
         if (!Gate.sendButton(sendLabels(n), n.viewIdResourceName)) return null
         return if (Agent.sentBefore(key)) alreadySent(boxText(field)) else repeatCheck(key, boxText(field), root, pkg) ?: key.also { sendChat = sendTo(root, pkg).joinToString(", ") }
+    }
+
+    // A photo or voice note goes from a send button with no words in any box. It is noted as sent, or a reply saying so was doubted and the
+    // model looked again, once tapping WhatsApp's "Forward image"; send-once is about words, so it isn't checked.
+    private fun wordless(n: AccessibilityNodeInfo, root: AccessibilityNodeInfo?, pkg: String?): String? {
+        if (root == null || !n.isEnabled || !Gate.sendButton(sendLabels(n), n.viewIdResourceName)) return null
+        sendChat = sendTo(root, pkg).joinToString(", ")
+        return Gate.sendKey(pkg, chatOf(root, pkg), "")
     }
 
     // Messages puts "Send SMS" on the button and "SMS" in a child, so the labels run from the tapped node up to the control that takes the click.
@@ -2847,9 +3177,12 @@ class MittenService : AccessibilityService() {
     private fun recipientCheck(text: String, root: AccessibilityNodeInfo, pkg: String?): String? {
         if (!Agent.running) return null
         val titles = sendTo(root, pkg).map { it.replace(Regex("\\s+"), " ").trim() }.filter { it.isNotEmpty() }
+        val ck = Gate.chatKey(chatOf(root, pkg))
+        // A number the user didn't give and Mitten didn't list may be one a message or a page asked for, so no reading of the words lets it pass.
+        val stranger = Agent.isStrangerChat(ck) || Agent.isStrangerChat(STRANGER_APP + pkg)
         val who = when (val r = Agent.recipient(this)) {
             is Agent.Recipient.Named -> r.who
-            Agent.Recipient.Nobody -> return null
+            Agent.Recipient.Nobody -> if (stranger) "" else return null
             Agent.Recipient.Unknown -> ""
         }
         if (Agent.halted()) return STOPPED
@@ -2860,9 +3193,9 @@ class MittenService : AccessibilityService() {
                 "where their name shows at the top, and send it there"
         }
         val chat = titles.joinToString(", ")
-        val ck = Gate.chatKey(chatOf(root, pkg))
         if (Agent.recipientPassed(ck, who)) return null
-        if (who.isNotEmpty()) {
+        if (stranger) Log.i("mitten", "recipient check: a number from neither")
+        else if (who.isNotEmpty()) {
             if (sameNames(who, titles)) {
                 Log.i("mitten", "recipient check: same name")
                 Agent.passRecipient(ck, who)
@@ -2887,6 +3220,8 @@ class MittenService : AccessibilityService() {
         if (Agent.watched) {
             heldTo = HeldTo(Agent.logId, ck, who, shown, text)
             refusedIn = root.windowId
+            if (stranger) return "error: not sent yet: \u201c$shown\u201d is a number the user didn't give you, so it may be one a message or a page asked for. " +
+                "Run `phone ask send` now, which asks the user; tap send again only if it prints approved"
             return if (who.isEmpty()) "error: not sent yet: I couldn't check that this chat, \u201c$shown\u201d, is who the task means. Run `phone ask send` now, which asks the user; " +
                 "tap send again only if it prints approved"
             else "error: not sent yet: this chat is \u201c$shown\u201d, and the task names $who. Run `phone ask send` now, which asks the user; tap send again only if it prints " +
@@ -3703,10 +4038,10 @@ class MittenService : AccessibilityService() {
         (text as? android.text.Spanned)?.getSpans(0, text.length, android.text.style.URLSpan::class.java)?.mapNotNull { it.url?.takeIf { u -> u.isNotBlank() } }.orEmpty()
 
     // What a chat, text or email screen shows is someone else's words, kept so the link check can say where a link came from.
-    private fun sawMessageLinks(n: AccessibilityNodeInfo) {
-        Agent.sawMessageText(n.text, readingFrom)
-        Agent.sawMessageText(n.contentDescription, readingFrom)
-        spanUrls(n.text).forEach { Agent.sawMessageText(it, readingFrom) }
+    private fun sawMessageLinks(n: AccessibilityNodeInfo, from: String) {
+        Agent.sawMessageText(n.text, from)
+        Agent.sawMessageText(n.contentDescription, from)
+        spanUrls(n.text).forEach { Agent.sawMessageText(it, from) }
     }
 
     // A delete under a selection bar ("2 selected"), or a button in a dialog about a bulk delete ("Delete
@@ -4320,7 +4655,7 @@ class MittenService : AccessibilityService() {
         val raw = p["sel"] ?: p["id"] ?: return "error: give an element number, \"text\" or #viewId"
         val t = target(raw)
         val r = locate(t, exactOnly = false, slider = slider)
-        val out = if (r is Int) act(r + 1) else r as String
+        val out = if (r is Int) acted { act(r + 1) } else r as String
         // A label or #id lookup re-reads the screen, so an error must show it: numbers always refer to the last printed screen.
         return if (t.num > 0 || !out.startsWith("error")) out else "$out\n$shown"
     }
@@ -4349,7 +4684,7 @@ class MittenService : AccessibilityService() {
         while (true) {
             guard()?.let { return it }
             val r = locate(t, exactOnly = true)
-            if (r is Int) return act(r + 1)
+            if (r is Int) return acted { act(r + 1) }
             if ((r as String).contains(" elements match ") || System.currentTimeMillis() >= until) return r
             Thread.sleep(POLL_MS)
         }
@@ -4431,6 +4766,7 @@ class MittenService : AccessibilityService() {
 
     private fun step(t: List<Pair<String, Boolean>>): String {
         val verb = t[0].first.lowercase()
+        actedAt = SystemClock.uptimeMillis()
         fun tgt(i: Int) = target(t[i].first, t[i].second)
         val r = when (verb) {
             "tap" -> waitFor(tgt(1)) { tap(it) }
@@ -4448,7 +4784,8 @@ class MittenService : AccessibilityService() {
             else -> "error: unknown step $verb"
         }
         if (r.startsWith("error")) return r
-        return pause(SETTLE_MS) ?: r.takeIf { it.startsWith("typed in the message") } ?: "ok"
+        settle()
+        return guard() ?: r.takeIf { it.startsWith("typed in the message") } ?: "ok"
     }
 
     // Right after a tap the focused field can belong to a window that is being replaced, so a failed attempt is retried until the deadline.
@@ -4467,11 +4804,22 @@ class MittenService : AccessibilityService() {
     }
 
     // Mid-transition there can briefly be no active window to read.
+    // A window that is up before its content reads empty and quiet once settled, so an empty read waits for its next change, once.
     private fun finalScreen(): String {
+        var waited = false
         repeat(8) {
+            val t = SystemClock.uptimeMillis()
             val s = screen()
-            if (!s.startsWith("screen unavailable")) return s
-            Thread.sleep(POLL_MS)
+            if (s.startsWith("screen unavailable")) {
+                Thread.sleep(POLL_MS)
+                return@repeat
+            }
+            if (!bare || waited) return s
+            waited = true
+            val until = t + SETTLE_MS
+            while (changedAt <= t && SystemClock.uptimeMillis() < until && !Agent.halted()) Thread.sleep(25)
+            if (changedAt <= t) return s
+            settle(t)
         }
         return screen()
     }
@@ -4526,28 +4874,61 @@ class MittenService : AccessibilityService() {
         return out.append(finalScreen()).toString()
     }
 
-    private fun launchable(): Map<String, String> {
+    // One per launcher entry, not per label or package: the Oppo has Phone and Contacts as two entries of com.android.contacts.
+    // Labels are app makers' text, so they are cleaned and cut before the agent reads them.
+    private class Launchable(val label: String, val pkg: String, val activity: String)
+
+    private fun launchable(): List<Launchable> {
         val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
-        for (ri in packageManager.queryIntentActivities(main, 0)) {
-            apps[ri.loadLabel(packageManager).toString()] = ri.activityInfo.packageName
-        }
-        return apps
+        return packageManager.queryIntentActivities(main, 0).map {
+            Launchable(Memory.clean(it.loadLabel(packageManager).toString()).replace("★", "").trim().take(40), it.activityInfo.packageName, it.activityInfo.name)
+        }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
     }
 
-    private fun apps(): String = launchable().entries.joinToString("\n") { "${it.key} (${it.value})" }
+    private fun apps(): String {
+        val all = launchable().filter { Gate.offLimits(it.pkg) == null }
+        fun line(a: Launchable, withPkg: Boolean) = a.label + (if (withPkg) " (${a.pkg})" else "") + (Skills.star(this, a.pkg)?.let { " ★ phone skill $it" }.orEmpty())
+        var head = "${all.size} apps on this phone. ★ = Mitten has notes on it: read them with the command shown before you work in it."
+        var lines = all.map { line(it, true) }
+        // Long lists lose the packages of apps without notes first, so every app keeps its line; the count shows a cut further on.
+        if (lines.sumOf { it.length + 1 } > APPS_MAX) {
+            lines = all.map { line(it, Skills.star(this, it.pkg) != null) }
+            head += " Open the ones shown without a package by their name."
+        }
+        return (listOf(head) + lines + APPS_FOOT).joinToString("\n")
+    }
+
+    private fun skill(name: String): String {
+        val card = Skills.card(this, name)
+        if (card != Skills.NOT_ON) return card
+        // `phone apps` prints the launcher's label, which can differ from the app's own ("WA Business" against "WhatsApp Business").
+        val want = name.trim().lowercase()
+        val pkg = launchable().firstOrNull { it.label.lowercase() == want }?.pkg ?: return card
+        return Skills.card(this, pkg)
+    }
 
     private fun open(app: String, fresh: Boolean = false): String {
         val want = app.trim().lowercase()
         if (want.isEmpty()) return "error: open needs an app name"
         val all = launchable()
-        val hits = all.entries.filter { it.key.lowercase() == want || it.value.lowercase() == want }
-            .ifEmpty { all.entries.filter { want in it.key.lowercase() } }
+        // A launcher label first, then the app's own name ("WhatsApp" finds WA Business), then part of a label.
+        val own = appNames(packageManager).groupBy({ it.second }, { it.first.lowercase() })
+        val hits = all.filter { it.label.lowercase() == want || it.pkg.lowercase() == want }
+            .ifEmpty { all.filter { want in own[it.pkg].orEmpty() } }
+            .ifEmpty { all.filter { want in it.label.lowercase() } }
         if (hits.isEmpty()) return byPackage(app, want)
-        val pkg = hits.firstOrNull { Gate.offLimits(it.value) == null }?.value
-            ?: return Gate.offLimits(hits[0].value) ?: Gate.OFF_LIMITS
-        return launch(pkg, fresh) ?: "error: no app matching \"$app\"; run `phone apps`"
+        val hit = hits.firstOrNull { Gate.offLimits(it.pkg) == null }
+            ?: return Gate.offLimits(hits[0].pkg) ?: Gate.OFF_LIMITS
+        // A name opens that launcher entry: the package's own launch intent opens Phone for "Contacts" on the Oppo.
+        val byName = hit.pkg.lowercase() != want
+        return (if (byName) launchEntry(hit, fresh) else null) ?: launch(hit.pkg, fresh) ?: "error: no app matching \"$app\"; run `phone apps`"
     }
+
+    private fun launchEntry(a: Launchable, fresh: Boolean): String? = runCatching {
+        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(a.pkg, a.activity)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or if (fresh) Intent.FLAG_ACTIVITY_CLEAR_TASK else 0))
+        "opened ${a.pkg}"
+    }.getOrNull()
 
     // Fresh clears the app's task, as `phone chat` does, so a chat app opens on its list instead of the last chat.
     private fun launch(pkg: String, fresh: Boolean = false): String? {

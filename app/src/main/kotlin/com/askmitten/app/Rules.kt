@@ -98,12 +98,9 @@ object Rules {
         if (app.equals("any", true)) return "any" to "*"
         // NotifReader never reads either Mitten's notifications, so a rule on one could never fire.
         if ('.' in app && ' ' !in app && runCatching { ctx.packageManager.getPackageInfo(app, 0) }.isSuccess) return if (Gate.mitten(app)) null else app to app
-        val pm = ctx.packageManager
-        val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-            .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
-            .filter { !Gate.mitten(it.second) }
-        return apps.filter { it.first.equals(app, true) }.singleOrNull()
-            ?: apps.filter { it.first.contains(app, true) }.singleOrNull()
+        val apps = MittenService.appNames(ctx.packageManager).filter { !Gate.mitten(it.second) }
+        return apps.filter { it.first.equals(app, true) }.distinctBy { it.second }.singleOrNull()
+            ?: apps.filter { it.first.contains(app, true) }.distinctBy { it.second }.singleOrNull()
     }
 
     // Why a rule can't be saved, or null; checked before any question so the user never answers for a rule that would fail.

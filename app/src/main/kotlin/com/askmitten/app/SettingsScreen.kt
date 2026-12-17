@@ -289,10 +289,10 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
     private fun speakRow(): View {
         val toggle = Toggle(c).apply {
             set(Prefs.speakAnswers(c))
-            contentDescription = "speak answers"
+            contentDescription = "talk out loud"
             onChange = { Prefs.setSpeakAnswers(c, it) }
         }
-        return c.groupRow(null, "speak answers", "read my answers out loud, unless the phone is on silent", Look.soft, toggle)
+        return c.groupRow(null, "talk out loud", "i read my questions and answers out loud and listen for your reply, unless the phone is on silent", Look.soft, toggle)
     }
 
     private fun tabRow(): View {

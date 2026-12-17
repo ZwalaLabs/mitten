@@ -383,6 +383,8 @@ class MittenActivity : Activity() {
 
         fun openRun(ctx: Context, id: String): Intent = open(ctx, Page.RUN).putExtra(EXTRA_RUN, id)
 
+        fun visible() = shown?.get() != null
+
         // Told by the sheet rather than read from window focus, which a ColorOS system window can hold while the sheet is up.
         fun covered() {
             shown?.get()?.let { a -> a.runOnUiThread { (a.current as? HomeScreen)?.covered(true) } }

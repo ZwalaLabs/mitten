@@ -47,6 +47,13 @@ object Agent {
     const val ID_UNLOCK = 4
     private const val ID_LOOK = 5
     private const val ID_SENDING = 12
+    private const val ID_TURN = 13
+    // Long enough to finish most steps undisturbed; three reminders in a five-minute hand-off.
+    private const val TURN_REMIND_MS = 90_000L
+    private const val TURN_SAID_MS = 10_000L
+    private const val KEYBOARD_BUSY = "heads-up: a keyboard is open"
+    private const val ACTION_TURN = "com.askmitten.app.TURN"
+    const val CONTINUE = "continue"
     // One notice per schedule: ids from here up are taken by missed-schedule notices.
     const val ID_MISSED = 1000
     // A saved task's last outcome when it was handed back, so a payment it left for the user doesn't read as done.
@@ -130,7 +137,8 @@ object Agent {
     var handedBack: String? = null
         private set
     private var handOver: String? = null
-    private val YOUR_TURN = Regex("^\\s*your turn\\b", RegexOption.IGNORE_CASE)
+    // Small models often put a status sentence first ("The camera is open. Your turn: …"), so a sentence or line may come before it.
+    private val YOUR_TURN = Regex("(?:^|\\n|[.!?]\\s)\\s*your turn\\b", RegexOption.IGNORE_CASE)
 
     @Volatile
     var question = ""
@@ -145,10 +153,26 @@ object Agent {
     var choices: List<Pair<String, String>> = emptyList()
         private set
 
+    // The step the run handed to the user and is waiting on (`phone wait "STEP"`), or null.
+    @Volatile
+    var turn: String? = null
+        private set
+
+    @Volatile
+    private var turnWait: Pending? = null
+
     // The sheet's title for the open question, when "can i go ahead?" doesn't fit it.
     @Volatile
     var title: String? = null
         private set
+
+    // The open question is `phone ask --pick`: its choices are the options, and none of them is a no.
+    @Volatile
+    var picking = false
+        private set
+
+    const val PICK = "pick:"
+    const val PICK_HEADING = "Mitten has a question"
 
     @Volatile
     var onChange: (() -> Unit)? = null
@@ -497,22 +521,42 @@ object Agent {
     }
 
     // The memory check for a fact the agent wants saved without asking; null as for checkCall. Only a task the user started saves.
-    fun checkMemory(ctx: Context, fact: String, old: String?): Changes.Verdict? {
-        if (!running || halted()) return null
+    // The check takes about a second (852-1,206 ms on the emulator, 2026-12-17), so it runs beside the agent's next steps, and the run's end
+    // waits for it so its line is in the answer.
+    private val memoryChecks = java.util.concurrent.CopyOnWriteArrayList<java.util.concurrent.Future<*>>()
+
+    fun checkMemoryLater(ctx: Context, fact: String, old: String?, then: (Changes.Verdict?) -> Unit) {
         val words = userWords
         val src = source
-        return await(java.util.concurrent.FutureTask { Changes.judgeMemory(ctx, fact, old, words, src) }, "mitten-memory")
+        val f = java.util.concurrent.FutureTask { then(if (!running || halted()) null else Changes.judgeMemory(ctx, fact, old, words, src)) }
+        memoryChecks += f
+        kotlin.concurrent.thread(name = "mitten-memory", isDaemon = true) { f.run() }
     }
+
+    fun awaitMemoryChecks(ms: Long) {
+        val until = SystemClock.elapsedRealtime() + ms
+        for (f in memoryChecks) {
+            val left = until - SystemClock.elapsedRealtime()
+            if (left <= 0 || halted()) break
+            runCatching { f.get(left, TimeUnit.MILLISECONDS) }
+        }
+        memoryChecks.clear()
+    }
+
+    fun current(run: Int) = running && run == runId && !halted()
 
     // Facts saved this run without asking; the run's result names them, so a save is never out of the user's sight.
     @Volatile
     private var rememberedNow: List<String> = emptyList()
+    @Volatile
+    private var forgotForRoom = false
 
     @Synchronized
-    fun remembered(ctx: Context, text: String, old: String?, run: Int) {
+    fun remembered(ctx: Context, text: String, old: String?, run: Int, room: Boolean = false) {
         if (!running || run != runId) return
-        rememberedNow = rememberedNow + Wording.remembered(text, old)
-        logId?.let { Runs.step(ctx.applicationContext, it, "remembered: $text" + (old?.let { o -> " (instead of $o)" } ?: "")) }
+        rememberedNow = rememberedNow + Wording.remembered(text, old, room)
+        if (room && old != null) forgotForRoom = true
+        logId?.let { Runs.step(ctx.applicationContext, it, "remembered: $text" + (old?.let { o -> if (room) " (forgot $o to make room)" else " (instead of $o)" } ?: "")) }
         onChange?.invoke()
     }
 
@@ -649,7 +693,12 @@ object Agent {
         private set
 
     // The words the recipient check reads: the user's in a task they started, else the saved task's with a rule's notifications.
-    val judgeWords: String get() = if (source == RunSource.USER) userWords else savedWords
+    val judgeWords: String get() = (if (source == RunSource.USER) userWords else savedWords) + picks
+
+    // The run's `phone ask --pick` answers, each worded as Mitten's question and the user's choice: the agent wrote the options,
+    // so they sit beside the user's words for the checks rather than in them.
+    @Volatile
+    private var picks = ""
 
     @Volatile
     private var savedWords = ""
@@ -667,6 +716,15 @@ object Agent {
     fun passRecipient(chat: String, who: String) {
         if (running) recipientOk.add("$chat\u0000$who")
     }
+
+    // Chats `phone chat` opened by a number from neither, keyed by Gate.chatKey: a send there needs the user's yes.
+    private val strangerChats: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    fun strangerChat(chat: String) {
+        if (running) strangerChats.add(chat)
+    }
+
+    fun isStrangerChat(chat: String) = running && chat in strangerChats
 
     // The words the latest reply judgement read, so a send can tell when the user has added some since.
     fun replyJudgedOn(): String? = replyJudge?.first
@@ -1526,12 +1584,15 @@ object Agent {
             recipientJudge = java.util.concurrent.FutureTask<Sends.Reply?> { Sends.replyTo(ctx, words, source) }.also { kotlin.concurrent.thread(name = "mitten-recipient-judge", isDaemon = true) { it.run() } }
         }
         approved = emptyList()
+        picks = ""
         callNotes = emptyList()
         declinedCalls = emptySet()
         listed = emptyMap()
         heldSends = emptyList()
         rememberedNow = emptyList()
+        memoryChecks.clear()
         recipientOk.clear()
+        strangerChats.clear()
         checked = emptyList()
         checkedFor = ""
         refusedChange = null
@@ -1599,7 +1660,9 @@ object Agent {
         val kept = heldSends.takeIf { it.isNotEmpty() }?.let { "\n" + Wording.heldBack(it) }.orEmpty()
         heldSends = emptyList()
         val noted = rememberedNow.joinToString("") { "\n$it" }
+        val keptAloud = rememberedNow.takeIf { it.isNotEmpty() }?.let { Wording.rememberedAloud(it.size, forgotForRoom) }
         rememberedNow = emptyList()
+        forgotForRoom = false
         val text = Memory.maskSeen(said, HashMap(seenCodes)) + (held?.let { "\n$it" } ?: "") + kept + noted
         lastDraft = when {
             // Any other answer shown since the draft's question ends it: "send it" after a rule's "reply to Amara ready" isn't about it.
@@ -1639,6 +1702,9 @@ object Agent {
         logId?.let { if (retry) retries[it] = again }
         stopped = false
         pending?.slot?.offer("the task has ended")
+        turnWait?.slot?.offer("the task has ended")
+        turnWait = null
+        this.turn = null
         // A question can outlive its asker (a rebind of the service ends the wait), and must never outlive the run.
         settle(ctx, null)
         result = RunLog.plain(text).ifBlank { "(no answer)" }
@@ -1647,6 +1713,7 @@ object Agent {
         onChange?.invoke()
         manager(ctx).cancel(ID_RUN)
         manager(ctx).cancel(ID_ASK)
+        manager(ctx).cancel(ID_TURN)
         // An agent that ends its own run early must not keep acting after the stop button is gone.
         kill(ctx, id)
         // Right after a call tap the call may still be starting: the answer waits to see, and shows only if it doesn't go live.
@@ -1676,7 +1743,7 @@ object Agent {
             heldAloud += Kept(o, result, now, nid)
             Log.i("mitten", "answer of run $runId kept to read at the next unlock")
         }
-        if (quiet == null) Speaker.say(ctx, result, whole, lead = chime) {
+        if (quiet == null) Speaker.say(ctx, result, whole, lead = chime, after = keptAloud) {
             unhush(ctx)
             next(ctx)
             Rules.ended(ctx, null)
@@ -1709,6 +1776,8 @@ object Agent {
                         rise()
                     }
                 }, LIVE_WAIT_MS - (SystemClock.elapsedRealtime() - tappedAt))
+                // Left with a step of their own, the user may be typing it; the answer waits in its notification.
+                turn != null && MittenService.keyboardShown() -> Log.i("mitten", "answer of run $run: no sheet, a keyboard is open at the step left for the user")
                 else -> {
                     Log.i("mitten", "answer of run $run: the sheet rises")
                     rise()
@@ -1931,7 +2000,7 @@ object Agent {
             !pm.isInteractive -> "heads-up: the screen is off"
             km.isKeyguardLocked -> "heads-up: the phone is locked"
             inCall(ctx) -> "heads-up: a call (audio mode $mode)"
-            MittenService.keyboardShown() -> "heads-up: a keyboard is open"
+            MittenService.keyboardShown() -> KEYBOARD_BUSY
             else -> null
         }
     }
@@ -1970,6 +2039,7 @@ object Agent {
         kill(ctx)
         manager(ctx).cancel(ID_RUN)
         manager(ctx).cancel(ID_ASK)
+        manager(ctx).cancel(ID_TURN)
     }
 
     // Whether the current or last run is the in-app loop rather than pi in Termux.
@@ -2014,7 +2084,7 @@ object Agent {
     var answeredAt = 0L
 
     fun ask(ctx: Context, asked: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null, kind: String = "ask", approves: Boolean = false, heading: String = "Mitten needs your OK", refuses: Boolean = true): String = synchronized(askLock) {
-        val question = Memory.maskSeen(asked, HashMap(seenCodes))
+        val question = mask(asked)
         var log: String? = null
         val p = synchronized(this) {
             if (halted()) return "stopped by the user"
@@ -2024,18 +2094,22 @@ object Agent {
                 pending = it
                 waiting = true
                 this.question = question
-                this.choices = choices
+                // A pick's options are the agent's words, so they are masked as its question is.
+                this.choices = if (kind == "pick") choices.map { it.first to mask(it.second) } else choices
                 this.title = title
+                picking = kind == "pick"
                 askedAt = System.currentTimeMillis()
             }
         }
         onChange?.invoke()
         show(ctx)
+        val pick = kind == "pick"
+        // A pick lists its options, so the shade says what the choice is before the sheet opens.
         post(
-            ctx, ID_ASK, CHANNEL_ASK, heading, question, ongoing = true,
+            ctx, ID_ASK, CHANNEL_ASK, heading, if (pick) question + this.choices.withIndex().joinToString("") { "\n${it.index + 1}. ${it.value.second}" } else question, ongoing = true,
             actions = listOf(
                 "Look" to look(ctx),
-                (if (choices.isEmpty()) "No" else "Cancel") to broadcast(ctx, ACTION_ANSWER, "denied", 2, p.id),
+                (if (pick) "None of these" else if (choices.isEmpty()) "No" else "Cancel") to broadcast(ctx, ACTION_ANSWER, "denied", 2, p.id),
             ),
         )
         val waitFrom = SystemClock.elapsedRealtime()
@@ -2054,8 +2128,8 @@ object Agent {
         if (answer != "the question was cancelled" && !answer.startsWith("no answer")) answeredAt = SystemClock.elapsedRealtime()
         val said = when (answer) {
             "approved" -> "you said yes"
-            "denied" -> if (choices.isEmpty()) "you said no" else "you said cancel"
-            else -> choices.firstOrNull { it.first == answer }?.let { "you said ${it.second}" } ?: answer
+            "denied" -> if (pick) "you picked none of these" else if (choices.isEmpty()) "you said no" else "you said cancel"
+            else -> choices.firstOrNull { it.first == answer }?.let { if (pick) "you picked ${mask(it.second)}" else "you said ${it.second}" } ?: answer
         }
         val q = question.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && it != "Allow?" }.joinToString(" · ")
         // A run that ended while this waited may already have started the next one, which must not get this answer.
@@ -2077,6 +2151,130 @@ object Agent {
         }
     }
 
+    // Holds the run while the user does a step only they may do, with the screen left as it is. Returns CONTINUE once they
+    // tap Continue, or why it ended: stopped, the run ended, or no answer within timeoutSeconds.
+    fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int): String {
+        val step = Memory.maskSeen(raw, HashMap(seenCodes))
+        val log: String?
+        val p = synchronized(this) {
+            if (halted()) return "stopped by the user"
+            if (!running || runId != run) return "the task has ended"
+            log = logId
+            Pending(askIds.incrementAndGet()).also {
+                turnWait = it
+                turn = step
+            }
+        }
+        // The step is in the app under the sheet, so the sheet makes way and Continue waits in the notification and the sheet.
+        // When the notification can't pop up (notifications off, Do Not Disturb), the sheet stays up instead, as for a question.
+        val alerts = alerts(ctx)
+        if (alerts) sheet?.close?.invoke() else show(ctx)
+        onChange?.invoke()
+        // One time for the whole hand-off, so a reminder updates its notification rather than reading as a new one.
+        val posted = System.currentTimeMillis()
+        postTurn(ctx, step, p, posted)
+        log?.let { Runs.step(ctx, it, "your turn: ${step.take(160)}", asked = true) }
+        note("waiting for you", log = false)
+        lastTurnSaid = 0L
+        sayTurn(ctx)
+        val from = SystemClock.elapsedRealtime()
+        val until = from + timeoutSeconds * 1000
+        var remindAt = from + TURN_REMIND_MS
+        // A keyboard the agent left open isn't the user typing.
+        val keysAtStart = MittenService.keyboardShown()
+        var answer: String? = null
+        try {
+            while (answer == null) {
+                val now = SystemClock.elapsedRealtime()
+                val left = until - now
+                answer = when {
+                    halted() -> "stopped by the user"
+                    !running || runId != run -> "the task has ended"
+                    left <= 0 -> "no answer within $timeoutSeconds seconds"
+                    else -> p.slot.poll(minOf(left, 1000L), TimeUnit.MILLISECONDS)
+                }
+                // A heads-up is gone in seconds and the prompt is said once, so someone slow, or who can't read, is shown and told
+                // again where Continue is; never while they type, which is likely their step.
+                if (answer == null && now >= remindAt && busy(ctx).let { it == null || keysAtStart && it == KEYBOARD_BUSY }) {
+                    remindAt = now + TURN_REMIND_MS
+                    if (alerts) postTurn(ctx, step, p, posted) else show(ctx)
+                    sayTurn(ctx)
+                }
+                // The wait is the agent's, not a hang, so the watchdog leaves it alone.
+                beat()
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            answer = "the task has ended"
+        } finally {
+            synchronized(this) {
+                if (turnWait === p) {
+                    turnWait = null
+                    turn = null
+                }
+            }
+            manager(ctx).cancel(ID_TURN)
+            onChange?.invoke()
+        }
+        val a = answer ?: "the task has ended"
+        Analytics.approval("turn", a, SystemClock.elapsedRealtime() - from)
+        // Their own step is done or given up, so what was still being said about it would only talk over what comes next.
+        if (a == CONTINUE || a.startsWith("stopped")) Speaker.stop(ctx)
+        if (a == CONTINUE && synchronized(this) { running && runId == run }) {
+            answeredAt = SystemClock.elapsedRealtime()
+            log?.let { Runs.step(ctx, it, "you tapped continue", asked = true) }
+            note("carrying on", log = false)
+        }
+        return a
+    }
+
+    // Whether a notification on the question channel can pop up now.
+    private fun alerts(ctx: Context): Boolean {
+        val m = manager(ctx)
+        return m.areNotificationsEnabled() && (m.getNotificationChannel(CHANNEL_ASK)?.importance ?: NotificationManager.IMPORTANCE_HIGH) >= NotificationManager.IMPORTANCE_HIGH &&
+            m.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
+    }
+
+    private fun postTurn(ctx: Context, step: String, p: Pending, posted: Long) {
+        val shown = step.replaceFirstChar { it.uppercase() }
+        val cont = Notification.Action.Builder(null, "Continue", broadcast(ctx, ACTION_TURN, CONTINUE, ID_TURN, p.id))
+            .apply { if (android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) }.build()
+        val stop = Notification.Action.Builder(null, "Stop", broadcast(ctx, ACTION_STOP, null, 0)).build()
+        val public = Notification.Builder(ctx, CHANNEL_ASK).setSmallIcon(R.drawable.ic_pebble_small).setColor(Look.accent)
+            .setContentTitle(TURN).setContentText("Unlock to see more").setWhen(posted).addAction(cont).addAction(stop).build()
+        val n = Notification.Builder(ctx, CHANNEL_ASK).setSmallIcon(R.drawable.ic_pebble_small).setColor(Look.accent)
+            .setContentTitle(TURN).setContentText("$shown. Then tap Continue.").setStyle(Notification.BigTextStyle().bigText("$shown. Then tap Continue."))
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public).setOngoing(true).setWhen(posted)
+            .setContentIntent(PendingIntent.getActivity(ctx, ID_TURN, Intent(ctx, AskActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .addAction(cont).addAction(stop).build()
+        manager(ctx).notify(ID_TURN, n)
+    }
+
+    @Volatile
+    private var lastTurnSaid = 0L
+
+    // Someone who can't read hears the step; spoken only where the run's answer would be, and not twice in a row when the sheet
+    // that opens for it says it too.
+    fun sayTurn(ctx: Context) {
+        val step = turn ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastTurnSaid < TURN_SAID_MS) return
+        val voiced = Features.SPEECH && (aloud || (watched && Prefs.speakAnswers(ctx)))
+        Speaker.quiet(ctx, voiced, alone(), woken)?.let {
+            Log.i("mitten", "your turn not said aloud, $it")
+            return
+        }
+        lastTurnSaid = now
+        Log.i("mitten", "your turn said aloud")
+        Speaker.say(ctx, "your turn. $step. then tap continue.")
+    }
+
+    // From the sheet's Continue and the notification's; only a tap well clear of the agent's own input counts.
+    fun carryOn() {
+        if (tooSoon()) return
+        turnWait?.slot?.offer(CONTINUE)
+    }
+
     // Never clears a newer asker's question; with none pending it still clears a leftover one.
     private fun settle(ctx: Context, p: Pending?) = synchronized(this) {
         if (p != null && pending != null && pending !== p) return@synchronized
@@ -2084,8 +2282,22 @@ object Agent {
         waiting = false
         choices = emptyList()
         title = null
+        picking = false
         manager(ctx).cancel(ID_ASK)
     }
+
+    // The checks at the steps after a pick (a send, a call, a change) read it among the questions the user answered.
+    fun picked(run: Int, question: String, option: String) = synchronized(this) {
+        if (!running || runId != run) return@synchronized
+        val line = "Mitten asked ${Changes.quoted(mask(question))} and the user picked ${Changes.quoted(mask(option))}"
+        picks += "\n$line"
+        approved = approved + line
+    }
+
+    fun mask(text: String) = Memory.maskSeen(text, HashMap(seenCodes))
+
+    // Why a question isn't read aloud, or null to read it: the answer's rules, for this run's own audience.
+    fun questionQuiet(ctx: Context) = Speaker.quiet(ctx, asked = true, alone = alone(), woken = woken)
 
     // Yes is never one tap in the shade: "Look" opens the sheet, where it takes the slide.
     private fun look(ctx: Context): PendingIntent = PendingIntent.getActivity(
@@ -2277,6 +2489,9 @@ object Agent {
                     forget(ctx, null)
                 }
                 ACTION_DONT_READ -> forget(ctx, intent.getIntExtra("ask", -1))
+                // A tap on an older hand-off's notification carries that hand-off's id and is ignored.
+                // Before Android 12 the notification's Continue works on the lock screen, where the run can't go on.
+                ACTION_TURN -> if (turnWait?.id == intent.getIntExtra("ask", -1) && !ctx.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) carryOn()
                 ACTION_HANG_UP -> MittenService.hangUpCall(ctx)
                 // Notifications can only say no; yes takes the slide in the sheet.
                 ACTION_RULE -> decide(ctx, intent.getIntExtra("rule", -1), false)

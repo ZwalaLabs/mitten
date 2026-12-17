@@ -46,10 +46,12 @@ object Media {
         return "${Skills.label(ctx, c.packageName)}: ${state(c)}" + (t?.let { " “$it”" } ?: "") + (by?.let { " by $it" } ?: "")
     }
 
-    fun now(ctx: Context): String {
+    // read runs only when a title or artist comes back: until then no one else's words reached the run, so its links stay unchecked.
+    fun now(ctx: Context, read: () -> Unit): String {
         val all = sessions(ctx) ?: return blind(ctx)
         val active = all.filter { it.playbackState != null || it.metadata != null }
         if (active.isEmpty()) return if (music(ctx)) "something is playing, but no app says what" else "nothing is playing"
+        read()
         return active.joinToString("\n") { line(ctx, it) }
     }
 
@@ -62,7 +64,11 @@ object Media {
         val c = when (w) {
             "play" -> live ?: all.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PAUSED } ?: all.firstOrNull()
             else -> live ?: all.firstOrNull()
-        } ?: return if (w == "play") "error: no app has anything to play; open the app and start it there" else "nothing is playing"
+        } ?: return when (w) {
+            "play" -> "error: no app has anything to play; open the app and start it there"
+            "pause" -> "error: nothing is playing, so there is nothing to pause"
+            else -> "error: nothing is playing, so there is nothing to skip"
+        }
         val app = Skills.label(ctx, c.packageName)
         if (w == "pause" && !playing(c)) return "already ${state(c)}: ${line(ctx, c)}"
         if (w == "play" && playing(c)) return "already playing: ${line(ctx, c)}"

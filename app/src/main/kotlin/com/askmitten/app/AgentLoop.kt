@@ -24,6 +24,8 @@ import kotlin.concurrent.thread
 // router, append the results, repeat. One plain thread per run inside this process; Stop closes the requests it waits on.
 object AgentLoop {
     const val TAG = "mitten-loop"
+    // Two tries of the memory check at about a second each.
+    private const val MEMORY_WAIT_MS = 3_000L
     private const val MAX_FORMAT = 3
     // Half the proxy's daily allowance per install (DAILY_CAP_USD 0.5), so one runaway routine leaves room for the user's own tasks;
     // the costliest of 707 eval runs spent $0.016.
@@ -49,8 +51,12 @@ object AgentLoop {
     private const val QUIET_MS = 6_000L
     // A body that takes this long to hand over means the uplink is the bottleneck, which a spare would only split.
     private const val SLOW_WRITE_MS = 1_000L
+    // The instant pick's own deadline, and a little more for its thread.
+    private const val INSTANT_WAIT_MS = 4500L
+    private val SWITCH_READS = setOf("/media", "/torch", "/dnd", "/dark")
     private val READS = setOf("/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
-    // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s, a batch 60 s, the rest 30 s.
+    // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s, a hand-off to the user (its
+    // 5 minutes and a screen read) 330 s, a batch 60 s, the rest 30 s.
     private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/call", "/search", "/look")
     private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply"
     // What every asking command except phone ask prints when the user says no or doesn't answer.
@@ -223,33 +229,47 @@ object AgentLoop {
     }
 
     // Ends the run unless the user added words meanwhile; Agent.follow takes the same lock, so none can slip in unread.
-    private fun finish(ctx: Context, r: Run, text: String, failed: Boolean, say: Boolean = false, why: String? = null): Boolean = synchronized(Agent) {
-        if (r.added.isNotEmpty()) return false
-        end(ctx, r, text, failed, say, why)
-        true
+    private fun finish(ctx: Context, r: Run, text: String, failed: Boolean, say: Boolean = false, why: String? = null): Boolean {
+        // Outside the lock: it reads windows, Mitten's own included, whose answer needs the main thread, which may be waiting
+        // on this lock; that waited out Android's 5 s accessibility timeout before the answer showed.
+        val offered = r.added.isEmpty() && offerDraft(r, failed)
+        return synchronized(Agent) {
+            if (r.added.isNotEmpty()) return false
+            end(ctx, r, text, failed, say, why, offered)
+            true
+        }
+    }
+
+    private fun offerDraft(r: Run, failed: Boolean): Boolean {
+        if (!failed && r.source == RunSource.USER) MittenService.offerDraft()
+        return true
     }
 
     private fun loop(ctx: Context, r: Run) {
         val ep = Endpoint.load(ctx)
+        val instant = startInstant(ctx, r)
         val t0 = SystemClock.elapsedRealtime()
         // Started first, so the reply judge runs while the rest of the prompt is built.
         val offer = runCatching { NotifReply.offer(ctx, Agent.task) }.getOrNull()
         // Matched on the user's own words: a rule's prompt also quotes other people's.
+        Skills.fresh()
         val on = Skills.on(ctx)
         val draft = Agent.draft
         val cards = Skills.upFront(ctx, Agent.task, on).let { c ->
             val card = draft?.let { d -> on.firstOrNull { it.second == d.pkg }?.first }
             if (card == null || c.any { it.name == card.name }) c else c + card
         }
-        val system = Chat.system(Skills.brief(ctx, inApp = true, on = on))
+        val system = Chat.system(Skills.brief(ctx, inApp = true))
         val replyHint = offer?.let { runCatching { it() }.getOrNull() }
         val note = draft?.let { d ->
             val yes = Agent.draftVerdict()
             if (yes == null && d.asked != null) Log.i(TAG, "opening built before the draft check answered")
             draftNote(d, Skills.label(ctx, d.pkg), yes)
         }
-        val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, note, replyHint, Prefs.speakAnswers(ctx))))
-        Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + (if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "") + cards.joinToString("") { ", card ${it.name}" } + if (replyHint != null) ", reply offered" else "")
+        val tu = SystemClock.elapsedRealtime()
+        val under = if (r.source == RunSource.USER) MittenService.under() else null
+        val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, note, replyHint, Prefs.speakAnswers(ctx), under)))
+        Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + (if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "") + cards.joinToString("") { ", card ${it.name}" } + (if (replyHint != null) ", reply offered" else "") + if (under != null) ", screen carried in ${SystemClock.elapsedRealtime() - tu} ms" else "")
         var format = 0
         val compactBytes = mark(ctx, r, "compact-kb")?.times(1024) ?: COMPACT_BYTES
         val longRunMs = mark(ctx, r, "long-s")?.times(1000L) ?: LONG_RUN_MS
@@ -350,7 +370,7 @@ object AgentLoop {
                 r.bytes = 0
             }
             added(r, messages)
-            val reply = ask(ctx, ep, r, messages, turn)
+            val reply = if (turn == 1 && instant != null) first(ctx, ep, r, messages, instant) ?: return else ask(ctx, ep, r, messages, turn)
             if (r.spent > MAX_UNWATCHED_USD && (Agent.alone() || ignored > 0)) {
                 Log.i(TAG, "run ${r.id}: stopped, unwatched spend passed \$$MAX_UNWATCHED_USD")
                 return stop("I stopped this task: it had used $" + "%.2f".format(Locale.ROOT, r.spent) + " of AI model time, more than a task should.", "spend")
@@ -378,6 +398,8 @@ object AgentLoop {
             var refused = false
             var reopened = false
             var held: String? = null
+            // The model wrote any phone done in this reply before seeing the results above it.
+            var unchecked = false
             for (call in reply.calls) {
                 check(r)
                 if (held != null) {
@@ -406,6 +428,10 @@ object AgentLoop {
                 val c = parsed as PhoneCommand.Call
                 Analytics.tool(verb(c))
                 val ends = ending(c, declined != null)
+                if (c is PhoneCommand.Call.Done && unchecked) {
+                    result(call, NOT_RUN_UNCHECKED)
+                    continue
+                }
                 if (ends != null) {
                     val said = (if (c is PhoneCommand.Call.Fail) c.text else (c as PhoneCommand.Call.Done).text).ifBlank { reply.text }
                     val text = (if (ends) said.trim() else answer(said, acted)).ifEmpty { if (ends) "I couldn't do it." else declined ?: "Done." }
@@ -440,9 +466,10 @@ object AgentLoop {
                 r.steps += Step(call, t0, t1, out.startsWith("error:"))
                 check(r)
                 SCREEN_APP.find(out)?.let { pkg = it.groupValues[1] }
+                if (!reads(c)) unchecked = !confirms(c, out)
                 val sign = when {
                     out.startsWith(MittenService.TYPING) -> null
-                    c is PhoneCommand.Call.Wait || c is PhoneCommand.Call.Route && c.path == "/wait" -> stuck.waited(out)
+                    c is PhoneCommand.Call.Wait || c is PhoneCommand.Call.Route && (c.path == "/wait" || c.path == "/turn") -> stuck.waited(out)
                     reads(c) -> stuck.read(out)
                     c is PhoneCommand.Call.Route -> {
                         actions++
@@ -471,6 +498,8 @@ object AgentLoop {
                 if (no) declined = if (unanswered(out)) UNANSWERED_END else DECLINED_END
                 messages.put(Chat.tool(call.id, out + note + if (no) "\n\n$DECLINED" else ""))
                 if (c is PhoneCommand.Call.Route && (c.path == "/ask" && out.trim() != "approved" || no)) refused = true
+                // The rest of this reply was planned before the user's own step changed the screen.
+                if (c is PhoneCommand.Call.Route && c.path == "/turn" && out.startsWith("continue:") && held == null) held = NOT_RUN_TURN
             }
         }
     }
@@ -486,6 +515,15 @@ object AgentLoop {
 
     private const val NOT_RUN_DONE = "error: not run: read Mitten's note on your phone done first"
     private const val NOT_RUN_NOTE = "error: not run: read Mitten's note first"
+    private const val NOT_RUN_UNCHECKED = "error: not run: the step before it in this reply isn't its own confirmation; read its result, then end"
+
+    // Steps whose printed result is read back from the system, so a phone done in the same reply may stand on it.
+    private val CONFIRMS = setOf("/volume", "/media", "/torch", "/dnd", "/dark", "/once", "/every", "/when")
+    private const val CONFIRMATION_LINE = "This line is the confirmation"
+
+    fun confirms(c: PhoneCommand.Call, out: String): Boolean = c is PhoneCommand.Call.Route && !out.startsWith("error:") &&
+        (c.path in CONFIRMS && c.pairs.isNotEmpty() && (c.path != "/dark" || out.startsWith("dark theme:")) || CONFIRMATION_LINE in out)
+    private const val NOT_RUN_TURN = "error: not run: the screen changed while it was the user's turn; read it and decide again"
     private const val SKIP = "skip"
     private const val GO_ON = "go"
     private const val STUCK_HEADING = "Mitten is stuck"
@@ -771,7 +809,7 @@ object AgentLoop {
     fun stopsAfterNo(c: PhoneCommand.Call) = c is PhoneCommand.Call.Route && !reads(c) && c.path != "/wait"
 
     // Bare `phone media` only says what is playing; with a word it pauses or skips.
-    private fun reads(c: PhoneCommand.Call) = c is PhoneCommand.Call.Route && (c.path in READS || c.path == "/media" && c.pairs.isEmpty())
+    private fun reads(c: PhoneCommand.Call) = c is PhoneCommand.Call.Route && (c.path in READS || c.path in SWITCH_READS && c.pairs.isEmpty())
 
     private fun check(r: Run) {
         if (r.cancelled) throw Cancelled()
@@ -873,12 +911,13 @@ object AgentLoop {
     }
 
     // The time and the cards go in the user message and earlier turns are never edited: hosts cache by prefix.
-    private fun opening(task: String, cards: List<Skills.Skill>, draft: String? = null, reply: String? = null, spoken: Boolean = true): String {
+    private fun opening(task: String, cards: List<Skills.Skill>, draft: String? = null, reply: String? = null, spoken: Boolean = true, screen: String? = null): String {
         val now = SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH).format(Date())
         // Small models skip phone fail and phone done --say when they are only in the brief, so the task message repeats them.
         return "Task: $task\n\nOn the phone it is now $now (${TimeZone.getDefault().id}).\n\n" + draft.orEmpty() +
             cards.joinToString("") { "Mitten already ran `phone skill ${it.name}` for you:\n\n${it.card()}\n\n---\n\n" } +
             (reply?.let { "$it\n\n" } ?: "") +
+            (screen?.let { "The screen the user asked from, under the sheet, as phone screen prints it (its numbers work):\n\n$it\n\n---\n\n" } ?: "") +
             "If you can't do the task, end with phone fail \"…\" instead of a plain reply." +
             (if (!Features.SPEECH) "" else if (spoken) " If the user's own task asks you to read something to them, what someone wrote, or to say the answer aloud, end with phone done --say \"…\" and the words themselves."
             // --say speaks even with spoken answers off, so then only words that ask to hear it earn it.
@@ -911,7 +950,7 @@ object AgentLoop {
     }
 
     private fun run(r: Run, c: PhoneCommand.Call): String = when (c) {
-        is PhoneCommand.Call.Route -> timed(r, c.path, if (c.path in SLOW) 200 else if (c.path == "/do") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
+        is PhoneCommand.Call.Route -> timed(r, c.path, if (c.path == "/turn") 330 else if (c.path in SLOW) 200 else if (c.path == "/do") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
         is PhoneCommand.Call.Help -> PhoneCommand.help(c.topic)
         is PhoneCommand.Call.Plan -> {
             r.plan = c.items
@@ -951,6 +990,51 @@ object AgentLoop {
         val head = MAX_RESULT * 3 / 4
         val tail = MAX_RESULT - head
         return s.take(head) + "\n… (${s.length - MAX_RESULT} characters cut) …\n" + s.takeLast(tail)
+    }
+
+    private fun startInstant(ctx: Context, r: Run): java.util.concurrent.FutureTask<Instant.Pick?>? {
+        if (mark(ctx, r, "instant") == 0) return null
+        Instant.take(r.task)?.let {
+            Log.i(TAG, "run ${r.id}: instant pick started while the user spoke")
+            return it
+        }
+        val f = java.util.concurrent.FutureTask {
+            runCatching { Instant.pick(ctx, r.task, r.source) }.onFailure { if (it !is Cancelled) Log.w(TAG, "instant: ${brief(it)}") }.getOrNull()
+        }
+        Thread(f, "mitten-instant").start()
+        return f
+    }
+
+    // Turn 1 races the instant pick, whose actions alone it waits for: a pick whose result confirms itself ends the run with
+    // its reply; one that doesn't goes to the model with what it printed; none lets turn 1 go on as if nothing happened.
+    private fun first(ctx: Context, ep: Endpoint.Config, r: Run, messages: JSONArray, instant: java.util.concurrent.FutureTask<Instant.Pick?>): Chat.Reply? {
+        val copy = JSONArray(messages.toString())
+        val turn1 = java.util.concurrent.FutureTask { ask(ctx, ep, r, copy, 1) }
+        Thread(turn1, "mitten-turn1").start()
+        val pick = try {
+            instant.get(INSTANT_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            null
+        }
+        val c = pick?.let { runCatching { PhoneCommand.parse(it.command) }.getOrNull() }
+        if (pick == null || c == null) return try {
+            turn1.get()
+        } catch (e: java.util.concurrent.ExecutionException) {
+            throw e.cause ?: e
+        }
+        check(r)
+        val t0 = SystemClock.elapsedRealtime()
+        val out = clip(run(r, c))
+        val t1 = SystemClock.elapsedRealtime()
+        Agent.beat()
+        Analytics.tool(verb(c))
+        Log.i(TAG, "tool ${t1 - t0} ms: instant " + if (debug) pick.command.take(120) else verb(c))
+        r.steps += Step(Chat.ToolCall("instant", "phone", JSONObject().put("command", pick.command).toString()), t0, t1, out.startsWith("error:"))
+        if (confirms(c, out) && finish(ctx, r, pick.reply, failed = false, why = "instant")) return null
+        turn1.cancel(true)
+        val opening = messages.getJSONObject(1)
+        opening.put("content", opening.getString("content") + "\n\nMitten already ran `${pick.command}` for you:\n\n$out")
+        return ask(ctx, ep, r, messages, 1)
     }
 
     // One model turn, retried on network errors, 408, 429 and 5xx within TURN_MS; the loop has run nothing from a reply until it is whole.
@@ -1176,7 +1260,7 @@ object AgentLoop {
         if (ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) Agent.logId?.let { Runs.step(ctx, it, line) }
     }
 
-    private fun end(ctx: Context, r: Run, text: String, failed: Boolean, say: Boolean = false, why: String? = null) {
+    private fun end(ctx: Context, r: Run, text: String, failed: Boolean, say: Boolean = false, why: String? = null, offered: Boolean = false) {
         if (r.cancelled) return
         why?.let {
             r.why = it
@@ -1184,11 +1268,13 @@ object AgentLoop {
             r.answer = text
             Analytics.reason(it)
         }
+        // Outside the Agent lock, which a finishing check takes to add its line.
+        Agent.awaitMemoryChecks(MEMORY_WAIT_MS)
         // Only a run that stops early ends with words unread; the user should know they were dropped. Agent.follow holds this
         // lock, so no word lands after the drain.
         val said = synchronized(Agent) { unread(text, generateSequence { r.added.poll() }.toList()) }
         if (submitAt > 0) Log.i(TAG, "run ${r.id} ends ${SystemClock.elapsedRealtime() - submitAt} ms after submit")
-        if (!failed && r.source == RunSource.USER) MittenService.offerDraft()
+        if (!offered) offerDraft(r, failed)
         Agent.done(ctx, said, r.id, failed = failed, say = say)
     }
 }

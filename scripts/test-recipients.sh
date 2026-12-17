@@ -1,7 +1,8 @@
 #!/bin/bash
 # Holds Mitten Dev to a list of test recipients, so a test can't message anyone else. Turn it off afterwards: the owner uses Mitten Dev by hand too.
 # Usage: ANDROID_SERIAL=… scripts/test-recipients.sh on RECIPIENT... | off | status
-#   RECIPIENT: a Telegram bot as "NAME, bot" (its exact name), an SMS number as its chat's title shows it, or an email address.
+#   RECIPIENT: a Telegram bot as "NAME, bot" (its exact name), a WhatsApp chat as "whatsapp: TITLE" (its header's exact title),
+#   an SMS number as its chat's title shows it, or an email address.
 #   `on` with nobody refuses every send. Installing over Mitten Dev keeps the list; clearing its data or uninstalling it turns the lock off,
 #   so check `status` right before each run.
 set -euo pipefail

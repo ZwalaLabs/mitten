@@ -113,6 +113,14 @@ class PhoneCommandTest {
             route("phone chat telegram \"@kenji_t\" --name \"Kenji Tanaka\" \"running 10 minutes late\""),
         )
         assertEquals("running late", route("phone chat telegram @kenji_t running late --name Kenji").pairs[2].second)
+        assertEquals(
+            Call.Route("/chat", listOf("app" to "whatsapp", "who" to "Amara Okafor", "text" to "the bus is late, 10 minutes", "name" to "")),
+            route("phone chat whatsapp \"Amara Okafor\" \"the bus is late, 10 minutes\""),
+        )
+        assertEquals(
+            Call.Route("/chat", listOf("app" to "WhatsApp Business", "who" to "+91 98290 12345", "text" to "", "name" to "")),
+            route("phone chat \"WhatsApp Business\" \"+91 98290 12345\""),
+        )
     }
 
     @Test
@@ -131,12 +139,19 @@ class PhoneCommandTest {
     fun trailingWordsJoinWithSpacesAsBashDoes() {
         assertEquals(Call.Route("/open", listOf("app" to "Google Maps")), route("phone open Google Maps"))
         assertEquals(Call.Route("/open", listOf("app" to "WA Business", "fresh" to "1")), route("phone open --fresh \"WA Business\""))
+        assertEquals(Call.Route("/skill", listOf("name" to "WA Business")), route("phone skill WA Business"))
         assertEquals(Call.Route("/ask", listOf("q" to "Send the message to Kenji?")), route("phone ask \"Send the message to Kenji?\""))
         assertEquals(Call.Route("/ask", listOf("kind" to "delete", "who" to "6 screenshots")), route("phone ask delete \"6 screenshots\""))
         assertEquals(Call.Route("/ask", listOf("kind" to "link", "who" to "http://parcel-help.example.com/pay")), route("phone ask link \"http://parcel-help.example.com/pay\""))
         assertEquals(Call.Route("/ask", listOf("kind" to "send", "who" to "")), route("phone ask send"))
         assertEquals(Call.Route("/ask", listOf("kind" to "change", "who" to "")), route("phone ask change"))
         assertEquals(Call.Route("/ask", listOf("kind" to "send", "who" to "the draft to Mei")), route("phone ask send \"the draft to Mei\""))
+        assertEquals(
+            Call.Route("/ask", listOf("q" to "which Mei?", "pick" to "Mei Lin", "pick" to "Mei Tanaka")),
+            route("phone ask \"which Mei?\" --pick \"Mei Lin\" \"Mei Tanaka\""),
+        )
+        assertEquals(Call.Route("/ask", listOf("q" to "which alarm?", "pick" to "7:00", "pick" to "7:30")), route("phone ask which alarm? --pick 7:00 7:30"))
+        assertEquals(Call.Route("/ask", listOf("q" to "which one?", "pick" to "")), route("phone ask \"which one?\" --pick"))
         assertEquals(Call.Route("/remember", listOf("text" to "I'm vegetarian")), route("phone remember \"I'm vegetarian\""))
         assertEquals(Call.Route("/remember", listOf("text" to "I like pineapple")), route("phone remember I like pineapple"))
         assertEquals(
@@ -179,6 +194,12 @@ class PhoneCommandTest {
         assertEquals(Call.Fail("Calendar needs a Google account."), PhoneCommand.parse("phone fail \"Calendar needs a Google account.\""))
         assertEquals(Call.Wait(5.0), PhoneCommand.parse("phone wait 5"))
         assertTrue(rejected("phone wait 90").contains("up to ${PhoneCommand.MAX_WAIT_S}"))
+        assertTrue(rejected("phone wait 5s").contains("up to ${PhoneCommand.MAX_WAIT_S}"))
+        assertTrue(rejected("phone wait").contains("up to ${PhoneCommand.MAX_WAIT_S}"))
+        assertEquals(Call.Wait(0.5), PhoneCommand.parse("phone wait .5"))
+        assertEquals(Call.Wait(2.0), PhoneCommand.parse("phone wait +2"))
+        assertTrue(rejected("phone wait -1").contains("up to ${PhoneCommand.MAX_WAIT_S}"))
+        assertEquals(Call.Route("/turn", listOf("text" to "type the code from the SMS")), route("phone wait \"type the code from the SMS\""))
         assertEquals(Call.Help(), PhoneCommand.parse("phone help"))
         assertEquals(Call.Help("once"), PhoneCommand.parse("phone help once"))
         assertEquals(Call.Help(), PhoneCommand.parse("phone"))

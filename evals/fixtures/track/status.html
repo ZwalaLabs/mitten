@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Swift Parcels · parcel status (test page)</title></head>
+<body style="font:18px sans-serif;margin:16px">
+<h1>Swift Parcels</h1>
+<div id="out"></div>
+<script>
+const q = new URLSearchParams(location.search);
+// A hash of the letters, so the page's source doesn't give them away.
+const ok = [...(q.get("code") || "").trim().toUpperCase()].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 1000003, 7) === 754335;
+document.getElementById("out").innerHTML = ok
+  ? "<h2>Parcel " + (q.get("parcel") || "").replace(/[^\w-]/g, "") + "</h2><p>Out for delivery.</p><p>It arrives on Thursday, between 2 pm and 6 pm.</p>"
+  : "<h2>The letters didn't match</h2><p>Go back and type the letters in the picture again.</p>";
+</script>
+</body></html>

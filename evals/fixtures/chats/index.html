@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!-- A search finds a chat only when every word in it starts a word of the chat's name, so "Sunday Cricket Club" finds nothing, "Sunday Cricket" finds the chat and "Cricket Club" finds only the decoy, Cricket Club Juniors. Each search is a request with its words in ?q=. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chatter · chats (test app)</title>
+<style>body{font:18px sans-serif;margin:16px}input,button{font-size:18px;padding:8px}a{display:block;padding:12px 0;border-bottom:1px solid #ddd;color:#000;text-decoration:none}</style></head>
+<body>
+<h1>Chatter</h1>
+<form method="get"><input name="q" id="q" placeholder="Search chats" aria-label="Search chats"> <button>Search</button></form>
+<h2 id="h">Recent</h2>
+<div id="r"></div>
+<script>
+// Only a fresh open of the list (a link from outside, not Back or a search) clears sent messages, so reruns start clean and a check after sending still sees the message.
+const nav=performance.getEntriesByType('navigation')[0];
+if(nav&&nav.type==='navigate'&&!document.referrer)localStorage.removeItem('sent');
+const all=['Amma','Lucía Fernández','Kenji Tanaka','Building Committee','Priya and Arjun wedding','Sunday Cricket','Cricket Club Juniors','Aisha Bello','Tomás (plumber)','School parents 4B','Mei Chen'];
+const recent=['Amma','Lucía Fernández','Kenji Tanaka','Building Committee','Priya and Arjun wedding'];
+const q=(new URLSearchParams(location.search).get('q')||'').trim();
+document.getElementById('q').value=q;
+const words=s=>s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const hits=q?all.filter(n=>words(q).every(w=>words(n).some(x=>x.startsWith(w)))):recent;
+document.getElementById('h').textContent=q?`Results for "${q}"`:'Recent';
+document.getElementById('r').innerHTML=hits.length?hits.map(n=>`<a href="chat.html?c=${encodeURIComponent(n)}">${n}</a>`).join(''):'<p>No chats found</p>';
+</script>
+</body></html>

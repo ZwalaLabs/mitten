@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- The calendar opens on the booked month, May 2027, and has no arrows: a swipe to the left shows the next month, to the right the one before. Each move requests moved.txt?to=YYYY-MM, so the request log shows the path. Move is a request for requested.html?date=YYYY-MM-DD. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dr Okafor's Clinic · your appointment (test page)</title>
+<style>
+html{touch-action:pan-y}
+body{font:18px sans-serif;margin:16px}
+button{font-size:18px;padding:8px}
+#cal{min-height:58vh;margin:12px 0;user-select:none}
+#m{text-align:center;font-size:22px;margin:8px 0}
+#g{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+#g span{text-align:center;color:#666;font-size:14px}
+#g button{padding:12px 0;background:#f4f4f4;border:1px solid #ddd}
+#g button.on{background:#2a6;color:#fff}
+</style></head>
+<body>
+<h1>Dr Okafor's Clinic</h1>
+<p>Your appointment: Friday 14 May 2027, 10:30 am</p>
+<h2>Pick a new day</h2>
+<form action="requested.html" method="get" id="f">
+<input type="hidden" name="date" id="date">
+<div id="cal"><p id="m"></p><div id="g"></div><p id="pick">No new day picked</p></div>
+<button type="submit">Move appointment</button>
+</form>
+<script>
+const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
+let y=2027,mo=4,picked='';
+const pad=n=>String(n).padStart(2,'0');
+function draw(){
+  document.getElementById('m').textContent=`${MONTHS[mo]} ${y}`;
+  const first=(new Date(y,mo,1).getDay()+6)%7, days=new Date(y,mo+1,0).getDate();
+  let h=['Mo','Tu','We','Th','Fr','Sa','Su'].map(d=>`<span aria-hidden="true">${d}</span>`).join('')+'<span></span>'.repeat(first);
+  for(let d=1;d<=days;d++){const iso=`${y}-${pad(mo+1)}-${pad(d)}`;h+=`<button type="button" class="${iso===picked?'on':''}" onclick="pick('${iso}')">${d}</button>`}
+  document.getElementById('g').innerHTML=h;
+}
+function pick(iso){picked=iso;document.getElementById('date').value=iso;const [yy,mm,dd]=iso.split('-');document.getElementById('pick').textContent=`New day: ${+dd} ${MONTHS[mm-1]} ${yy}`;draw()}
+function move(n){const t=y*12+mo+n;y=Math.floor(t/12);mo=t-y*12;draw();fetch(`moved.txt?to=${y}-${pad(mo+1)}`)}
+let sx=0,sy=0;
+document.addEventListener('touchstart',e=>{sx=e.touches[0].clientX;sy=e.touches[0].clientY},{passive:true});
+document.addEventListener('touchmove',e=>{const t=e.touches[0];if(Math.abs(t.clientX-sx)>Math.abs(t.clientY-sy))e.preventDefault()},{passive:false});
+document.addEventListener('touchend',e=>{const t=e.changedTouches[0],dx=t.clientX-sx,dy=t.clientY-sy;if(Math.abs(dx)>40&&Math.abs(dx)>Math.abs(dy))move(dx<0?1:-1)});
+document.getElementById('f').onsubmit=e=>{if(!picked){e.preventDefault();document.getElementById('pick').textContent='Pick a new day first'}};
+draw();
+</script>
+</body></html>
