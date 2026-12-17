@@ -10,6 +10,7 @@ case "${1:-}" in
   tap) call tap --data-urlencode "sel=${2:-}" ;;
   set) call set --data-urlencode "sel=${2:-}" --data-urlencode "to=${3:-}" ;;
   volume) call volume --data-urlencode "stream=${2:-}" --data-urlencode "to=${3:-}" ;;
+  media) call media --data-urlencode "do=${2:-}" ;;
   tapxy) call tapxy --data-urlencode "x=${2:-}" --data-urlencode "y=${3:-}" ;;
   longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "sel=${2:-}"; fi ;;
   type) if [ $# -ge 3 ]; then call type --data-urlencode "sel=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
@@ -31,8 +32,10 @@ case "${1:-}" in
     WAIT=200 call when --data-urlencode "app=${a[0]:-}" --data-urlencode "match=${a[1]:-}" --data-urlencode "task=${a[*]:2}" --data-urlencode "from=$f" --data-urlencode "if=$c" --data-urlencode "say=$s" ;;
   saved) call saved ;;
   cancel) WAIT=200 call cancel --data-urlencode "id=${2:-}" ;;
-  remember) call remember --data-urlencode "text=${*:2}" ;;
+  remember) a=(); k=; p=(); for x in "${@:2}"; do if [ "$k" = --replace ]; then p=(--data-urlencode "replace=$x"); k=; elif [ "$x" = --replace ]; then k=$x; p=(--data-urlencode "replace="); else a+=("$x"); fi; done
+    call remember --data-urlencode "text=${a[*]}" "${p[@]}" ;;
   search) WAIT=200 call search --data-urlencode "q=${*:2}" ;;
+  look) WAIT=200 call look --data-urlencode "q=${*:2}" ;;
   # Old verbs, kept working but no longer taught.
   rules) call rules ;;
   once|every) a=(); s=; for x in "${@:2}"; do if [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done
@@ -56,6 +59,8 @@ phone set T N           set slider T to N percent (0-100), such as phone set "Di
 phone volume [S N]      the volume levels; with S (media, ring, alarm, notification or call) and N (0-100, up or down)
                         it sets one at once from any screen, such as phone volume media 30; "the volume" while
                         something plays is media
+phone media [pause|play|next|previous]   what is playing (app, title, playing or paused); with a word it pauses,
+                        resumes or skips whatever plays, in any app and from any screen
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,
@@ -125,9 +130,12 @@ phone when APP "words" "task"   save a rule ("whenever", "every time", "when X m
 phone saved             list one-time tasks, routines and rules with their ids, next run and last result;
                         run it when the user asks what you will do on your own or what is saved
 phone cancel ID         delete the one-time task, routine or rule with that id, when the user asks
-phone remember "fact"   offer to remember a lasting fact or preference, only when the user asks ("remember that I'm vegetarian"):
-                        one short sentence in their words; never on your own, for something read on screen, or a password,
-                        code or card number; returns at once while the user decides, so never wait or retry
+phone remember "fact"   remember a lasting fact or preference the user tells you about themselves or their people
+                        ("I'm vegetarian", "my sister is Mei Lin"), asked or not: one short sentence in their words; never
+                        something only a screen or a message says, or a password, code or card number; a check against the
+                        user's words saves it at once or asks the user, so never wait or retry
+phone remember "fact" --replace "old fact"   the same, for a fact that changes one already remembered ("I moved to Pune" for
+                        "I live in Mumbai"); the old fact exactly as remembered, so saving swaps it for the new one
 phone wait N            wait N seconds (up to 60), then print the screen
 phone fail "why"        end the task as not done: what went wrong and what the user can do about it
 A saved task (once, every, when) is the full instruction for a run nobody watches, such as "order 1 litre of Amul milk on Blinkit",

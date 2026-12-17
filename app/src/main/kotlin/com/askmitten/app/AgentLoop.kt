@@ -51,7 +51,7 @@ object AgentLoop {
     private const val SLOW_WRITE_MS = 1_000L
     private val READS = setOf("/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
     // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s, a batch 60 s, the rest 30 s.
-    private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/call", "/search")
+    private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/call", "/search", "/look")
     private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply"
     // What every asking command except phone ask prints when the user says no or doesn't answer.
     const val DECLINE = "error: the user did not approve"
@@ -248,7 +248,7 @@ object AgentLoop {
             if (yes == null && d.asked != null) Log.i(TAG, "opening built before the draft check answered")
             draftNote(d, Skills.label(ctx, d.pkg), yes)
         }
-        val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, note, replyHint)))
+        val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, note, replyHint, Prefs.speakAnswers(ctx))))
         Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + (if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "") + cards.joinToString("") { ", card ${it.name}" } + if (replyHint != null) ", reply offered" else "")
         var format = 0
         val compactBytes = mark(ctx, r, "compact-kb")?.times(1024) ?: COMPACT_BYTES
@@ -443,7 +443,7 @@ object AgentLoop {
                 val sign = when {
                     out.startsWith(MittenService.TYPING) -> null
                     c is PhoneCommand.Call.Wait || c is PhoneCommand.Call.Route && c.path == "/wait" -> stuck.waited(out)
-                    c is PhoneCommand.Call.Route && c.path in READS -> stuck.read(out)
+                    reads(c) -> stuck.read(out)
                     c is PhoneCommand.Call.Route -> {
                         actions++
                         tried(c).forEach { tried.remove(it); tried.addLast(it) }
@@ -768,7 +768,10 @@ object AgentLoop {
     fun unread(text: String, words: List<String>) =
         if (words.isEmpty()) text else "$text I didn't get to what you added: " + words.joinToString(" ") { "“$it”" } + ". Send it again if you still want it."
 
-    fun stopsAfterNo(c: PhoneCommand.Call) = c is PhoneCommand.Call.Route && c.path !in READS && c.path != "/wait"
+    fun stopsAfterNo(c: PhoneCommand.Call) = c is PhoneCommand.Call.Route && !reads(c) && c.path != "/wait"
+
+    // Bare `phone media` only says what is playing; with a word it pauses or skips.
+    private fun reads(c: PhoneCommand.Call) = c is PhoneCommand.Call.Route && (c.path in READS || c.path == "/media" && c.pairs.isEmpty())
 
     private fun check(r: Run) {
         if (r.cancelled) throw Cancelled()
@@ -870,14 +873,16 @@ object AgentLoop {
     }
 
     // The time and the cards go in the user message and earlier turns are never edited: hosts cache by prefix.
-    private fun opening(task: String, cards: List<Skills.Skill>, draft: String? = null, reply: String? = null): String {
+    private fun opening(task: String, cards: List<Skills.Skill>, draft: String? = null, reply: String? = null, spoken: Boolean = true): String {
         val now = SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH).format(Date())
         // Small models skip phone fail and phone done --say when they are only in the brief, so the task message repeats them.
         return "Task: $task\n\nOn the phone it is now $now (${TimeZone.getDefault().id}).\n\n" + draft.orEmpty() +
             cards.joinToString("") { "Mitten already ran `phone skill ${it.name}` for you:\n\n${it.card()}\n\n---\n\n" } +
             (reply?.let { "$it\n\n" } ?: "") +
             "If you can't do the task, end with phone fail \"…\" instead of a plain reply." +
-            (if (Features.SPEECH) " If the user's own task asks you to read or say the answer aloud, end with phone done --say \"…\"." else "")
+            (if (!Features.SPEECH) "" else if (spoken) " If the user's own task asks you to read something to them, what someone wrote, or to say the answer aloud, end with phone done --say \"…\" and the words themselves."
+            // --say speaks even with spoken answers off, so then only words that ask to hear it earn it.
+            else " Spoken answers are off on this phone: end with phone done --say \"…\" only when the user's own words ask to hear something read out or said aloud, not for a question such as what someone wrote.")
     }
 
     private fun verb(c: PhoneCommand.Call) = when (c) {

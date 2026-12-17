@@ -259,6 +259,12 @@ class NotifReader : NotificationListenerService() {
         remember(sbn, fire = true)
     }
 
+    // Mitten's own answer opened or cleared by the user has been seen, so it isn't read out later.
+    override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap, reason: Int) {
+        super.onNotificationRemoved(sbn, rankingMap, reason)
+        if (sbn.packageName == packageName && reason in setOf(REASON_CLICK, REASON_CANCEL, REASON_CANCEL_ALL)) Agent.forget(this, sbn.id)
+    }
+
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         kept.remove(sbn.key)
         call(sbn, false)

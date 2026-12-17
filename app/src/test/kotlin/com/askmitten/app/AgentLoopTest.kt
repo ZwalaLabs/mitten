@@ -61,9 +61,10 @@ class AgentLoopTest {
             "phone cancel s1",
             "phone ask \"Shall I try again?\"",
             "phone remember \"I like mango\"",
+            "phone media pause",
         )
         stops.forEach { assertTrue(it, AgentLoop.stopsAfterNo(PhoneCommand.parse(it))) }
-        listOf("phone screen", "phone notifs", "phone saved", "phone wait 2").forEach {
+        listOf("phone screen", "phone notifs", "phone saved", "phone wait 2", "phone media").forEach {
             assertFalse(it, AgentLoop.stopsAfterNo(PhoneCommand.parse(it)))
         }
         assertEquals(false, AgentLoop.stopsAfterNo(PhoneCommand.Call.Done("I didn't do it.")))

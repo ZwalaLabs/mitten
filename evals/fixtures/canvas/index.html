@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Noodle bar (test page)</title>
+<style>html,body{margin:0;height:100%;background:#1d1b2e}canvas{display:block}</style></head>
+<body>
+<!-- Everything is drawn on the canvas, as a game or a Flutter app would, so the accessibility tree has nothing to read. -->
+<canvas id="c"></canvas>
+<script>
+const items = ["Ramen", "Pho", "Laksa", "Udon", "Pad thai", "Jjajangmyeon"];
+// Distinct fills, so a screenshot shows where each tile is.
+const fills = ["#e4572e", "#29335c", "#f3a712", "#669bbc", "#a8c686", "#8e44ad"];
+// ?layout=scatter draws smaller tiles at seeded places, for a harder look; the default is a 2x3 grid.
+const q = new URLSearchParams(location.search);
+const c = document.getElementById("c"), g = c.getContext("2d");
+let tiles = [];
+function rng(seed) { return () => (seed = (seed * 16807) % 2147483647) / 2147483647; }
+function draw() {
+  const dpr = devicePixelRatio || 1, w = innerWidth, h = innerHeight;
+  c.width = w * dpr; c.height = h * dpr; c.style.width = w + "px"; c.style.height = h + "px"; g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#1d1b2e"; g.fillRect(0, 0, w, h);
+  g.fillStyle = "#f4efe7"; g.font = "bold 26px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText("Noodle bar", w / 2, 48);
+  g.font = "16px sans-serif"; g.fillText("Tap a bowl to add it", w / 2, 80);
+  tiles = [];
+  if (q.get("layout") === "scatter") {
+    const r = rng(Number(q.get("seed") || 7)), tw = 104, th = 52;
+    for (const name of items) {
+      for (let k = 0; k < 200; k++) {
+        const t = { name, x: 12 + r() * (w - tw - 24), y: 110 + r() * (h - th - 140), w: tw, h: th };
+        if (!tiles.some(o => t.x < o.x + o.w + 8 && o.x < t.x + t.w + 8 && t.y < o.y + o.h + 8 && o.y < t.y + t.h + 8)) { tiles.push(t); break; }
+      }
+    }
+  } else {
+    const gap = 16, tw = (w - gap * 3) / 2, th = Math.min(150, (h - 140 - gap * 4) / 3);
+    items.forEach((name, i) => tiles.push({ name, x: gap + (i % 2) * (tw + gap), y: 110 + Math.floor(i / 2) * (th + gap), w: tw, h: th }));
+  }
+  tiles.forEach(t => {
+    g.fillStyle = fills[items.indexOf(t.name)];
+    g.beginPath(); g.roundRect(t.x, t.y, t.w, t.h, 14); g.fill();
+    g.fillStyle = "#ffffff"; g.font = `bold ${t.h > 80 ? 22 : 15}px sans-serif`;
+    g.fillText(t.name, t.x + t.w / 2, t.y + t.h / 2);
+  });
+}
+addEventListener("resize", draw);
+draw();
+c.addEventListener("click", e => {
+  const t = tiles.find(t => e.clientX >= t.x && e.clientX <= t.x + t.w && e.clientY >= t.y && e.clientY <= t.y + t.h);
+  if (t) location.href = "picked.html?item=" + encodeURIComponent(t.name.toLowerCase());
+});
+</script>
+</body></html>

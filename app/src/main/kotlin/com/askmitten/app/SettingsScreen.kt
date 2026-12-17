@@ -123,7 +123,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         rows.addView(c.section("nice to have"))
         rows.addView(c.group(nice.map(::niceRow)))
         rows.addView(c.section("how i behave"))
-        rows.addView(c.group(listOfNotNull(askFirstRow(), listenRow(), if (Features.SPEECH) speakRow() else null, lookRow())))
+        rows.addView(c.group(listOfNotNull(askFirstRow(), listenRow(), if (Features.SPEECH) speakRow() else null, tabRow(), lookRow())))
         rows.addView(c.section("about"))
         rows.addView(c.group(listOfNotNull(
             c.groupRow(null, "what leaves your phone", "", trailing = c.chevron()).apply {
@@ -293,6 +293,18 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             onChange = { Prefs.setSpeakAnswers(c, it) }
         }
         return c.groupRow(null, "speak answers", "read my answers out loud, unless the phone is on silent", Look.soft, toggle)
+    }
+
+    private fun tabRow(): View {
+        val toggle = Toggle(c).apply {
+            set(Prefs.showTab(c))
+            contentDescription = "show me while i work"
+            onChange = {
+                Prefs.setShowTab(c, it)
+                WorkingTab.poke()
+            }
+        }
+        return c.groupRow(null, "show me while i work", "a small face at the edge of the screen; tap it to open me", Look.soft, toggle)
     }
 }
 

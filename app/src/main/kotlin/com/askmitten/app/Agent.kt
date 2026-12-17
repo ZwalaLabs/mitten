@@ -38,6 +38,7 @@ object Agent {
     private const val ACTION_MEMORY = "com.askmitten.app.MEMORY"
     private const val ACTION_HANG_UP = "com.askmitten.app.HANG_UP"
     private const val ACTION_HUSH = "com.askmitten.app.HUSH"
+    private const val ACTION_DONT_READ = "com.askmitten.app.DONT_READ"
     private const val EXTRA_CALL = "com.askmitten.app.CALL"
     private const val ID_CALL_OFFER_BASE = 9100
     private const val ID_MEMORY_BASE = 6000
@@ -197,6 +198,7 @@ object Agent {
     private val proposalIds = AtomicInteger()
     private val memos = LinkedHashMap<Int, String>()
     private val memoErrors = HashMap<Int, String>()
+    private val memoReplaces = HashMap<Int, String>()
     private val memoIds = AtomicInteger()
     private var channels = false
 
@@ -494,6 +496,26 @@ object Agent {
         }, "mitten-calls")
     }
 
+    // The memory check for a fact the agent wants saved without asking; null as for checkCall. Only a task the user started saves.
+    fun checkMemory(ctx: Context, fact: String, old: String?): Changes.Verdict? {
+        if (!running || halted()) return null
+        val words = userWords
+        val src = source
+        return await(java.util.concurrent.FutureTask { Changes.judgeMemory(ctx, fact, old, words, src) }, "mitten-memory")
+    }
+
+    // Facts saved this run without asking; the run's result names them, so a save is never out of the user's sight.
+    @Volatile
+    private var rememberedNow: List<String> = emptyList()
+
+    @Synchronized
+    fun remembered(ctx: Context, text: String, old: String?, run: Int) {
+        if (!running || run != runId) return
+        rememberedNow = rememberedNow + Wording.remembered(text, old)
+        logId?.let { Runs.step(ctx.applicationContext, it, "remembered: $text" + (old?.let { o -> " (instead of $o)" } ?: "")) }
+        onChange?.invoke()
+    }
+
     // The run's calls, so a second try meets the first answer: the check's verdicts and the user's no, which holds for the whole run.
     @Volatile
     private var callNotes: List<String> = emptyList()
@@ -665,6 +687,7 @@ object Agent {
     fun sending(ctx: Context, who: String, text: String) {
         sending = who to text
         note("sending to $who in ${NotifReply.CANCEL_MS / 1000} seconds.")
+        WorkingTab.poke()
         onChange?.invoke()
         if (AskActivity.open()) return
         // Without the sheet on screen, the notification is the only place to stop it.
@@ -1119,6 +1142,15 @@ object Agent {
     // When a rule or schedule last woke the screen to start, by origin; a run that starts soon after it is "woken".
     private val wokeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private const val WOKEN_MS = 10 * 60_000L
+    private const val ACK_MS = 2_500L
+
+    // Read-aloud answers that stayed quiet because their run woke a dark phone, read once someone unlocks or uses the phone.
+    // Held this long at most, so an old message never starts talking hours later.
+    private class Kept(val origin: String, val text: String, val at: Long, val nid: Int)
+    private val heldAloud = java.util.concurrent.CopyOnWriteArrayList<Kept>()
+    private const val UNREAD_MS = 60 * 60_000L
+    // A tap on a kept answer's notification, or on its button, also counts as someone there, and must land before the reading starts.
+    private const val PRESENT_MS = 1_500L
 
     fun woke(origin: String) {
         wokeAt[origin] = SystemClock.elapsedRealtime()
@@ -1279,14 +1311,18 @@ object Agent {
 
     // The agent asks to remember something and carries on; only the user's save on the sheet keeps it.
     @Synchronized
-    fun offerMemory(context: Context, text: String): String {
+    fun offerMemory(context: Context, text: String, replaces: String? = null): String {
         val ctx = context.applicationContext
-        if (memos.values.any { it.equals(text, ignoreCase = true) }) return "already asked the user; it is saved only if they tap save"
-        if (memos.size >= MAX_QUEUE) keepMemory(ctx, memos.keys.first(), false)
-        val id = memoIds.incrementAndGet() % 1000
-        memos[id] = text
+        val waiting = memos.entries.firstOrNull { it.value.equals(text, ignoreCase = true) }?.key
+        if (waiting != null && (replaces == null || memoReplaces[waiting] == replaces)) return "already asked the user; it is saved only if they tap save"
+        val id = waiting ?: run {
+            if (memos.size >= MAX_QUEUE) keepMemory(ctx, memos.keys.first(), false)
+            (memoIds.incrementAndGet() % 1000).also { memos[it] = text }
+        }
+        // The same words asked again with a fact to replace turn the waiting offer into that replace.
+        replaces?.let { memoReplaces[id] = it }
         post(
-            ctx, ID_MEMORY_BASE + id, CHANNEL_ASK, "Remember this?", text, ongoing = false,
+            ctx, ID_MEMORY_BASE + id, CHANNEL_ASK, "Remember this?", text + (replaces?.let { "\nInstead of: $it" } ?: ""), ongoing = false,
             actions = listOf("Look" to look(ctx), "Don't save" to memoIntent(ctx, id)),
             onSwipe = memoIntent(ctx, id),
         )
@@ -1299,7 +1335,11 @@ object Agent {
     fun memory(): Pair<Int, String>? = memos.entries.firstOrNull()?.let { it.key to it.value }
 
     @Synchronized
-    fun memoryOffers() = memos.size
+    fun memoryReplaces(id: Int): String? = memoReplaces[id]
+
+    // Offers that would add a fact; a replace swaps one and takes no room.
+    @Synchronized
+    fun memoryOffers() = memos.keys.count { it !in memoReplaces }
 
     @Synchronized
     fun memoryError(id: Int): String? = memoErrors[id]
@@ -1310,7 +1350,8 @@ object Agent {
         if (save && ctx.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return
         if (save && tooSoon()) return
         val text = memos[id] ?: return manager(ctx).cancel(ID_MEMORY_BASE + id)
-        val said = if (save) Memory.add(ctx, text) else "not saved"
+        val old = memoReplaces[id]
+        val said = if (save) Memory.add(ctx, text, old) else "not saved"
         // A save that fails keeps the offer open with the reason, so the tap isn't silently lost.
         if (said.startsWith("error")) {
             memoErrors[id] = if (said.contains("full")) "i can hold ${Memory.MAX} things. forget one on the memory page, then save." else "i couldn't save that."
@@ -1319,9 +1360,10 @@ object Agent {
         }
         memos.remove(id)
         memoErrors.remove(id)
+        memoReplaces.remove(id)
         manager(ctx).cancel(ID_MEMORY_BASE + id)
         val log = logId
-        if (running && log != null) Runs.step(ctx, log, "asked to remember: $text · " + if (said == "saved" || said == "already remembered") "you said save" else "not saved", asked = true)
+        if (running && log != null) Runs.step(ctx, log, "asked to remember: $text" + (old?.let { " (instead of $it)" } ?: "") + " · " + if (said == "saved" || said == "already remembered") "you said save" else "not saved", asked = true)
         onChange?.invoke()
     }
 
@@ -1408,16 +1450,12 @@ object Agent {
         steps = listOf(step)
         this.interactive = interactive
         this.watched = watched
-        aloud = when {
-            origin == null -> false
-            origin.startsWith(Rules.ORIGIN) -> Rules.aloud(origin)
-            origin.startsWith(Scheduler.ORIGIN) -> Schedules.load(ctx).any { it.id == origin.removePrefix(Scheduler.ORIGIN) && it.say }
-            else -> false
-        }
+        aloud = readsAloud(ctx, origin)
         val alone = !interactive && !watched && (origin?.startsWith(Rules.ORIGIN) == true || origin?.startsWith(Scheduler.ORIGIN) == true)
         woken = (origin != null && wokeAt.remove(origin)?.let { SystemClock.elapsedRealtime() - it < WOKEN_MS } == true) || (alone && litByUs)
         if (interactive || watched) {
             litByUs = false
+            drop(ctx, null)
             Speaker.stop(ctx)
         }
         userTask = interactive
@@ -1492,6 +1530,7 @@ object Agent {
         declinedCalls = emptySet()
         listed = emptyMap()
         heldSends = emptyList()
+        rememberedNow = emptyList()
         recipientOk.clear()
         checked = emptyList()
         checkedFor = ""
@@ -1514,6 +1553,7 @@ object Agent {
         Analytics.runStarted(source, loop, session.takeIf { loop })
         MittenService.keepAwake(unattended())
         MittenService.watchCalls()
+        WorkingTab.poke()
         onChange?.invoke()
         post(ctx, ID_RUN, CHANNEL_RUN, "Mitten is on it", display, ongoing = true, actions = listOf("Stop" to broadcast(ctx, ACTION_STOP, null, 0)))
         beatAt = SystemClock.uptimeMillis()
@@ -1533,6 +1573,11 @@ object Agent {
             }
         }
         main.postDelayed(watch, quiet)
+        // Silence while nothing shows yet feels broken, so a run slow to take its first step says it heard.
+        if (interactive && watched && Features.SPEECH && Prefs.speakAnswers(ctx)) {
+            val slow = { running && runId == id && steps.size == 1 && question.isEmpty() && !typing() }
+            main.postDelayed({ if (slow()) Speaker.ack(ctx, Wording.ACK, slow) { next(ctx); Rules.ended(ctx, null) } }, ACK_MS)
+        }
         Log.i("mitten", "run $id started by $started")
         // Started last, so its first phone command finds the run, its key and its log entry in place.
         if (loop) AgentLoop.start(ctx, prompt, id, key, session)
@@ -1553,7 +1598,9 @@ object Agent {
         }
         val kept = heldSends.takeIf { it.isNotEmpty() }?.let { "\n" + Wording.heldBack(it) }.orEmpty()
         heldSends = emptyList()
-        val text = Memory.maskSeen(said, HashMap(seenCodes)) + (held?.let { "\n$it" } ?: "") + kept
+        val noted = rememberedNow.joinToString("") { "\n$it" }
+        rememberedNow = emptyList()
+        val text = Memory.maskSeen(said, HashMap(seenCodes)) + (held?.let { "\n$it" } ?: "") + kept + noted
         lastDraft = when {
             // Any other answer shown since the draft's question ends it: "send it" after a rule's "reply to Amara ready" isn't about it.
             source != RunSource.USER || !inApp -> null
@@ -1606,8 +1653,15 @@ object Agent {
         val pending = !callOn && tappedAt > 0 && SystemClock.elapsedRealtime() - tappedAt < LIVE_WAIT_MS
         val quiet = if (outcome == RunOutcome.STOPPED) "stopped" else if (callOn) "a call it placed is on" else if (pending) "a call it placed may be starting"
             else Speaker.quiet(ctx, asked, alone, woken)
-        Log.i("mitten", "answer of run $runId: " + (quiet?.let { "not spoken, $it" } ?: "spoken"))
-        val hush = if (quiet == null) listOf(HUSH to hushIntent(ctx)) else emptyList()
+        // Asked to hear it, so read in full: a rule or schedule saved to read aloud, or the user's own `phone done --say`.
+        val whole = aloud || (say && interactive)
+        Log.i("mitten", "answer of run $runId (${source.name.lowercase()}): " + (quiet?.let { "not spoken, $it" } ?: if (whole) "spoken, all of it" else "spoken"))
+        // The sheet rises with the answer; a chime tells someone who can't read it how the task ended.
+        val chime = if (watched && outcome != RunOutcome.STOPPED && !callOn && !pending) Chimes.play(ctx, if (resultOk) Chimes.Chime.DONE else Chimes.Chime.FAILED) else 0L
+        val keep = quiet == Speaker.WOKE && aloud
+        val nid = if (answered) answerId(runId) else ID_RESULT
+        val hush = if (quiet == null) listOf(HUSH to hushIntent(ctx))
+            else if (keep) listOf(DONT_READ to broadcast(ctx, ACTION_DONT_READ, null, 80_000 + nid % 1000, ask = nid)) else emptyList()
         val back = turn?.let { reopen(ctx, it) }
         // Nobody watched a one-time task, routine or rule run, so its answer comes to them: the sheet rises if they're using the phone, otherwise a heads-up.
         // Each answer has its own notification, which opens its run, so one that follows can't hide it.
@@ -1616,7 +1670,13 @@ object Agent {
             ctx, ID_RESULT, CHANNEL_RUN, heading, result, ongoing = false,
             actions = retryAction(ctx, if (retry) again else null, ID_RESULT) + listOfNotNull(back) + hush, tap = back?.second, autoCancel = true,
         )
-        if (quiet == null) Speaker.say(ctx, result) {
+        if (keep) origin?.let { o ->
+            val now = SystemClock.elapsedRealtime()
+            heldAloud.removeIf { now - it.at >= UNREAD_MS || it.nid == nid }
+            heldAloud += Kept(o, result, now, nid)
+            Log.i("mitten", "answer of run $runId kept to read at the next unlock")
+        }
+        if (quiet == null) Speaker.say(ctx, result, whole, lead = chime) {
             unhush(ctx)
             next(ctx)
             Rules.ended(ctx, null)
@@ -1634,7 +1694,8 @@ object Agent {
             val run = runId
             val rise = {
                 if (!AskActivity.open()) ctx.startActivity(
-                    Intent(ctx, AskActivity::class.java).putExtra(AskActivity.EXTRA_RESULT, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    Intent(ctx, AskActivity::class.java).putExtra(AskActivity.EXTRA_RESULT, true).putExtra(AskActivity.EXTRA_ENDED, true)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
             when {
@@ -1681,9 +1742,69 @@ object Agent {
         return on
     }
 
-    // On unlock: ends a hold that ran out while the phone slept.
-    fun unlocked() {
+    // On unlock: ends a hold that ran out while the phone slept. dismissed: someone got past a lock screen to unlock it.
+    fun unlocked(ctx: Context, dismissed: Boolean) {
         held()
+        if (dismissed) present(ctx)
+    }
+
+    // Whether the rule or schedule behind origin is saved to read its answer aloud. A one-time task is gone once it has run,
+    // so only the user deleting it counts.
+    private fun readsAloud(ctx: Context, origin: String?): Boolean = Features.SPEECH && when {
+        origin == null -> false
+        origin.startsWith(Rules.ORIGIN) -> Rules.aloud(origin)
+        origin.startsWith(Scheduler.ORIGIN) -> origin.removePrefix(Scheduler.ORIGIN).let { id ->
+            Schedules.load(ctx).firstOrNull { it.id == id }?.say ?: ("schedule:$id" !in Prefs.deleted(ctx))
+        }
+        else -> false
+    }
+
+    private var presentCtx: Context? = null
+    private val readKept = Runnable { presentCtx?.let { readKept(it) } }
+
+    // Someone unlocked the phone or tapped something in it. A screen turning on proves nothing: a notification, an alarm or
+    // Mitten's own wake lights it with nobody there.
+    fun present(ctx: Context) {
+        if (heldAloud.isEmpty()) return
+        presentCtx = ctx.applicationContext
+        main.removeCallbacks(readKept)
+        main.postDelayed(readKept, PRESENT_MS)
+    }
+
+    // Reads what a read-aloud rule or routine kept while the phone slept, if it still reads aloud and speech is allowed now.
+    @Synchronized
+    private fun readKept(ctx: Context) {
+        if (heldAloud.isEmpty() || running) return
+        // With no lock screen Android also reports an unlock as the screen goes off.
+        if (!ctx.getSystemService(android.os.PowerManager::class.java).isInteractive || ctx.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return
+        val now = SystemClock.elapsedRealtime()
+        val text = heldAloud.filter { now - it.at < UNREAD_MS && readsAloud(ctx, it.origin) }.joinToString("\n") { it.text }
+        drop(ctx, null)
+        val why = if (text.isEmpty()) "too old, or its rule changed" else Speaker.muted(ctx)
+        if (why != null) {
+            Log.i("mitten", "answer kept for the unlock not read, $why")
+            return
+        }
+        Log.i("mitten", "reading the answer kept for the unlock")
+        val chime = Chimes.play(ctx, Chimes.Chime.DONE)
+        Speaker.say(ctx, text, whole = true, lead = chime) {
+            next(ctx)
+            Rules.ended(ctx, null)
+        }
+    }
+
+    // The user opened or cleared a kept answer's notification (nid), tapped its button, or hushed or stopped Mitten: it is never read.
+    @Synchronized
+    fun forget(ctx: Context, nid: Int?) {
+        if (heldAloud.none { nid == null || it.nid == nid }) return
+        drop(ctx, nid)
+        Log.i("mitten", "answer kept for the unlock dropped")
+    }
+
+    private fun drop(ctx: Context, nid: Int?) {
+        val gone = heldAloud.filter { nid == null || it.nid == nid }
+        heldAloud.removeAll(gone.toSet())
+        gone.forEach { strip(ctx, DONT_READ, it.nid) }
     }
 
     fun wentHome(ctx: Context) {
@@ -1723,8 +1844,10 @@ object Agent {
         if (r == null) emptyList()
         else listOf("Try again" to PendingIntent.getActivity(ctx, 70_000 + nid, AskActivity.retry(ctx, r, nid), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT))
 
+    private fun answerId(id: Int) = ID_ANSWER_BASE + id % 1000
+
     private fun answer(ctx: Context, id: Int, title: String, r: Retry?, hush: List<Pair<String, PendingIntent>>, open: PendingIntent? = null) {
-        val nid = ID_ANSWER_BASE + id % 1000
+        val nid = answerId(id)
         val actions = retryAction(ctx, r, nid) + hush
         val tap = open ?: logId?.let {
             PendingIntent.getActivity(ctx, nid, MittenActivity.openRun(ctx, it), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -1748,35 +1871,39 @@ object Agent {
         runCatching {
             ctx.startActivity(
                 Intent(ctx, AskActivity::class.java).putExtra(AskActivity.EXTRA_RESULT, true).putExtra(AskActivity.EXTRA_ROSE, true)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    .putExtra(AskActivity.EXTRA_ENDED, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }
         // Some phones refuse a start from the background without a word; then the answer comes as a heads-up after all.
         main.postDelayed({
             if (AskActivity.resumedAt < at) {
                 Log.i("mitten", "answer of run $id: the sheet didn't open, heads-up instead")
-                // Speech that ended meanwhile took its Stop with it.
-                val now = if (Speaker.speaking) actions else actions.filter { it.first != HUSH }
+                // Speech that ended meanwhile took its Stop with it, and an answer no longer kept its "Don't read it aloud".
+                val now = actions.filter { (it.first != HUSH || Speaker.speaking) && (it.first != DONT_READ || heldAloud.any { k -> k.nid == nid }) }
                 post(ctx, nid, CHANNEL_ANSWER, title, text, ongoing = false, actions = now, tap = tap, autoCancel = true)
             }
         }, RISE_CHECK_MS)
     }
 
     private const val HUSH = "Stop"
+    private const val DONT_READ = "Don't read it aloud"
 
     private fun hushIntent(ctx: Context) = broadcast(ctx, ACTION_HUSH, null, 3)
 
     // Speech is over, so an answer's notification loses its Stop button; one the user already cleared stays gone.
-    fun unhush(ctx: Context) {
+    fun unhush(ctx: Context) = strip(ctx, HUSH)
+
+    // Takes the button labelled label off the answers' notifications, or only off nid's.
+    private fun strip(ctx: Context, label: String, nid: Int? = null) {
         // A copy with its actions field set: a Builder keeps the old actions when given none.
         fun drop(n: Notification) = n.clone().apply {
-            actions = n.actions.orEmpty().filter { it.title?.toString() != HUSH }.toTypedArray().takeIf { it.isNotEmpty() }
+            actions = n.actions.orEmpty().filter { it.title?.toString() != label }.toTypedArray().takeIf { it.isNotEmpty() }
             flags = flags or Notification.FLAG_ONLY_ALERT_ONCE
         }
         for (sbn in manager(ctx).activeNotifications) {
             val n = sbn.notification
-            if (sbn.id != ID_RESULT && sbn.id !in ID_ANSWER_BASE until ID_ANSWER_BASE + 1000) continue
-            if (n.actions.orEmpty().none { it.title?.toString() == HUSH }) continue
+            if (sbn.id != ID_RESULT && sbn.id !in ID_ANSWER_BASE until ID_ANSWER_BASE + 1000 || nid != null && sbn.id != nid) continue
+            if (n.actions.orEmpty().none { it.title?.toString() == label }) continue
             manager(ctx).notify(sbn.tag, sbn.id, drop(n).apply { publicVersion = n.publicVersion?.let(::drop) })
         }
     }
@@ -1831,6 +1958,7 @@ object Agent {
         val id = runId
         // Waiting for the agent's next phone command could take a whole model turn; ending the run kills it now.
         done(app, text, id)
+        forget(app, null)
         // The first kill misses an agent whose pid file is not written yet; repeating it is harmless.
         KILL_RETRIES_MS.forEach { main.postDelayed({ kill(app, id) }, it) }
     }
@@ -2144,7 +2272,11 @@ object Agent {
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
                 ACTION_STOP -> stop(ctx)
-                ACTION_HUSH -> Speaker.stop(ctx)
+                ACTION_HUSH -> {
+                    Speaker.stop(ctx)
+                    forget(ctx, null)
+                }
+                ACTION_DONT_READ -> forget(ctx, intent.getIntExtra("ask", -1))
                 ACTION_HANG_UP -> MittenService.hangUpCall(ctx)
                 // Notifications can only say no; yes takes the slide in the sheet.
                 ACTION_RULE -> decide(ctx, intent.getIntExtra("rule", -1), false)

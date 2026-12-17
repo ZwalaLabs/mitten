@@ -173,21 +173,71 @@ object Endpoint {
     // `phone search`, answered by the proxy: a few web results read by the model, in one call. True with the answer, false
     // with an error for the agent; the flag, not the text, says which, since a web page can make the answer say anything.
     fun search(ctx: Context, query: String): Pair<Boolean, String> {
-        val ep = load(ctx)
         val fallback = "use phone link with a Google search instead"
-        if (!ep.proxy) return false to "error: web search needs Mitten's server, which this setup doesn't use; $fallback"
+        val (code, text) = ask(ctx, "search", JSONObject().put("query", query), 50_000)
+            ?: return false to "error: web search needs Mitten's server, which this setup doesn't use; $fallback"
+        return try {
+            if (code == 0) return false to "error: the web search couldn't be reached; check the internet connection, or $fallback"
+            // A server from before search answers 404 for the route.
+            if (code == 404) return false to "error: web search isn't available yet; $fallback"
+            if (code !in 200..299) return false to "error: ${http(code, text).detail.take(160).trimEnd('.')}; $fallback"
+            JSONObject(text).optString("answer").takeIf { it.isNotBlank() }?.let { true to it }
+                ?: (false to "error: the web search found no answer; $fallback")
+        } catch (e: org.json.JSONException) {
+            false to "error: the web search sent a broken answer; $fallback"
+        }
+    }
+
+    // The answer with its point on a 0–999 grid, or with failed set, an error for the agent.
+    class Seen(val answer: String, val x: Int? = null, val y: Int? = null, val failed: Boolean = false)
+
+    // A server without /v1/look answered 404; nothing more is sent there until the app restarts.
+    @Volatile
+    private var noLook = false
+
+    const val NO_LOOK = "error: looking at the screen isn't available yet; work from phone screen"
+
+    fun canLook(ctx: Context) = !noLook && load(ctx).proxy
+
+    // `phone look`: the proxy's small vision model answers a question about one screenshot.
+    fun look(ctx: Context, question: String, jpeg: ByteArray): Seen {
+        val fallback = "work from phone screen"
+        if (noLook) return Seen(NO_LOOK, failed = true)
+        val image = android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)
+        val (code, text) = ask(ctx, "look", JSONObject().put("question", question).put("image", image), 25_000)
+            ?: return Seen("error: looking at the screen needs Mitten's server, which this setup doesn't use; $fallback", failed = true)
+        if (code == 404) {
+            noLook = true
+            return Seen(NO_LOOK, failed = true)
+        }
+        if (code == 0) return Seen("error: the screenshot reader couldn't be reached; check the internet connection, or $fallback", failed = true)
+        if (code !in 200..299) return Seen("error: ${http(code, text).detail.take(160).trimEnd('.')}; $fallback", failed = true)
+        return try {
+            val o = JSONObject(text)
+            val p = o.optJSONArray("point")
+            Seen(o.optString("answer"), p?.optInt(0), p?.optInt(1))
+        } catch (e: org.json.JSONException) {
+            Seen("error: the screenshot reader sent a broken answer; $fallback", failed = true)
+        }
+    }
+
+    // POSTs JSON to one of the proxy's own routes with this install's token, renewing it once on a 401. Null when this setup
+    // doesn't use the proxy; code 0 when it couldn't be reached.
+    private fun ask(ctx: Context, route: String, json: JSONObject, readTimeout: Int): Pair<Int, String>? {
+        val ep = load(ctx)
+        if (!ep.proxy) return null
+        val body = json.toString().toByteArray()
         fun post(bearer: String): Pair<Int, String> {
-            val c = open(ctx, "${ep.base}/search")
+            val c = open(ctx, "${ep.base}/$route")
             try {
                 c.requestMethod = "POST"
                 c.instanceFollowRedirects = false
                 c.doOutput = true
                 c.connectTimeout = 15_000
-                c.readTimeout = 50_000
+                c.readTimeout = readTimeout
                 c.setRequestProperty("Content-Type", "application/json")
                 c.setRequestProperty("Accept-Encoding", "identity")
                 c.setRequestProperty("Authorization", "Bearer $bearer")
-                val body = JSONObject().put("query", query).toString().toByteArray()
                 c.setFixedLengthStreamingMode(body.size)
                 c.outputStream.use { it.write(body) }
                 val code = c.responseCode
@@ -199,17 +249,10 @@ object Endpoint {
         }
         return try {
             val first = token(ctx, ep)
-            var (code, text) = post(first)
-            if (code == 401) post(renew(ctx, ep, first)).let { code = it.first; text = it.second }
-            // A server from before search answers 404 for the route.
-            if (code == 404) return false to "error: web search isn't available yet; $fallback"
-            if (code !in 200..299) return false to "error: ${http(code, text).detail.take(160).trimEnd('.')}; $fallback"
-            JSONObject(text).optString("answer").takeIf { it.isNotBlank() }?.let { true to it }
-                ?: (false to "error: the web search found no answer; $fallback")
+            val out = post(first)
+            if (out.first == 401) post(renew(ctx, ep, first)) else out
         } catch (e: IOException) {
-            false to "error: the web search couldn't be reached; check the internet connection, or $fallback"
-        } catch (e: org.json.JSONException) {
-            false to "error: the web search sent a broken answer; $fallback"
+            0 to ""
         }
     }
 

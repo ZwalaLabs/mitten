@@ -31,6 +31,12 @@ object Prefs {
 
     fun setSpeakAnswers(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(SPEAK, on).apply()
 
+    private const val TAB = "show_tab"
+
+    fun showTab(ctx: Context) = prefs(ctx).getBoolean(TAB, true)
+
+    fun setShowTab(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(TAB, on).apply()
+
     private const val ASK_FIRST = "ask_first"
     private const val LAST_RULE_ID = "last_rule_id"
 

@@ -139,6 +139,14 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/ask", listOf("kind" to "send", "who" to "the draft to Mei")), route("phone ask send \"the draft to Mei\""))
         assertEquals(Call.Route("/remember", listOf("text" to "I'm vegetarian")), route("phone remember \"I'm vegetarian\""))
         assertEquals(Call.Route("/remember", listOf("text" to "I like pineapple")), route("phone remember I like pineapple"))
+        assertEquals(
+            Call.Route("/remember", listOf("text" to "I live in Pune", "replace" to "I live in Mumbai")),
+            route("phone remember \"I live in Pune\" --replace \"I live in Mumbai\""),
+        )
+        assertEquals(
+            Call.Route("/remember", listOf("text" to "I live in Pune", "replace" to "I live in Mumbai")),
+            route("phone remember --replace \"I live in Mumbai\" \"I live in Pune\""),
+        )
         assertEquals(Call.Route("/when", listOf("app" to "any", "match" to "", "task" to "reply to Mei")), route("phone when any \"\" \"reply to Mei\""))
         assertEquals(
             Call.Route("/when", listOf("app" to "WhatsApp", "match" to "", "task" to "read it to me", "from" to "Dave B.", "if" to "it's about rent")),
@@ -149,6 +157,8 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/longpress", listOf("sel" to "3")), route("phone longpress 3"))
         assertEquals(Call.Route("/longpress", listOf("x" to "100", "y" to "200")), route("phone longpress 100 200"))
         assertEquals(Call.Route("/set", listOf("sel" to "Media volume", "to" to "40")), route("phone set \"Media volume\" 40"))
+        assertEquals(Call.Route("/media", emptyList()), route("phone media"))
+        assertEquals(Call.Route("/media", listOf("do" to "pause")), route("phone media pause"))
     }
 
     @Test

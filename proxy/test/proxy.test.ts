@@ -9,7 +9,7 @@ import {
 	THINKING_TOKENS,
 	holdFor,
 } from "../src/chat.ts";
-import worker, { chat, search } from "../src/index.ts";
+import worker, { LOOK_HOSTS, LOOK_MODEL, chat, look, search } from "../src/index.ts";
 import type { Meter } from "../src/meter.ts";
 import { CODE, clean, maskJson, maskNumbers, maskStored } from "../src/mask.ts";
 
@@ -341,6 +341,62 @@ it("answers a web search with the pinned model and Exa, and charges the search o
 	for (const bad of [{}, { query: "" }, { query: "x".repeat(301) }])
 		expect((await find(bad)).status).toBe(400);
 	expect(sent).toHaveLength(1);
+});
+
+it("answers a look at a screenshot with the pinned vision model, and returns its tap point apart from its words", async () => {
+	const t = await token();
+	const charged: number[] = [];
+	const meter: Meter = {
+		allow: async () => ({ ok: true, hold: { id: "h", day: "d" } }),
+		charge: async (_key, _hold, amount) => {
+			charged.push(amount);
+		},
+	};
+	const see = async (body: unknown) => {
+		const waits: Promise<unknown>[] = [];
+		const r = await look(
+			new Request("https://api.test/v1/look", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${t}` },
+				body: JSON.stringify(body),
+			}),
+			{ ...env, BUILD: "prod" } as Cloudflare.Env,
+			{ waitUntil: (p) => waits.push(p) },
+			meter,
+		);
+		await Promise.all(waits);
+		return { status: r.status, json: (await r.json()) as any };
+	};
+	const image = "/9j/4AAQSkZJRgABAQAAAQABAAD";
+	reply = 'tap: 5, 5\nAn orange tile labelled "Laksa", left of centre.\ntap: 262, 548';
+	const ok = await see({
+		question: "Where is Laksa?",
+		image,
+		model: "google/gemini-3.1-flash-lite",
+	});
+	expect(ok.status).toBe(200);
+	expect(ok.json).toEqual({
+		answer: 'An orange tile labelled "Laksa", left of centre.',
+		point: [262, 548],
+	});
+	const body = sent.at(-1)!.body;
+	expect(body.model).toBe(LOOK_MODEL);
+	expect(body.provider).toMatchObject({ only: LOOK_HOSTS, zdr: true, data_collection: "deny" });
+	expect(body.messages.at(-1).content).toEqual([
+		{ type: "image_url", image_url: { url: `data:image/jpeg;base64,${image}` } },
+		{ type: "text", text: "Where is Laksa?" },
+	]);
+	expect(charged).toEqual([0.001, 0.001]);
+	reply = "There is no Laksa button on this screen.";
+	expect((await see({ question: "Where is Laksa?", image })).json).toEqual({ answer: reply });
+	for (const bad of [
+		{ image },
+		{ question: "x".repeat(301), image },
+		{ question: "Where?" },
+		{ question: "Where?", image: "iVBORw0KGgo" },
+	])
+		expect((await see(bad)).status).toBe(400);
+	expect(sent).toHaveLength(2);
 });
 
 it("passes the stream through byte for byte", async () => {

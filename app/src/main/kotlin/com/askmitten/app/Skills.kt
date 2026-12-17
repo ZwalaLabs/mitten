@@ -8,11 +8,10 @@ object Skills {
     const val BASICS = "android-basics"
     const val NOT_ON = "no skill by that name is on; use a name or package from the More skills list"
 
-    // AGENTS.md, the engine note and android-basics take 12.25k chars, 12.6k with "ask before acting" (2026-12-09); the index line
-    // for each of the 13 catalogue skills adds 1.9k, so the brief peaks at about 14.5k. CAP keeps the 19.7k that held one full card
-    // before the index-only brief, so about 36 more skills (~145 chars a line) fit before index lines start to drop.
+    // AGENTS.md, the engine note and android-basics took 19.7k chars on 2026-12-16, so at 19.7k no index line fit; the 13 index
+    // lines add 1.9k. 24k fits them all with about 2.3k for brief growth before index lines start to drop again.
     // Memories have their own budget outside CAP, so the whole brief stays under CAP + Memory.BUDGET.
-    const val CAP = 19_700
+    const val CAP = 24_000
 
     private const val MAX_UP_FRONT = 2
     private const val PREFS = "skills"

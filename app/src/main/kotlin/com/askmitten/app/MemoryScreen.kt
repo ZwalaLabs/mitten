@@ -24,7 +24,7 @@ class MemoryScreen(app: MittenActivity) : PageScreen(app) {
         setPadding(c.dp(Space.s16), c.dp(Space.s48), c.dp(Space.s16), c.dp(Space.s24))
         addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
         addView(c.text(Type.text24, "nothing yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
-        addView(c.text(Type.text16, "say “remember that i'm vegetarian” and i'll ask before i save it.", Look.soft).apply {
+        addView(c.text(Type.text16, "tell me “i'm vegetarian” and i'll keep it for next time. i say so when i do.", Look.soft).apply {
             gravity = Gravity.CENTER
             maxWidth = c.dp(Space.s256)
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8) })
@@ -74,7 +74,7 @@ class MemoryScreen(app: MittenActivity) : PageScreen(app) {
     private var day: LocalDate? = null
 
     init {
-        title("memory", "only things you said yes to. i share them with the ai model while i work, so keep secrets out.")
+        title("memory", "only things you told me. i share them with the ai model while i work, so keep secrets out.")
         body.addView(notes, lp { topMargin = c.dp(Space.s12) })
         body.addView(centred(empty))
         body.addView(pill, lp { topMargin = c.dp(Space.s4) })

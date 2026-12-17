@@ -5,7 +5,7 @@ import android.os.SystemClock
 import android.util.Log
 
 object NotifReply {
-    const val CANCEL_MS = 2_000L
+    const val CANCEL_MS = 4_000L
     private const val CONFIRM_MS = 1_500L
     private const val MAX_TITLE = 60
     private const val MAX_TEXT = 2_000

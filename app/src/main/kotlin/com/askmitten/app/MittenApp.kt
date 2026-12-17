@@ -7,5 +7,6 @@ class MittenApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Analytics.start(this)
+        registerActivityLifecycleCallbacks(WorkingTab.screens)
     }
 }

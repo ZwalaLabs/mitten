@@ -3,5 +3,5 @@
     <string name="app_name">Mitten</string>
     <string name="ask_label">Mitten</string>
     <string name="copied">copied</string>
-    <string name="service_description">i read what\'s on your screen and tap, swipe and type for you, only while i work on something you asked for or something i do on my own: a one-time task, a routine or a rule. i also see the words of every notification, so a task can read your recent ones and a rule can wait for one. what a task reads goes to the AI model so it can choose the next step.</string>
+    <string name="service_description">i read what\'s on your screen and tap, swipe and type for you, only while i work on something you asked for or something i do on my own: a one-time task, a routine or a rule. i also see the words of every notification, so a task can read your recent ones and a rule can wait for one. what a task reads goes to the AI model so it can choose the next step, with a screenshot when a screen has too few words.</string>
 </resources>

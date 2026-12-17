@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Added (test page)</title></head>
+<body style="font:20px sans-serif;margin:24px;background:#1d1b2e;color:#f4efe7">
+<h1>Added to your order</h1>
+<p id="item"></p>
+<script>document.getElementById("item").textContent = new URLSearchParams(location.search).get("item") || "";</script>
+</body></html>

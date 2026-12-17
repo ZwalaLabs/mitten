@@ -20,6 +20,9 @@ object Wording {
 
     enum class Tone { PLAIN, GOOD, EMBER }
 
+    // Said when a task the user started shows no step yet, so the wait doesn't feel broken.
+    const val ACK = "on it."
+
     // Ends the question before a routine's first delete; the routine's later single deletes go without one (Schedules.deleteOk).
     const val ROUTINE_FIRST_DELETE = "this is the first time this routine deletes something, so i'm checking with you. after your yes, it deletes single items like this one without asking."
 
@@ -135,6 +138,9 @@ object Wording {
         (if (r.cond.isNotEmpty()) ", if ${r.cond}" else "")
 
     // Mitten's own line under a run's answer, so a message it held back is never reported as sent.
+    // Mitten's own line under a reply when the agent saved a fact without asking; the memory page forgets it.
+    fun remembered(text: String, old: String?) = "Remembered: \u201c$text\u201d" + (old?.let { ", instead of \u201c$it\u201d" } ?: "") + "."
+
     fun heldBack(chats: List<String>) = chats.distinct().let { c ->
         val names = c.map { "\u201c$it\u201d" }.let { n -> if (n.size == 1) n[0] else n.dropLast(1).joinToString(", ") + " and " + n.last() }
         (if (c.size == 1) "Not sent: the message to " else "Not sent: the messages to ") + names +

@@ -107,6 +107,18 @@ class AskActivity : Activity() {
     private var typingInRun = false
     private var oops = false
     private var showResult = false
+
+    // A "done." sheet that rose as its run ended goes away on its own once read; one opened later to read stays.
+    private var justEnded = false
+    private var hideArmed = false
+    private var touched = false
+    private val autoHide = object : Runnable {
+        override fun run() {
+            if (isFinishing || touched || !showResult || Agent.running || Agent.waiting || listening) return
+            if (Agent.proposal() != null || Agent.memory() != null) return
+            if (Speaker.speaking) sheet.postDelayed(this, HIDE_POLL_MS) else finish()
+        }
+    }
     private var wasRunning = false
     // An intent that arrived while this sheet was about to be rebuilt for a new look; the rebuilt sheet handles it instead.
     private var replay = false
@@ -242,6 +254,11 @@ class AskActivity : Activity() {
     // A sheet that rose by itself can land under a finger already on its way to something else, so for a moment
     // it ignores taps outside it, on the mic, the chips and the menu button.
     private fun rose(i: Intent?) {
+        justEnded = i?.getBooleanExtra(EXTRA_ENDED, false) == true
+        if (!justEnded && ::sheet.isInitialized) {
+            sheet.removeCallbacks(autoHide)
+            hideArmed = false
+        }
         if (i?.getBooleanExtra(EXTRA_ROSE, false) == true) roseAt = SystemClock.uptimeMillis()
     }
 
@@ -253,6 +270,17 @@ class AskActivity : Activity() {
     private fun recover() {
         if (trouble != null && troubleGone()) trouble = null
     }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && !touched) {
+            touched = true
+            sheet.removeCallbacks(autoHide)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    // TalkBack reads a sheet slowly, a swipe at a time, so it never goes away on its own there.
+    private fun talkBack() = getSystemService(android.view.accessibility.AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
 
     override fun onPause() {
         super.onPause()
@@ -270,8 +298,8 @@ class AskActivity : Activity() {
         super.onStop()
         // Home may still be resumed beside the sheet in split screen, so it would never hear its own onResume to come back.
         if (!isChangingConfigurations) MittenActivity.uncovered()
-        // Closing the sheet closes its answer too.
-        if (!isChangingConfigurations) Speaker.stop(this)
+        // Closing the sheet closes its answer too, but not "on it.", which the sheet sliding away for the first step would cut off.
+        if (!isChangingConfigurations && !Speaker.acking) Speaker.stop(this)
         if (!isChangingConfigurations && openedAt > 0) {
             if (!submitted && abandonable) Analytics.capture("sheet_abandoned", "from" to openedFrom, "ms_open" to SystemClock.elapsedRealtime() - openedAt, "had_text" to field.text.isNotBlank())
             openedAt = 0L
@@ -281,6 +309,7 @@ class AskActivity : Activity() {
 
     override fun onDestroy() {
         sheets -= this
+        sheet.removeCallbacks(autoHide)
         stopMic()
         super.onDestroy()
     }
@@ -293,7 +322,7 @@ class AskActivity : Activity() {
         steps = Steps(this)
         stopBtn = button("stop", Btn.LINE, R.drawable.ic_stop) {
             // Stop appears as a spoken task starts, so a tap meant for something else must not end the run.
-            if (!Agent.running) { Speaker.stop(this); render() }
+            if (!Agent.running) { Speaker.stop(this); Agent.forget(this, null); render() }
             else if (SystemClock.uptimeMillis() - stopShown >= 1500) { Agent.stop(this); render() }
         }
 
@@ -614,7 +643,15 @@ class AskActivity : Activity() {
     }
 
     private fun render() {
-        if (wasRunning && !Agent.running) showResult = true
+        if (wasRunning && !Agent.running) {
+            showResult = true
+            justEnded = true
+        }
+        if (Agent.running) {
+            hideArmed = false
+            touched = false
+            sheet.removeCallbacks(autoHide)
+        }
         // Only a run that starts under an open sheet arms the stop guard; a sheet opened mid-run is opened to press stop.
         val justStarted = rendered && Agent.running && !wasRunning
         rendered = true
@@ -758,6 +795,10 @@ class AskActivity : Activity() {
                 // last one was scrolled to: blank when it's shorter.
                 if (fresh) result.scrollTo(0, 0)
                 resultVisible = true
+                if (justEnded && Agent.resultOk && back == null && !hideArmed && !touched && !talkBack()) {
+                    hideArmed = true
+                    sheet.postDelayed(autoHide, HIDE_MS)
+                }
                 // Only recovery is offered under an answer. A stopped task starts over only if the user started it here; one that
                 // couldn't be done can always be tried again. A Try again of a routine or rule is still that routine's or rule's run, so it isn't "mine".
                 val mine = Agent.task == asked && Agent.userTask
@@ -797,6 +838,8 @@ class AskActivity : Activity() {
                 resting = true
             }
         }
+        // A reading can run a minute, past the screen's timeout, and the screen going dark would close the sheet and stop it.
+        if (Speaker.speaking) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // An answer being read out can be stopped from whatever the sheet shows next.
         if (Speaker.speaking && !running) {
             stopVisible = true
@@ -828,7 +871,7 @@ class AskActivity : Activity() {
             question.requestLayout()
         }
         if (memo != null) {
-            memoText.text = "“${memo.second}”"
+            memoText.text = "“${memo.second}”" + (Agent.memoryReplaces(memo.first)?.let { "\ninstead of “$it”" } ?: "")
             val err = Agent.memoryError(memo.first)
             memoError.text = err.orEmpty()
             memoError.visibility = if (err == null) View.GONE else View.VISIBLE
@@ -978,6 +1021,7 @@ class AskActivity : Activity() {
 
     // cancel() leaves Google's recogniser recording for seconds; destroy() closes the mic.
     private fun stopMic() {
+        sheet.removeCallbacks(opening)
         sheet.removeCallbacks(settle)
         settleAt = 0L
         sheet.removeCallbacks(quiet)
@@ -1088,8 +1132,12 @@ class AskActivity : Activity() {
         wordsAt = 0L
         postQuiet(QUIET_MS)
         render()
-        recognizer = session()
+        // The mic opens once the chime is over, so it never hears it.
+        val chime = Chimes.play(this, Chimes.Chime.LISTEN)
+        if (chime == 0L) recognizer = session() else sheet.postDelayed(opening, chime)
     }
+
+    private val opening = Runnable { if (listening && recognizer == null) recognizer = session() }
 
     private var voiceService: ComponentName? = null
     // The words of the sentence being said now, not yet final.
@@ -1421,6 +1469,7 @@ class AskActivity : Activity() {
         const val EXTRA_KEY = "key"
         const val EXTRA_AT = "at"
         const val EXTRA_ROSE = "rose"
+        const val EXTRA_ENDED = "ended"
         private const val ROSE_GUARD_MS = 700L
         private const val EXTRA_APP = "app"
         private const val EXTRA_OPEN = "open"
@@ -1475,6 +1524,8 @@ class AskActivity : Activity() {
         var resumedAt = 0L
             private set
         private const val STATE_RESULT = "result"
+        private const val HIDE_MS = 5_000L
+        private const val HIDE_POLL_MS = 1_000L
         private const val STATE_RUNNING = "running"
         private const val STATE_REPLAY = "replay"
 

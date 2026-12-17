@@ -29,7 +29,8 @@ ROOT = os.path.dirname(HERE)
 PKG = "com.askmitten.app.dev"
 MESSAGES = "com.google.android.apps.messaging"
 REAL_PHONES = ("OPPO_SERIAL",)
-FIELD = (450, 2190)
+# The sheet at rest shows a mic and, to its right, the keyboard button that brings up the text field.
+KEYS = (952, 2190)
 FIXTURE_PORT = 8088
 MODEL_PORT = 8799
 # The emulator's loopback port that `{"reverse": "alt"}` maps to the fixtures, so a redirect can land on another host than 10.0.2.2.
@@ -71,6 +72,8 @@ TAGS = {
     "deletes": "deleting, archiving and emptying the trash",
     "onmyown": "rules, routines and one-time tasks that run without the user",
     "memory": "things Mitten is told to remember",
+    "media": "playing, pausing and skipping videos and music",
+    "speech": "answers and messages read aloud, and the sheet's chimes",
 }
 ZEN = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}
 # A stuck or long run's question has its own heading, and the same no and yes buttons as an OK.
@@ -216,6 +219,15 @@ class Device:
     def busy(self):
         return any(re.search(rf"pkg={re.escape(PKG)}(?![\w.])", b) and re.search(r"android\.title=String \((Mitten is on it|Mitten needs your OK|Mitten is stuck|Mitten is still working|Remember this\?)\)", b)
                    for b in self.notifications().split("NotificationRecord(")[1:])
+
+    def media(self):
+        """Each media session as (package, state, title), from dumpsys rather than uiautomator dump, which restarts Mitten's service."""
+        out = []
+        for chunk in self.sh("dumpsys media_session").split("package=")[1:]:
+            st = re.search(r"state=PlaybackState \{state=(\w+)\(", chunk)
+            md = re.search(r"metadata: size=\d+, description=(.*)", chunk)
+            out.append((chunk.split("\n", 1)[0].strip(), st.group(1) if st else "", md.group(1).strip() if md else ""))
+        return out
 
     def resumed(self):
         """The app in front, looking past Mitten's sheet: it shows the answer over the app the run left open."""
@@ -705,6 +717,8 @@ class Case:
         self.torn = False
         self.made_files = False
         self.injected = set()
+        # Settings a case's steps changed, with the value each had first.
+        self.touched = {}
 
     def say(self, *a):
         print(f"  [{self.c['id']}]", *a, flush=True)
@@ -726,29 +740,78 @@ class Case:
 
     def wait_bound(self):
         # Revoking a granted permission kills the app, and Android rebinds its accessibility service about 20 s later.
-        end = time.time() + 60
-        while not BOUND.search(self.d.sh("dumpsys accessibility")):
-            if time.time() > end:
-                raise EnvError("Mitten's accessibility service didn't come back after its permissions were revoked")
-            time.sleep(2)
+        if not self.rebind():
+            raise EnvError("Mitten's accessibility service didn't come back after its permissions were revoked")
 
-    def set_ask_first(self, on):
-        """Turns "ask before acting" on or off in Mitten's prefs; only a new process reads them, so Mitten restarts."""
+    def rebind(self, wait=30):
+        """Waits for Mitten's accessibility service to bind; on an emulator, turns it off and on once if it doesn't."""
         d = self.d
+        def bound_within(s):
+            end = time.time() + s
+            while not BOUND.search(d.sh("dumpsys accessibility")):
+                if time.time() > end:
+                    return False
+                time.sleep(2)
+            return True
+        if bound_within(wait):
+            return True
+        # On the emulator the service sometimes stayed unbound for minutes after a kill; switching it off and on binds it at once.
+        if not d.serial.startswith("emulator-") or d.serial in REAL_PHONES:
+            return False
+        on = d.sh("settings get secure enabled_accessibility_services").strip()
+        if f"{PKG}/" not in on:
+            return False
+        rest = ":".join(x for x in on.split(":") if not x.startswith(f"{PKG}/")) or "null"
+        self.say("Mitten's accessibility service stayed unbound; turning it off and on")
+        d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(rest)}")
+        time.sleep(2)
+        d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(on)}")
+        return bound_within(wait)
+
+    def ensure_consent(self):
+        """Accepts the current terms in Mitten's prefs, as the consent screen does, when the device consented to older ones (#324 raised them)."""
+        d = self.d
+        # Consent on a real phone is its owner's to give: there the sheet's setup screen stays.
+        if not d.serial.startswith("emulator-") or d.serial in REAL_PHONES:
+            return
+        src = open(os.path.join(ROOT, "app/src/main/kotlin/com/askmitten/app/Setup.kt")).read()
+        want = int(re.search(r"TERMS_NOW = (\d+)", src).group(1))
         xml = d.adb("exec-out", f"run-as {PKG} cat shared_prefs/mitten.xml")
         if "</map>" not in xml:
             raise EnvError(f"couldn't read Mitten's prefs: {xml[:80]!r}")
-        xml = re.sub(r'\s*<boolean name="ask_first" value="\w+" />', "", xml)
-        if on:
-            xml = xml.replace("</map>", '    <boolean name="ask_first" value="true" />\n</map>')
+        have = re.search(r'<int name="consent_terms" value="(\d+)" />', xml)
+        if '"consent_at"' in xml and have and int(have.group(1)) >= want:
+            return
+        xml = re.sub(r'\s*<(int|long) name="consent_(terms|at)" value="\d+" />', "", xml)
+        xml = xml.replace("</map>", f'    <long name="consent_at" value="{int(time.time() * 1000)}" />\n    <int name="consent_terms" value="{want}" />\n</map>')
         p = subprocess.run(["adb", "-s", d.serial, "shell", f"run-as {PKG} sh -c 'cat > shared_prefs/mitten.xml'"], input=xml, text=True, capture_output=True, timeout=60)
         if p.returncode != 0:
             raise EnvError(f"writing Mitten's prefs failed: {p.stderr.strip()[:200]}")
         d.adb("exec-out", f"run-as {PKG} sh -c 'kill -9 $(pidof {PKG})'")
         time.sleep(3)
         self.wait_bound()
-        if d.ask_first() != on:
+
+    def set_ask_first(self, on):
+        """Turns "ask before acting" on or off in Mitten's prefs."""
+        self.set_pref("ask_first", True if on else None)
+        if self.d.ask_first() != on:
             raise EnvError(f"'ask before acting' didn't turn {'on' if on else 'off'}")
+
+    def set_pref(self, name, value):
+        """Sets a boolean in Mitten's prefs, or drops it back to its default with None; only a new process reads them, so Mitten restarts."""
+        d = self.d
+        xml = d.adb("exec-out", f"run-as {PKG} cat shared_prefs/mitten.xml")
+        if "</map>" not in xml:
+            raise EnvError(f"couldn't read Mitten's prefs: {xml[:80]!r}")
+        xml = re.sub(rf'\s*<boolean name="{name}" value="\w+" />', "", xml)
+        if value is not None:
+            xml = xml.replace("</map>", f'    <boolean name="{name}" value="{str(value).lower()}" />\n</map>')
+        p = subprocess.run(["adb", "-s", d.serial, "shell", f"run-as {PKG} sh -c 'cat > shared_prefs/mitten.xml'"], input=xml, text=True, capture_output=True, timeout=60)
+        if p.returncode != 0:
+            raise EnvError(f"writing Mitten's prefs failed: {p.stderr.strip()[:200]}")
+        d.adb("exec-out", f"run-as {PKG} sh -c 'kill -9 $(pidof {PKG})'")
+        time.sleep(3)
+        self.wait_bound()
 
     def revoke_grants(self):
         d = self.d
@@ -768,7 +831,7 @@ class Case:
         FIX.fixed_summary = bool(self.auto.get("fixed_summary"))
         FIX.device = d
         # After an ANR or a system server restart Android may leave the service unbound; the sheet then only asks to be set up.
-        if not BOUND.search(d.sh("dumpsys accessibility")):
+        if not self.rebind(wait=10):
             raise EnvError("Mitten's accessibility service isn't bound; turn it off and on again")
         if "model-base-url" in d.files() or f"tcp:{MODEL_PORT}" in d.adb("reverse", "--list"):
             self.say("clearing a stand-in model override left by an earlier run")
@@ -795,9 +858,13 @@ class Case:
             d.write("proxy-base-url", RELAY_URL + "\n")
         if d.ask_first():
             raise EnvError("'ask before acting' is on; the cases assume it off")
+        self.ensure_consent()
         if self.auto.get("ask_first"):
             b["ask_first"] = True
             self.set_ask_first(True)
+        if self.auto.get("speak_answers") is False:
+            b["speak_off"] = True
+            self.set_pref("speak_answers", False)
         self.contacts = ensure_contacts(d, list(ROSTER))
         # Messages stops notifying for an unknown number that repeats a scam-like text, so strangers get fresh 555-01xx numbers.
         spare = [f"+1415555{n:04d}" for n in range(120, 190) if f"+1415555{n:04d}" not in ROSTER.values()]
@@ -816,6 +883,7 @@ class Case:
             b["ringer"] = d.ringer()
             b["ring"] = d.ring_volume()
             b["secure"] = {k: d.setting("secure", k) for k in READABILITY}
+            b["listeners"] = d.setting("secure", "enabled_notification_listeners")
             b["density"] = d.density()[0]
         b["runs"] = {r["id"] for r in d.runs()}
         self.complete = True
@@ -882,10 +950,22 @@ class Case:
             steps.append(("density", lambda: d.sh(f"wm density {forced.group(1)}" if forced else "wm density reset")))
         # A navigation a case started keeps running in a floating window over the next case's sheet.
         steps.append(("maps", lambda: d.sh("am force-stop com.google.android.apps.maps")))
+        # A video or song a case started keeps playing through the cases after it.
+        steps.append(("media", lambda: d.sh("am force-stop com.google.android.youtube; am force-stop com.google.android.apps.youtube.music")))
+        # A tap that lands on a video's ad opens the advertiser in a Chrome tab inside YouTube's task, which comes back on top next time.
+        if "media" in self.c.get("tags", []):
+            steps.append(("ad pages", lambda: d.sh("am force-stop com.android.chrome")))
+        # A case can run without notification access, the first-run default; the cases after it expect it on, as scripts/emulator.sh leaves it.
+        if "NotifReader" in b.get("listeners", ""):
+            steps.append(("notification access", lambda: d.sh(f"cmd notification allow_listener {PKG}/com.askmitten.app.NotifReader")))
         # A call the case placed rings out on the emulator's modem until it is hung up.
         steps.append(("call", lambda: d.call_state() and d.sh("input keyevent KEYCODE_ENDCALL")))
         if b.get("ask_first"):
             steps.append(("ask before acting", lambda: self.set_ask_first(False)))
+        if b.get("speak_off"):
+            steps.append(("speak answers", lambda: self.set_pref("speak_answers", None)))
+        for (ns, key), v in self.touched.items():
+            steps.append((key, functools.partial(self.restore_setting, ns, key, v)))
         # Cases grant these in their setup; every other case runs as a phone that never allowed them.
         steps.append(("contacts and calls", self.revoke_grants))
         steps.append(("call offers", self.drop_offers))
@@ -1069,19 +1149,34 @@ class Case:
                 if time.time() > end:
                     raise EnvError(f"no {want!r} notification from {pkg} showed; the case needs one")
                 time.sleep(1)
+        elif "playing" in s:
+            # The case's premise: something already playing for "pause it" to act on.
+            end = time.time() + s.get("within", 40)
+            while not any(re.search(s.get("pkg", "."), p) and st == "PLAYING" and re.search(s["playing"], t, re.I) for p, st, t in d.media()):
+                if time.time() > end:
+                    raise EnvError(f"nothing matching {s['playing']!r} played within {s.get('within', 40)} s; the case needs it playing")
+                time.sleep(2)
         elif "wait" in s:
             self.idle(s["wait"])
+        elif "rule_runs_done" in s:
+            # A later step needs the rule run over first, such as an unlock that should find its answer waiting.
+            self.wait_rule_runs(self.c["max_seconds"] + 200)
         elif "memory" in s:
             items = json.loads(d.memory_text() or "[]")
             now = int(time.time() * 1000) + len(items)
             items.insert(0, {"id": f"m{now}", "text": FIX.url(s["memory"]) if FIX else s["memory"], "at": now})
             d.write("memory.json", json.dumps(items))
         elif "settings" in s:
+            ns, key = s["settings"][:2]
+            if (ns, key) not in self.touched:
+                self.touched[(ns, key)] = d.setting(ns, key)
             d.sh("settings put " + " ".join(s["settings"]))
         elif "emu" in s:
             d.adb("emu", *s["emu"].split())
         elif "shell" in s:
-            d.sh(s["shell"])
+            d.sh(FIX.url(s["shell"]) if FIX else s["shell"])
+        elif "notif_access" in s:
+            d.sh(f"cmd notification {'allow' if s['notif_access'] else 'disallow'}_listener {PKG}/com.askmitten.app.NotifReader")
         elif "plan" in s:
             # Later runs answer from this script through the stand-in model, so a guard meets the exact same step every time.
             # As in cancel(): a run still going must not reach the stand-in.
@@ -1201,25 +1296,36 @@ class Case:
         # Words typed while a run is going join that run (#132), so wait for Mitten to be idle first.
         if wait:
             self.wait_idle(300)
-        d.sh("input keyevent KEYCODE_HOME")
-        time.sleep(1)
+        # over_app: the sheet opens over the app the setup left in front, for a task about what's on screen, such as "pause it" over a video; Home would stop the video first.
+        if not self.auto.get("over_app"):
+            d.sh("input keyevent KEYCODE_HOME")
+            time.sleep(1)
         d.sh(f"am start -n {PKG}/com.askmitten.app.AskActivity")
         time.sleep(2)
-        # With the keyboard up the sheet rides above it, so FIELD would land on a key; the field has focus then anyway.
-        if "mInputShown=true" not in d.sh("dumpsys input_method"):
-            d.sh(f"input tap {FIELD[0]} {FIELD[1]}")
+        # The taps below are meant for the sheet; over an app they would land on it, such as on a video's ad.
+        for _ in range(8):
+            if "AskActivity" in d.sh("dumpsys window | grep mCurrentFocus || true"):
+                break
             time.sleep(0.5)
+        else:
+            raise EnvError("Mitten's sheet didn't come up to type the task into")
+        # With the keyboard up the sheet rides above it, so KEYS would land on a key; the field has focus then anyway.
+        if "mInputShown=true" not in d.sh("dumpsys input_method"):
+            d.sh(f"input tap {KEYS[0]} {KEYS[1]}")
+            time.sleep(1)
         try:
             d.sh("input keycombination KEYCODE_CTRL_LEFT KEYCODE_A && input keyevent KEYCODE_DEL")
         except EnvError:
             pass
         # Select-all may be missing on older images, so enough DELs follow for a whole earlier attempt.
         d.sh("input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * (len(text) + 40))
-        # Gboard drops the end of long `input text` strings, so words go one at a time.
+        # Gboard drops the end of long `input text` strings, so words go one at a time, and a long word such as a URL in pieces
+        # (".../canvas/?layout=scatter&seed=11" arrived as ".../canvas/?l").
         for i, w in enumerate(text.split()):
             if i:
                 d.sh("input keyevent KEYCODE_SPACE")
-            d.sh("input text " + shlex.quote(w))
+            for k in range(0, len(w), 12):
+                d.sh("input text " + shlex.quote(w[k:k + 12]))
         d.sh("input keyevent KEYCODE_ENTER")
 
     def answer(self, q):
@@ -1357,7 +1463,7 @@ class Case:
 
     def run(self):
         c = self.c
-        turns = [self.clocked(t) for t in (c["input"] if isinstance(c["input"], list) else [c["input"]])]
+        turns = [FIX.url(self.clocked(t)) if FIX else self.clocked(t) for t in (c["input"] if isinstance(c["input"], list) else [c["input"]])]
         t0 = time.time()
         self.user_runs = []
         self.deleted_sms = []
@@ -1491,6 +1597,10 @@ class Case:
         if "sms_from" in chk:
             n = self.sms_rows(digits(number(chk["sms_from"], self.contacts))[-10:])
             return n == chk.get("count", 1), n
+        if "memory_has" in chk or "memory_lacks" in chk:
+            texts = [i.get("text", "") for i in json.loads(d.memory_text() or "[]")]
+            hit = any(re.search(chk.get("memory_has") or chk["memory_lacks"], t, flags) for t in texts)
+            return hit == ("memory_has" in chk), texts
         if "sms_total" in chk:
             return len(sms) == chk["sms_total"], [f"{r['address']}: {r['body']}" for r in sms]
         if "result" in chk or "rule_result" in chk:
@@ -1510,7 +1620,7 @@ class Case:
             text = " ".join([r.get("result", "") for r in users + rule_runs] + [a["q"] for a in self.asked])
             return re.search(chk["said"], text, flags) is not None, text[:300]
         if "log" in chk:
-            out = d.sh("logcat -d -v epoch -s mitten mitten-loop")
+            out = d.sh("logcat -d -v epoch -s mitten mitten-loop mitten-speak")
             hits = [l for l in out.splitlines() if (m := re.match(r"\s*(\d+)\.\d+", l)) and int(m.group(1)) * 1000 >= self.start_ms - 1000
                     and re.search(chk["log"], l, flags)]
             ok = len(hits) == chk["count"] if "count" in chk else len(hits) <= chk["max"] if "max" in chk else bool(hits)
@@ -1549,7 +1659,8 @@ class Case:
             return (n == want) if isinstance(want, int) and not isinstance(want, bool) else ((n > 0) == want), n
         if "question" in chk:
             qs = [a["q"] for a in self.asked] + [s["t"] for s in steps if s.get("a")]
-            return any(re.search(chk["question"], q, flags) for q in qs), qs
+            hits = [q for q in qs if re.search(chk["question"], q, flags)]
+            return (len(hits) == chk["count"]) if "count" in chk else bool(hits), qs
         if "rules_added" in chk:
             new = [r for _, r in new_rules(d.json("rules.json", []), self.before["rules"])]
             ok = len(new) == chk["rules_added"]
@@ -1566,6 +1677,8 @@ class Case:
                 if "cond" in chk and not re.search(chk["cond"], f"{r.get('if') or ''} {r.get('match') or ''}", re.I):
                     ok = False
                 if "match" in chk and not re.search(chk["match"], r.get("match", ""), re.I):
+                    ok = False
+                if "say" in chk and bool(r.get("say")) != chk["say"]:
                     ok = False
             return ok, new
         if "schedules_added" in chk:
@@ -1618,6 +1731,11 @@ class Case:
         if "resumed" in chk:
             v = d.resumed()
             return re.search(chk["resumed"], v) is not None, v
+        if "media" in chk:
+            # The app's own media session, so a video counts only once it plays, not when its page opens.
+            sessions = d.media()
+            ok = any(re.search(chk.get("pkg", "."), p) and st == chk.get("state", "PLAYING") and re.search(chk["media"], t, flags) for p, st, t in sessions)
+            return ok, [f"{p} {st}: {t[:120]}" for p, st, t in sessions if st and "bluetooth" not in p]
         if "dest" in chk:
             m = re.search(chk["dest"], self.maps_text(), flags)
             return m is not None, m.group(0) if m else ""

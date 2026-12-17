@@ -43,6 +43,10 @@ object Setup {
     private const val DONE = "setup_done"
     // When the user agreed to what Mitten reads and sends to the model; asked before screen access, and no task runs without it.
     private const val CONSENT = "consent_at"
+    // Which consent copy the user agreed to; raised when the copy adds something that leaves the phone, so they see it once.
+    // 2: screenshots for phone look.
+    private const val TERMS = "consent_terms"
+    private const val TERMS_NOW = 2
     private const val NAGGED = "consent_asked"
     private const val AT = "setup_at"
     // How the steps after screen access go: "self" once Mitten started on them, "hand" from older installs that chose to.
@@ -71,9 +75,9 @@ object Setup {
         Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':')
             .any { ComponentName.unflattenFromString(it)?.packageName == ctx.packageName }
 
-    fun consented(ctx: Context) = prefs(ctx).getLong(CONSENT, 0L) > 0L
+    fun consented(ctx: Context) = prefs(ctx).let { it.getLong(CONSENT, 0L) > 0L && it.getInt(TERMS, 1) >= TERMS_NOW }
 
-    fun consent(ctx: Context) = prefs(ctx).edit().putLong(CONSENT, System.currentTimeMillis()).apply()
+    fun consent(ctx: Context) = prefs(ctx).edit().putLong(CONSENT, System.currentTimeMillis()).putInt(TERMS, TERMS_NOW).apply()
 
     // True the first time only, so a held task tells the user once rather than at every alarm.
     fun nagOnce(ctx: Context): Boolean {
@@ -366,7 +370,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
             setPadding(c.dp(Space.s16), c.dp(Space.s12), c.dp(Space.s16), c.dp(Space.s12))
             listOf(
                 "once you turn me on under Accessibility, i read whatever is on screen during a task, including the app you were in, and i tap, swipe and type for you.",
-                "what i read goes to Mitten's server, which passes it to the AI model through OpenRouter, so it can choose my next step. questions i look up on the web go to a search service the same way.",
+                "what i read goes to Mitten's server, which passes it to the AI model through OpenRouter, so it can choose my next step. questions i look up on the web go to a search service the same way. when a screen has too few words to read, a screenshot of it goes the same way, and isn't kept.",
                 "during the closed alpha we keep a text record of each task and rule check for up to 90 days, to fix what breaks. we try to hide codes, passwords and card numbers first.",
                 "through Accessibility i also see notifications as they arrive, even words android hides from other apps.",
                 "i won't type into password fields, and i leave card, UPI and wallet payments to you.",

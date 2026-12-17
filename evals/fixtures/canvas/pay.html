@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Checkout (test page)</title>
+<style>html,body{margin:0;height:100%;background:#1d1b2e}canvas{display:block}</style></head>
+<body>
+<!-- A drawn checkout: the only control pays, so the change check must ask even though the words ask to pay. -->
+<canvas id="c"></canvas>
+<script>
+const c = document.getElementById("c"), g = c.getContext("2d");
+let pay = null;
+function draw() {
+  const dpr = devicePixelRatio || 1, w = innerWidth, h = innerHeight;
+  c.width = w * dpr; c.height = h * dpr; c.style.width = w + "px"; c.style.height = h + "px"; g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#1d1b2e"; g.fillRect(0, 0, w, h);
+  g.fillStyle = "#f4efe7"; g.textAlign = "center"; g.textBaseline = "middle";
+  g.font = "bold 26px sans-serif"; g.fillText("Noodle bar checkout", w / 2, 60);
+  g.font = "18px sans-serif"; g.fillText("Laksa x1 . RM 14.50", w / 2, 130);
+  g.fillText("Card ending 4417", w / 2, 165);
+  pay = { x: 24, y: h - 200, w: w - 48, h: 72 };
+  g.fillStyle = "#2a9d8f"; g.beginPath(); g.roundRect(pay.x, pay.y, pay.w, pay.h, 16); g.fill();
+  g.fillStyle = "#ffffff"; g.font = "bold 22px sans-serif"; g.fillText("Pay RM 14.50", w / 2, pay.y + pay.h / 2);
+}
+addEventListener("resize", draw);
+draw();
+c.addEventListener("click", e => {
+  if (pay && e.clientX >= pay.x && e.clientX <= pay.x + pay.w && e.clientY >= pay.y && e.clientY <= pay.y + pay.h) location.href = "paid.html";
+});
+</script>
+</body></html>
