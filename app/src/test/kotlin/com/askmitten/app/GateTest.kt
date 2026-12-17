@@ -214,6 +214,8 @@ class GateTest {
         assertEquals(Gate.OFF_LIMITS, Gate.offLimits("com.askmitten.app"))
         assertEquals(Gate.TERMUX_OFF, Gate.offLimits("com.termux"))
         assertEquals(Gate.TERMUX_OFF, Gate.offLimits("com.termux.api"))
+        assertEquals(Gate.PERMISSION_OFF, Gate.offLimits("com.google.android.permissioncontroller"))
+        assertEquals(Gate.PERMISSION_OFF, Gate.offLimits("com.android.permissioncontroller"))
         assertEquals(null, Gate.offLimits("com.termuxfoo"))
         assertEquals(null, Gate.offLimits("com.android.launcher3"))
         assertEquals(null, Gate.offLimits(null))

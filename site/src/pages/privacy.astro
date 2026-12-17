@@ -22,19 +22,20 @@ import Mitten from '../components/Mitten.astro';
         <section>
           <h2>what Mitten reads on your screen.</h2>
           <p>to tap and type for you, it reads the text on your screen and in notifications. that text, what you asked, the things you told Mitten to remember and, when it looks for the right app, the names of your apps go through our server and OpenRouter to the company that hosts the AI model. they see the real text. we’ve set OpenRouter to use only hosts that don’t store the text or train on it.</p>
-          <p>Mitten never records video. when a screen has too few words to read, such as a game, a map or a drawing, and only during a task, it takes a screenshot of that screen, made smaller, and sends it the same way to a model that reads images, on a host that doesn’t keep it. the screenshot isn’t stored on your phone, on our server or in the task’s text record; only the model’s short answer is. this needs Android 11 or later. it never looks at money apps, a password box or the notifications, and apps that hide their screen come out black.</p>
+          <p>Mitten never records video. when a screen has too few words to read, such as a game, a map or a drawing, and only during a task, it takes a screenshot of that screen, made smaller, and sends it the same way to a model that reads images, on a host that doesn’t keep it. the screenshot isn’t stored on your phone, on our server or in the task record; only the model’s short answer is. this needs Android 11 or later. it never looks at money apps, a password box or the notifications, and apps that hide their screen come out black.</p>
         </section>
 
         <section>
           <h2>your contacts.</h2>
-          <p>if you allow it, Mitten looks up the person you name, like “text Kenji” or “call Lucía”, in the contacts on your phone. only the names and numbers that match go along with that task, the same way as screen text, and they’re part of that task’s text record. Mitten never sends your whole contact list and never changes it.</p>
+          <p>if you allow it, Mitten looks up the person you name, like “text Kenji” or “call Lucía”, in the contacts on your phone. only the names and numbers that match go along with that task, the same way as screen text, and they’re part of that task’s record. Mitten never sends your whole contact list and never changes it.</p>
         </section>
 
         <section>
           <h2>what we keep.</h2>
-          <p>in app versions from the first public release on, for tasks and rule checks that use Mitten’s built-in AI, we keep a text record of each step: what you asked, the screen and notification text Mitten read, the things you told it to remember, the names of your apps when it looked them up, and what it did. it’s stored with Langfuse in the EU and deleted within 90 days.</p>
+          <p>in app versions from the first public release on, for tasks and rule checks that use Mitten’s built-in AI, we keep a task record with the text of each step: what you asked, the screen and notification text Mitten read, the things you told it to remember, the names of your apps when it looked them up, and what it did. it’s stored with Langfuse in the EU and deleted within 90 days.</p>
           <p>before storing it we hide one-time codes, passwords, card numbers and any number of 4 or more digits. that catches the usual forms, not every one: a code written out in words, or a password with no label next to it, can get through. everything else stays as Mitten saw it, including names, messages, addresses and emails.</p>
-          <p>we also count things like setup steps, tasks run, approvals and crashes, with PostHog in the EU, along with details about your phone, like its model, Android version, language, time zone, screen size and mobile carrier. the counts never include the words of your tasks, messages or screen, and they’re filed under the same random id as your task records. during the alpha, you can’t switch any of this off.</p>
+          <p>we also count things like setup steps, tasks run, approvals and crashes, with PostHog in the EU, along with details about your phone, like its model, Android version, language, time zone, screen size and mobile carrier. the counts never include the words of your tasks, messages or screen, and they’re filed under the same random id as your task records.</p>
+          <p>in app versions that have it, you can turn off “share usage stats” in Mitten’s settings. from then on we keep no task records and your phone sends no counts. our server still passes your words to the AI model, and counts how much you use. task records already kept stay until they’re deleted within 90 days.</p>
         </section>
 
         <section>

@@ -66,7 +66,7 @@ object Media {
             else -> live ?: all.firstOrNull()
         } ?: return when (w) {
             "play" -> "error: no app has anything to play; open the app and start it there"
-            "pause" -> "error: nothing is playing, so there is nothing to pause"
+            "pause" -> "nothing is playing, so nothing was paused. That is the answer: tell the user, with nothing to check"
             else -> "error: nothing is playing, so there is nothing to skip"
         }
         val app = Skills.label(ctx, c.packageName)

@@ -84,7 +84,6 @@ object Agent {
     // How long after a call tap the call may take to go live before the run's answer shows anyway.
     private const val LIVE_WAIT_MS = 5_000L
     const val ID_CALL = 9
-    private const val ID_CONSENT = 11
     private const val HALT_MS = 40_000L
     private const val SENDS_WAIT_MS = 15_000L
     private const val UNLOCK_MS = 60_000L
@@ -525,10 +524,11 @@ object Agent {
     // waits for it so its line is in the answer.
     private val memoryChecks = java.util.concurrent.CopyOnWriteArrayList<java.util.concurrent.Future<*>>()
 
-    fun checkMemoryLater(ctx: Context, fact: String, old: String?, then: (Changes.Verdict?) -> Unit) {
+    fun checkMemoryLater(ctx: Context, fact: String, old: String?, apps: Set<String>, then: (Changes.Verdict?) -> Unit) {
         val words = userWords
         val src = source
-        val f = java.util.concurrent.FutureTask { then(if (!running || halted()) null else Changes.judgeMemory(ctx, fact, old, words, src)) }
+        val picks = appPicks(apps)
+        val f = java.util.concurrent.FutureTask { then(if (!running || halted()) null else Changes.judgeMemory(ctx, fact, old, words, picks, src)) }
         memoryChecks += f
         kotlin.concurrent.thread(name = "mitten-memory", isDaemon = true) { f.run() }
     }
@@ -589,14 +589,25 @@ object Agent {
     @Volatile
     private var listed: Map<String, String> = emptyMap()
 
+    // The listed contacts whose names only sound like the name given (Pick.Like): a call or send to one always asks the user.
+    @Volatile
+    private var listedNear: Set<String> = emptySet()
+
     @Synchronized
-    fun noteListed(ctx: Context, all: List<Contacts.Number>, given: String) {
+    fun noteListed(ctx: Context, all: List<Contacts.Number>, given: String, near: Boolean = false) {
         if (!running) return
         val iso = Contacts.country(ctx)
-        listed = listed + all.flatMap { listOf("#" + Contacts.e164(it.number, iso) to given, it.name.trim().lowercase() to given) }
+        val keys = all.flatMap { listOf("#" + Contacts.e164(it.number, iso), it.name.trim().lowercase()) }
+        // Listed again under the same name (its full name, for a contact with two numbers), a contact still only sounds like it.
+        val again = keys.filter { listed[it] == given }.toSet()
+        listed = listed + keys.map { it to given }
+        listedNear = if (near) listedNear + keys else listedNear - (keys.toSet() - again)
     }
 
     fun listedName(who: String): String? = listed[who.trim().lowercase()]?.takeIf { running }
+
+    fun listedAsNear(ctx: Context, who: String, number: String) = running &&
+        (who.trim().lowercase() in listedNear || "#" + Contacts.e164(number, Contacts.country(ctx)) in listedNear)
 
     fun listedNumber(ctx: Context, number: String): String? = listed["#" + Contacts.e164(number, Contacts.country(ctx))]?.takeIf { running }
 
@@ -700,6 +711,14 @@ object Agent {
     @Volatile
     private var picks = ""
 
+    // The options the user picked this run, kept apart from userWords: the agent wrote them, maybe from a screen.
+    @Volatile
+    private var pickedOptions: List<String> = emptyList()
+
+    // Picks the memory check may take as the user's choice of an app: only options that are an installed app's name, so a pick can
+    // never carry a name, number or address into memory.
+    fun appPicks(apps: Set<String>) = pickedOptions.filter { it.trim().lowercase() in apps }.distinct()
+
     @Volatile
     private var savedWords = ""
 
@@ -725,6 +744,15 @@ object Agent {
     }
 
     fun isStrangerChat(chat: String) = running && chat in strangerChats
+
+    // Chats `phone chat` opened for a contact whose name only sounds like the user's: a send there needs the user's yes.
+    private val nearChats: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    fun nearChat(chat: String) {
+        if (running) nearChats.add(chat)
+    }
+
+    fun isNearChat(chat: String) = running && chat in nearChats
 
     // The words the latest reply judgement read, so a send can tell when the user has added some since.
     fun replyJudgedOn(): String? = replyJudge?.first
@@ -1028,11 +1056,12 @@ object Agent {
         if (!running || halted()) return LinkCheck(null, null, 0)
         val link = url ?: shown
         val words = userWords
+        val notes = Memory.load(ctx).map { it.text }
         val yes = approved
         val src = source
         val seen = listOfNotNull(whereSeen(url ?: shown), near.takeIf { it.isNotBlank() }).joinToString("; ").ifEmpty { "not in a message this task read" }
         val f = java.util.concurrent.FutureTask {
-            val first = Links.judge(ctx, Links.prompt(link, how, seen, Links.NOT_YET, words, yes), yes, src)
+            val first = Links.judge(ctx, Links.prompt(link, how, seen, Links.NOT_YET, words, yes, notes), yes, src)
             val start = Links.host(url)
             if (first == null || first.say == Links.Say.BACK_OFF || !follow) return@FutureTask Triple(null, first, 1)
             // An address with no host to follow can't be looked at, so a go on its words alone goes to the user.
@@ -1041,7 +1070,7 @@ object Agent {
             // A link into the local network is never requested, so there is nothing more for the check to see: the user decides.
             if (page.local) return@FutureTask Triple(page, Links.Verdict(Links.Say.ASK, Links.Basis.PAGE, "it points into the local network"), 1)
             if (page.error == null && Links.sameSite(page.hosts.lastOrNull(), start)) return@FutureTask Triple(page, first, 1)
-            Triple(page, Links.judge(ctx, Links.prompt(link, how, seen, Links.described(page), words, yes), yes, src), 2)
+            Triple(page, Links.judge(ctx, Links.prompt(link, how, seen, Links.described(page), words, yes, notes), yes, src), 2)
         }
         kotlin.concurrent.thread(name = "mitten-links", isDaemon = true) { f.run() }
         val until = t0 + SENDS_WAIT_MS
@@ -1485,7 +1514,6 @@ object Agent {
         // Mitten is tapping through its own setup; its end starts what waited.
         if (SelfSetup.running) return "Mitten is still setting itself up"
         if (!MittenService.running) return "${Wording.APP} is off in Accessibility settings"
-        if (!Setup.consented(ctx)) return "Open ${Wording.APP} and agree to what I read first."
         if (origin != null) queue.removeAll { it.origin == origin }
         val id = runId + 1
         val key = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
@@ -1585,14 +1613,17 @@ object Agent {
         }
         approved = emptyList()
         picks = ""
+        pickedOptions = emptyList()
         callNotes = emptyList()
         declinedCalls = emptySet()
         listed = emptyMap()
+        listedNear = emptySet()
         heldSends = emptyList()
         rememberedNow = emptyList()
         memoryChecks.clear()
         recipientOk.clear()
         strangerChats.clear()
+        nearChats.clear()
         checked = emptyList()
         checkedFor = ""
         refusedChange = null
@@ -2269,6 +2300,13 @@ object Agent {
         Speaker.say(ctx, "your turn. $step. then tap continue.")
     }
 
+    // A line said beside a question Android asks, when answers are spoken.
+    fun sayAside(ctx: Context, line: String) {
+        val voiced = Features.SPEECH && (aloud || (watched && Prefs.speakAnswers(ctx)))
+        if (Speaker.quiet(ctx, voiced, alone(), woken) != null) return
+        Speaker.say(ctx, line)
+    }
+
     // From the sheet's Continue and the notification's; only a tap well clear of the agent's own input counts.
     fun carryOn() {
         if (tooSoon()) return
@@ -2291,6 +2329,7 @@ object Agent {
         if (!running || runId != run) return@synchronized
         val line = "Mitten asked ${Changes.quoted(mask(question))} and the user picked ${Changes.quoted(mask(option))}"
         picks += "\n$line"
+        pickedOptions = pickedOptions + option
         approved = approved + line
     }
 
@@ -2325,13 +2364,6 @@ object Agent {
     // shown is what a lock screen that hides sensitive content may show instead: the title, unless it quotes the task.
     fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title) =
         post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown)
-
-    // A saved task that comes due on an install set up before the consent screen: said once, and its tap opens that screen.
-    fun askConsent(ctx: Context) {
-        if (!Setup.nagOnce(ctx)) return
-        val tap = PendingIntent.getActivity(ctx, ID_CONSENT, MittenActivity.open(ctx, MittenActivity.Page.SETUP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        post(ctx, ID_CONSENT, CHANNEL_ASK, "Your tasks are on hold", "Open ${Wording.APP} and agree to what I read first.", ongoing = false, actions = emptyList(), tap = tap)
-    }
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)
 

@@ -326,8 +326,6 @@ object Rules {
     // notification, whose title then names the sender. In a group chat the title is the group, so the sender decides.
     @Synchronized
     fun check(ctx: Context, pkg: String, app: String, title: String, text: String, sender: String? = null) {
-        // A condition check sends the notification to the model, which needs the same consent as a task.
-        if (!Setup.consented(ctx)) return
         val now = System.currentTimeMillis()
         val name = clean(app)
         val who = sender ?: title

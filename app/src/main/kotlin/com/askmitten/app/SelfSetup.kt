@@ -20,7 +20,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-// Mitten turns on its own setup by tapping through Android's pages for it, as the user agreed to: it taps only in the page it opened.
+// Mitten turns on its own setup by tapping through Android's pages for it, as the screen-access step tells the user: it taps only in the page it opened.
 object SelfSetup {
     // The microphone's prompt shows over Mitten itself, so it goes first; running in the background usually turns on exact
     // timing too, so that comes after it. Notification access waits for the user's own tap, so it goes last.
@@ -82,7 +82,6 @@ object SelfSetup {
 
     // only: the steps this run may turn on; null for every step still off.
     fun start(a: MittenActivity, back: MittenActivity.Page, only: Collection<Checks.Id>? = null) {
-        if (!Setup.consented(a)) return a.push(MittenActivity.Page.SETUP)
         val svc = MittenService.service() ?: return
         // Agent.run holds this lock while it starts a run, so the two never start together.
         synchronized(Agent) {

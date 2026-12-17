@@ -843,6 +843,34 @@ it("files a run's turns and phone commands under one run, sent once, with nothin
 	expect(traced).toHaveLength(5);
 }, 20_000);
 
+it("sends nothing to Langfuse for an app whose user turned usage stats off", async () => {
+	const t = await token();
+	const run = "3c9e1f20-7a4b-4d5c-9e8f-1a2b3c4d5e6f";
+	const app = { "X-Mitten-Version": "0.9.0", "X-Mitten-Source": "user", "X-Mitten-Steps": "none" };
+	const off = { ...app, "X-Mitten-Trace": "off" };
+	const messages = [{ role: "user", content: "what's on my calendar?" }];
+	const end = (headers: Record<string, string>) =>
+		SELF.fetch("https://api.test/v1/runs/end", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${t}`, ...headers },
+			body: JSON.stringify({ session_id: run, task: "what's on my calendar?", outcome: "done" }),
+		});
+	const r = await ask(t, { messages, session_id: run }, { ...off, "X-Mitten-Turn": "1" });
+	expect(r.status).toBe(200);
+	expect(r.text).toBe(stream(0.001));
+	await ask(t, { messages }, { ...off, "X-Mitten-Source": "rule" });
+	expect(traced).toHaveLength(0);
+	// A run whose first turn was traced still sends no end once the switch is off.
+	await ask(t, { messages, session_id: run }, { ...app, "X-Mitten-Turn": "2" });
+	expect(traced).toHaveLength(1);
+	expect((await end(off)).status).toBe(204);
+	await new Promise((ok) => setTimeout(ok, 600));
+	expect(traced).toHaveLength(1);
+	expect((await end(app)).status).toBe(204);
+	for (let i = 0; i < 50 && traced.length === 1; i++) await new Promise((ok) => setTimeout(ok, 20));
+	expect(traced).toHaveLength(2);
+}, 20_000);
+
 it("stores a small span for any request, however many parts it has", async () => {
 	const t = await token();
 	const call = { id: "", type: "function", function: { name: "", arguments: "" } };

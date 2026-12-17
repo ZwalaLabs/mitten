@@ -222,7 +222,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
                 eye.mood = PebbleView.Mood.ASKING
                 title.say("i need a hand first.")
                 line.text = Checks.blocking(c) ?: off.short
-                val setup = !Setup.consented(c) || !MittenService.running && Setup.unfinished(c)
+                val setup = !MittenService.running && Setup.unfinished(c)
                 offer(if (setup) "set me up" else "open settings") { app.push(if (setup) MittenActivity.Page.SETUP else MittenActivity.Page.SETTINGS) }
                 talk = false
                 "fix"

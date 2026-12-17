@@ -132,10 +132,7 @@ object Scheduler {
         for (s in Schedules.load(ctx)) {
             if (s.id in waiting || s.id in counting || s.id in waking || s.id in offline.keys) continue
             val due = Schedules.dueOf(s, now)
-            // Left unhandled until the user agrees, so the next check after that runs it or reports it missed.
-            if (due != null && !Setup.consented(ctx)) {
-                Agent.askConsent(ctx)
-            } else if (due != null) {
+            if (due != null) {
                 Schedules.touch(ctx, s.id, due)
                 start(ctx, s.id)
             } else if (unobserved(s, now) && !Agent.holds(ORIGIN + s.id)) {
@@ -167,11 +164,6 @@ object Scheduler {
         val ctx = context.applicationContext
         // Deleted while it waited: let whatever queued behind it go.
         val late = lateBy(ctx, id) ?: return drain(ctx)
-        // Held rather than missed, so an install set up before the consent screen keeps its one-time tasks.
-        if (!Setup.consented(ctx)) {
-            Agent.askConsent(ctx)
-            return drain(ctx)
-        }
         // A 7:00 order must not land at noon after the phone was off or busy, so a late schedule is reported, not run.
         if (late > LATE_MS + (if (exact(ctx)) 0 else WINDOW_MS)) {
             return settle(ctx, id, "Missed", "It was due ${late / 60_000} minutes ago, so it didn't run.")

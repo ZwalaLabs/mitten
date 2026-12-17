@@ -8,8 +8,10 @@ Actions:
 media pause | media play | media next | media previous   (whatever is playing, in any app)
 torch on | torch off
 dnd on | dnd off   (Do Not Disturb)
-volume STREAM N   (STREAM is media, ring, alarm, notification or call; N is 0 to 100, up or down; "the volume" while something plays is media; muting or silencing the phone is ring 0, muting music or a video is media 0)
-alarm HH:MM [DAYS] ["LABEL"]   (24-hour time; DAYS only for a repeating alarm, such as mon,tue,wed,thu,fri; LABEL only if the user gave one)
+volume STREAM N   (STREAM is media, ring, alarm, notification or call; N is 0 to 100, up or down; "the volume" while something plays is media; muting music or a video is media 0)
+bright N | bright up | bright down | bright auto   (screen brightness; N is 0 to 100)
+ring normal | ring vibrate | ring silent   (muting or silencing the phone is ring vibrate; ring silent only for no vibration either)
+alarm HH:MM [DAYS] ["LABEL"]   (24-hour time; DAYS only when the user asks for it to repeat, such as mon,tue,wed,thu,fri for every weekday; never for today, tomorrow or one date, since Clock rings at the next HH:MM on its own; LABEL only if the user gave one)
 timer SECONDS ["LABEL"]
 
 Answer none when the request:

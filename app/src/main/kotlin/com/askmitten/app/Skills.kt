@@ -63,6 +63,10 @@ object Skills {
         return s.packages.firstOrNull { installed(ctx, it) }
     }
 
+    // The one installed app a card names, such as WhatsApp Business for the whatsapp card when its label is "WA Business".
+    fun appFor(ctx: Context, name: String): String? = catalogue(ctx).firstOrNull { it.name.equals(name.trim(), ignoreCase = true) && it.name != BASICS }
+        ?.packages?.filter { installed(ctx, it) }?.singleOrNull()
+
     // A disabled app can't be opened, so its card isn't on (Chrome and Google Photos are disabled on the Oppo test phone).
     private fun installed(ctx: Context, pkg: String) = runCatching { ctx.packageManager.getApplicationInfo(pkg, 0).enabled }.getOrDefault(false)
 

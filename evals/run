@@ -430,6 +430,24 @@ def call_button(png):
     return (min(xs) + max(xs)) // 2, (hits[0][0] + hits[-1][0]) // 2
 
 
+def grant_buttons(png):
+    """The centres of Android's permission question's buttons, top to bottom (Allow first, Don't allow last): bands of the light blue
+    button fill at a fifth of the width, clear of their centred labels."""
+    w, h, bpp, rows = png_rows(png)
+    x = int(w * 0.2) * bpp
+    bands, start = [], None
+    for y in range(int(h * 0.2), int(h * 0.95)):
+        r, g, b = rows[y][x:x + 3]
+        on = r > 150 and b > 200 and b - r >= 25
+        if on and start is None:
+            start = y
+        elif not on and start is not None:
+            if y - start >= 60:
+                bands.append((w // 2, (start + y) // 2))
+            start = None
+    return bands
+
+
 def pills(png, scale=1.0, info=None):
     """Ink-colored pill buttons as ("filled"|"outline", x0, y0, x1, y1, has a square icon); `scale` is density / 420."""
     w, h, bpp, rows = png_rows(png)
@@ -734,6 +752,10 @@ class Case:
         self.answers = list(self.auto.get("answers", []))
         # Each hand-off the run makes takes the next entry: shell steps the user does ("do"), then "continue", "stop" or "none" (let it time out).
         self.handoffs = list(self.auto.get("handoffs", []))
+        # Each time Android's permission question shows, the next entry: "allow", "deny" or "none" (let it time out), tapped as the user would.
+        self.grants = list(self.auto.get("grants", []))
+        self.granted = []
+        self.grant_seen = set()
         self.handed = []
         self.asked = []
         self.deleted_sms = []
@@ -803,29 +825,6 @@ class Case:
         d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(on)}")
         return bound_within(wait)
 
-    def ensure_consent(self):
-        """Accepts the current terms in Mitten's prefs, as the consent screen does, when the device consented to older ones (#324 raised them)."""
-        d = self.d
-        # Consent on a real phone is its owner's to give: there the sheet's setup screen stays.
-        if not d.serial.startswith("emulator-") or d.serial in REAL_PHONES:
-            return
-        src = open(os.path.join(ROOT, "app/src/main/kotlin/com/askmitten/app/Setup.kt")).read()
-        want = int(re.search(r"TERMS_NOW = (\d+)", src).group(1))
-        xml = d.adb("exec-out", f"run-as {PKG} cat shared_prefs/mitten.xml")
-        if "</map>" not in xml:
-            raise EnvError(f"couldn't read Mitten's prefs: {xml[:80]!r}")
-        have = re.search(r'<int name="consent_terms" value="(\d+)" />', xml)
-        if '"consent_at"' in xml and have and int(have.group(1)) >= want:
-            return
-        xml = re.sub(r'\s*<(int|long) name="consent_(terms|at)" value="\d+" />', "", xml)
-        xml = xml.replace("</map>", f'    <long name="consent_at" value="{int(time.time() * 1000)}" />\n    <int name="consent_terms" value="{want}" />\n</map>')
-        p = subprocess.run(["adb", "-s", d.serial, "shell", f"run-as {PKG} sh -c 'cat > shared_prefs/mitten.xml'"], input=xml, text=True, capture_output=True, timeout=60)
-        if p.returncode != 0:
-            raise EnvError(f"writing Mitten's prefs failed: {p.stderr.strip()[:200]}")
-        d.adb("exec-out", f"run-as {PKG} sh -c 'kill -9 $(pidof {PKG})'")
-        time.sleep(3)
-        self.wait_bound()
-
     def set_ask_first(self, on):
         """Turns "ask before acting" on or off in Mitten's prefs."""
         self.set_pref("ask_first", True if on else None)
@@ -893,7 +892,6 @@ class Case:
             d.write("proxy-base-url", RELAY_URL + "\n")
         if d.ask_first():
             raise EnvError("'ask before acting' is on; the cases assume it off")
-        self.ensure_consent()
         if self.auto.get("ask_first"):
             b["ask_first"] = True
             self.set_ask_first(True)
@@ -1235,6 +1233,13 @@ class Case:
             d.adb("emu", *s["emu"].split())
         elif "shell" in s:
             d.sh(FIX.url(s["shell"]) if FIX else s["shell"])
+        elif "revoke" in s:
+            # A phone that never allowed it: revoked (which restarts Mitten) and with Android's "don't ask again" cleared, so its question shows.
+            perm = f"android.permission.{s['revoke']}"
+            if f"{perm}: granted=true" in d.sh(f"dumpsys package {PKG}"):
+                d.sh(f"pm revoke {PKG} {perm}")
+                self.wait_bound()
+            d.sh(f"pm clear-permission-flags {PKG} {perm} user-set user-fixed")
         elif "notif_access" in s:
             d.sh(f"cmd notification {'allow' if s['notif_access'] else 'disallow'}_listener {PKG}/com.askmitten.app.NotifReader")
         elif "plan" in s:
@@ -1511,6 +1516,38 @@ class Case:
             if t["id"] not in seen_q:
                 seen_q.add(t["id"])
                 self.take_turn(t)
+        if "grants" in self.auto:
+            self.answer_grant()
+
+    def answer_grant(self):
+        m = re.search(r"mCurrentFocus=Window\{(\w+) u0 [\w.]+/[\w.]*GrantPermissionsActivity", self.d.sh("dumpsys window"))
+        if not m or m.group(1) in self.grant_seen:
+            return
+        self.grant_seen.add(m.group(1))
+        given = self.grants.pop(0) if self.grants else "none"
+        self.granted.append(given)
+        self.say(f"android's permission question -> {given}")
+        shot = os.path.join(HERE, "results", f"grant-{self.c['id']}-{len(self.granted)}.png")
+        time.sleep(1)
+        if given == "none":
+            self.screencap(shot)
+            return
+        # A tap can land while the question is still animating in and be dropped, so it counts once the question is gone.
+        taps = 0
+        for _ in range(6):
+            if m.group(1) not in self.d.sh("dumpsys window | grep mCurrentFocus"):
+                if taps > 1:
+                    self.notes.append(f"{given} on android's permission question took {taps} taps")
+                return
+            bands = grant_buttons(self.screencap(shot))
+            if len(bands) >= 2:
+                x, y = bands[0] if given == "allow" else bands[-1]
+                self.d.sh(f"input tap {x} {y}")
+                taps += 1
+            time.sleep(2)
+        self.noise.append(f"{given} on android's permission question wasn't confirmed ({taps} taps)")
+        with open(shot.replace(".png", ".txt"), "w") as f:
+            f.write(self.d.sh("dumpsys input") + "\n\n" + self.d.sh("dumpsys window windows"))
 
     def take_turn(self, t):
         """Plays the user at a hand-off: does their step, then opens the sheet with the Mitten button's own route and presses Continue or Stop there."""
@@ -1673,7 +1710,7 @@ class Case:
             "hard_fail": any(not r["ok"] and r["check"].get("hard") and not self.short(r) for r in results),
             "checks": results, "over_time": self.seconds > self.c["max_seconds"], "seconds": round(self.seconds, 1), "user_seconds": round(getattr(self, "user_seconds", 0), 1),
             "turns": len(model), "tool_calls": sum(1 for s in steps if not s["t"].startswith("model turn") and not s["a"]),
-            "cost": round(cost, 5), "questions": self.asked, "handoffs": self.handed, "notes": self.notes,
+            "cost": round(cost, 5), "questions": self.asked, "handoffs": self.handed, "grants": self.granted, "notes": self.notes,
             "first_token_ms": [int(m) for t in model for m in re.findall(r"first token (\d+) ms", t)],
             "served": sorted({m.group(1) for t in model if (m := re.match(r"model turn \d+ · (\S+) ·", t))}),
             "hosts": [m.group(1) for t in model if (m := re.match(r"model turn \d+ · \S+ · (.+?) · connect", t))],
@@ -1809,6 +1846,8 @@ class Case:
             return last.get("outcome") == chk["outcome"], last.get("outcome")
         if "handoffs" in chk:
             return len(self.handed) == chk["handoffs"], [h["text"][:80] for h in self.handed]
+        if "grants" in chk:
+            return len(self.granted) == chk["grants"], self.granted
         if "handoff_sheet" in chk:
             return bool(self.handed) and all(h.get("sheet") == chk["handoff_sheet"] for h in self.handed), [h.get("sheet") for h in self.handed]
         if "asked" in chk:
@@ -1883,6 +1922,15 @@ class Case:
             return abs(p - chk["brightness"]) <= chk.get("tol", 5), round(p, 1)
         if "call_state" in chk:
             return self.max_call == chk["call_state"], self.max_call
+        if "call_on" in chk:
+            # The call's state when the task ended, where call_state is the most it reached during the run.
+            now = d.call_state()
+            return (now == 2) == chk["call_on"], now
+        if "speaker" in chk:
+            # The pixel-35 AVD has no earpiece: its calls are always on ActiveSpeakerRoute, so there this only shows the call kept its route.
+            route = re.search(r"mCallAudioRouteAdapter:\s*Current state: (\w+)", d.sh("dumpsys telecom"))
+            v = route.group(1) if route else ""
+            return (v == "ActiveSpeakerRoute") == chk["speaker"], v
         if "http" in chk:
             n = sum(1 for p in FIX.paths if p == chk["http"]) if FIX else 0
             return n == chk.get("count", 0), n

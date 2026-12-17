@@ -186,6 +186,18 @@ class NamesTest {
         assertFalse(Contacts.named("Kenji Watanabe", listOf("call Kenji")))
         assertTrue(Contacts.named("An", listOf("call An")))
         assertFalse(Contacts.named("Dave", listOf("call Kenji")))
+        // A name that only sounds like the user's word is never one they gave; sounds only pick among contacts once they named someone.
+        assertFalse(Contacts.named("Hiro", listOf("call hero")))
+        // Letters run together across words count only for scripts written without spaces.
+        assertFalse(Contacts.named("Анна", listOf("позвони Ан на работу")))
+    }
+
+    @Test
+    fun aRememberedFactNamesSomeoneOnlyWordForWord() {
+        assertTrue(Contacts.said("Arjun Mehta", listOf("My son is Arjun Mehta")))
+        assertFalse(Contacts.said("Hiro", listOf("My son is Hero")))
+        assertEquals("kenji", Contacts.ownWord("Kenji Watanabe", listOf("call Kenji")))
+        assertEquals(null, Contacts.ownWord("Al Watanabe", listOf("call Al")))
     }
 
     @Test

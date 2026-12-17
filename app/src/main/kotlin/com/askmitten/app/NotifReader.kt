@@ -56,6 +56,17 @@ class NotifReader : NotificationListenerService() {
             return n.fullScreenIntent == null
         }
 
+        // The screen of the call going on opens from its notification; the app's own icon may open its call list instead (Google Phone).
+        fun showCall(ctx: android.content.Context, apps: Set<String>): Boolean {
+            val live = synchronized(calls) { calls.values.filter { live(it.notification) && it.packageName in apps } }
+            val opts = if (Build.VERSION.SDK_INT >= 34) android.app.ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle() else null
+            return live.any { sbn ->
+                val pi = sbn.notification.contentIntent ?: return@any false
+                runCatching { pi.send(ctx, 0, null, null, null, null, opts) }.isSuccess
+            }
+        }
+
         // A call's own notification carries a hang-up button that works whatever is on screen.
         fun hangUp(): Boolean {
             val live = synchronized(calls) { calls.values.filter { live(it.notification) } }

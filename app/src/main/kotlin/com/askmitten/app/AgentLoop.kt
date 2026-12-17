@@ -53,11 +53,12 @@ object AgentLoop {
     private const val SLOW_WRITE_MS = 1_000L
     // The instant pick's own deadline, and a little more for its thread.
     private const val INSTANT_WAIT_MS = 4500L
-    private val SWITCH_READS = setOf("/media", "/torch", "/dnd", "/dark")
-    private val READS = setOf("/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
-    // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s, a hand-off to the user (its
-    // 5 minutes and a screen read) 330 s, a batch 60 s, the rest 30 s.
-    private val SLOW = setOf("/ask", "/when", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/call", "/search", "/look")
+    private val SWITCH_READS = setOf("/media", "/torch", "/dnd", "/dark", "/bright", "/ring")
+    private val READS = setOf("/alarm", "/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
+    // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s (chat and who for Android's
+    // contacts question), a hand-off to the user (its 5 minutes and a screen read) and a call (its question, then Android's) 330 s, a rule (its question, then notification
+    // access) 400 s, a batch 60 s, the rest 30 s.
+    private val SLOW = setOf("/ask", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/search", "/look", "/chat", "/who")
     private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply"
     // What every asking command except phone ask prints when the user says no or doesn't answer.
     const val DECLINE = "error: the user did not approve"
@@ -251,6 +252,8 @@ object AgentLoop {
         val t0 = SystemClock.elapsedRealtime()
         // Started first, so the reply judge runs while the rest of the prompt is built.
         val offer = runCatching { NotifReply.offer(ctx, Agent.task) }.getOrNull()
+        // Reading the defaults took 498 ms on the emulator (2026-12-17), so it runs beside the rest of the prompt.
+        val defaultsLater = java.util.concurrent.FutureTask { Defaults.summary(ctx) }.also { thread(name = "mitten-defaults", isDaemon = true) { it.run() } }
         // Matched on the user's own words: a rule's prompt also quotes other people's.
         Skills.fresh()
         val on = Skills.on(ctx)
@@ -266,10 +269,15 @@ object AgentLoop {
             if (yes == null && d.asked != null) Log.i(TAG, "opening built before the draft check answered")
             draftNote(d, Skills.label(ctx, d.pkg), yes)
         }
+        val td = SystemClock.elapsedRealtime()
+        val defaults = runCatching { defaultsLater.get(1, TimeUnit.SECONDS) }.getOrDefault("")
+        val defaultsMs = SystemClock.elapsedRealtime() - td
         val tu = SystemClock.elapsedRealtime()
         val under = if (r.source == RunSource.USER) MittenService.under() else null
-        val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, note, replyHint, Prefs.speakAnswers(ctx), under)))
-        Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + (if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "") + cards.joinToString("") { ", card ${it.name}" } + (if (replyHint != null) ", reply offered" else "") + if (under != null) ", screen carried in ${SystemClock.elapsedRealtime() - tu} ms" else "")
+        val mode = ctx.getSystemService(android.media.AudioManager::class.java).mode
+        val callOn = NotifReader.talking() || mode == android.media.AudioManager.MODE_IN_CALL || mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+        val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, note, replyHint, Prefs.speakAnswers(ctx), defaults, under, callOn)))
+        Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + (if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "") + cards.joinToString("") { ", card ${it.name}" } + (if (replyHint != null) ", reply offered" else "") + (if (under != null) ", screen carried in ${SystemClock.elapsedRealtime() - tu} ms" else "") + ", waited $defaultsMs ms for default apps: $defaults")
         var format = 0
         val compactBytes = mark(ctx, r, "compact-kb")?.times(1024) ?: COMPACT_BYTES
         val longRunMs = mark(ctx, r, "long-s")?.times(1000L) ?: LONG_RUN_MS
@@ -518,11 +526,11 @@ object AgentLoop {
     private const val NOT_RUN_UNCHECKED = "error: not run: the step before it in this reply isn't its own confirmation; read its result, then end"
 
     // Steps whose printed result is read back from the system, so a phone done in the same reply may stand on it.
-    private val CONFIRMS = setOf("/volume", "/media", "/torch", "/dnd", "/dark", "/once", "/every", "/when")
+    private val CONFIRMS = setOf("/volume", "/media", "/torch", "/dnd", "/dark", "/bright", "/ring", "/once", "/every", "/when")
     private const val CONFIRMATION_LINE = "This line is the confirmation"
 
     fun confirms(c: PhoneCommand.Call, out: String): Boolean = c is PhoneCommand.Call.Route && !out.startsWith("error:") &&
-        (c.path in CONFIRMS && c.pairs.isNotEmpty() && (c.path != "/dark" || out.startsWith("dark theme:")) || CONFIRMATION_LINE in out)
+        (c.path in CONFIRMS && c.pairs.isNotEmpty() && (c.path != "/dark" || out.startsWith("dark theme:")) && (c.path != "/media" || !out.startsWith("nothing")) || CONFIRMATION_LINE in out)
     private const val NOT_RUN_TURN = "error: not run: the screen changed while it was the user's turn; read it and decide again"
     private const val SKIP = "skip"
     private const val GO_ON = "go"
@@ -911,10 +919,12 @@ object AgentLoop {
     }
 
     // The time and the cards go in the user message and earlier turns are never edited: hosts cache by prefix.
-    private fun opening(task: String, cards: List<Skills.Skill>, draft: String? = null, reply: String? = null, spoken: Boolean = true, screen: String? = null): String {
+    // callOn: a call is going on, which the screen the task starts on may not show ("put it on speaker").
+    private fun opening(task: String, cards: List<Skills.Skill>, draft: String? = null, reply: String? = null, spoken: Boolean = true, defaults: String = "", screen: String? = null, callOn: Boolean = false): String {
         val now = SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH).format(Date())
         // Small models skip phone fail and phone done --say when they are only in the brief, so the task message repeats them.
-        return "Task: $task\n\nOn the phone it is now $now (${TimeZone.getDefault().id}).\n\n" + draft.orEmpty() +
+        return "Task: $task\n\nOn the phone it is now $now (${TimeZone.getDefault().id})." + (if (callOn) " A phone call is on." else "") + "\n\n" +
+            (if (defaults.isEmpty()) "" else "Default apps on this phone: $defaults. An app `<about-the-user>` names for a kind of task comes before these and before `phone apps`.\n\n") + draft.orEmpty() +
             cards.joinToString("") { "Mitten already ran `phone skill ${it.name}` for you:\n\n${it.card()}\n\n---\n\n" } +
             (reply?.let { "$it\n\n" } ?: "") +
             (screen?.let { "The screen the user asked from, under the sheet, as phone screen prints it (its numbers work):\n\n$it\n\n---\n\n" } ?: "") +
@@ -950,7 +960,7 @@ object AgentLoop {
     }
 
     private fun run(r: Run, c: PhoneCommand.Call): String = when (c) {
-        is PhoneCommand.Call.Route -> timed(r, c.path, if (c.path == "/turn") 330 else if (c.path in SLOW) 200 else if (c.path == "/do") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
+        is PhoneCommand.Call.Route -> timed(r, c.path, if (c.path == "/turn" || c.path == "/call") 330 else if (c.path == "/when") 400 else if (c.path in SLOW) 200 else if (c.path == "/do") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
         is PhoneCommand.Call.Help -> PhoneCommand.help(c.topic)
         is PhoneCommand.Call.Plan -> {
             r.plan = c.items

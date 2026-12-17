@@ -14,6 +14,7 @@ import com.posthog.PostHogBootstrapConfig
 import com.posthog.PostHogEvent
 import com.posthog.android.PostHogAndroid
 import com.posthog.android.PostHogAndroidConfig
+import com.posthog.internal.PostHogNetworkStatus
 import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -22,7 +23,8 @@ import kotlin.concurrent.thread
 
 // How the app is used, sent to PostHog: counts, states and timings only. Never what the user
 // asked, screen or notification text, names, or other apps' package names; task records go through the proxy instead.
-// A build without a PostHog token (mitten.posthog.dev or .prod in gradle.properties) never sets the SDK up and sends nothing.
+// A build without a PostHog token (mitten.posthog.dev or .prod in gradle.properties) never sets the SDK up and sends nothing,
+// and neither does one whose user turned "share usage stats" off in Settings.
 object Analytics {
     private const val TAG = "mitten-analytics"
     private const val LOCAL_ID = "analytics-id"
@@ -36,12 +38,22 @@ object Analytics {
 
     // Everything else is dropped before it is queued, so an SDK default turned on later can't send something unvetted.
     private val EVENTS = setOf(
-        "setup_started", "setup_step", "restricted_help", "setup_consent", "setup_done", "checks",
+        "setup_started", "setup_step", "restricted_help", "setup_done", "checks",
         "run_started", "run_ended", "approval", "sheet_opened", "sheet_submitted", "sheet_abandoned", "saved_task_created",
         "\$screen", "\$exception", "Application Installed", "Application Updated", "Application Opened", "Application Backgrounded",
     )
 
-    val on get() = BuildConfig.POSTHOG_KEY.isNotEmpty()
+    val available get() = BuildConfig.POSTHOG_KEY.isNotEmpty()
+
+    // The user's "share usage stats" switch, which also tells the proxy not to keep task records (Endpoint.tag).
+    @Volatile
+    var shared = true
+        private set
+
+    val on get() = available && shared
+
+    // Whether the hosted proxy keeps task records of this install's runs: only runs of the in-app loop that go through it.
+    fun records(ctx: Context) = Prefs.inApp(ctx) && Endpoint.load(ctx).proxy
 
     // Events from before the SDK is set up (it waits for the install token), sent once it is.
     private val early = ArrayList<Pair<String, Map<String, Any>>>()
@@ -50,8 +62,9 @@ object Analytics {
     private var ready = false
 
     fun start(app: Application) {
+        shared = Prefs.usageStats(app)
         if (!on) {
-            Log.i(TAG, "off: this build has no PostHog token")
+            Log.i(TAG, if (available) "off: usage stats turned off" else "off: this build has no PostHog token")
             return
         }
         prefs(app).let { if (!it.contains(FIRST_OPEN)) it.edit().putLong(FIRST_OPEN, System.currentTimeMillis()).apply() }
@@ -68,6 +81,8 @@ object Analytics {
     }
 
     private fun setup(app: Application, id: String) {
+        // Turned off while the install token was fetched, or set up already by a second start(): the switch starts it again.
+        if (!on || ready) return
         val config = PostHogAndroidConfig(BuildConfig.POSTHOG_KEY, BuildConfig.POSTHOG_HOST).apply {
             captureDeepLinks = false
             // Its screen names are class or title strings; only show()'s own page names go out as \$screen.
@@ -90,8 +105,15 @@ object Analytics {
             errorTrackingConfig.inAppIncludes.add("com.askmitten.app")
             debug = BuildConfig.DEBUG
             addBeforeSend { clean(app, it) }
+            // Opting out stops new events but not the queue's timer, which would still send what was queued: while off, the
+            // queue sees no network, so those wait on the phone and go only if the user turns usage stats back on.
+            networkStatus = object : PostHogNetworkStatus {
+                override fun isConnected() = on && !Endpoint.offline(app)
+            }
         }
         PostHogAndroid.setup(app, config)
+        // The SDK keeps an opt-out from an earlier process.
+        PostHog.optIn()
         val held = synchronized(early) {
             ready = true
             early.toList().also { early.clear() }
@@ -99,6 +121,26 @@ object Analytics {
         held.forEach { (e, p) -> PostHog.capture(e, properties = p) }
         link(app)
         Log.i(TAG, "on: PostHog set up for install $id")
+    }
+
+    // The switch in Settings. Off, nothing more is captured or sent; on again, the SDK is set up if this process skipped it.
+    fun share(app: Application, yes: Boolean) {
+        Prefs.setUsageStats(app, yes)
+        shared = yes
+        Log.i(TAG, if (yes) "usage stats on" else "usage stats off")
+        if (!yes) {
+            synchronized(early) { early.clear() }
+            synchronized(this) { run = null }
+        }
+        if (!available) return
+        when {
+            !yes -> if (ready) PostHog.optOut()
+            ready -> {
+                PostHog.optIn()
+                link(app)
+            }
+            else -> start(app)
+        }
     }
 
     private val common by lazy {
@@ -137,8 +179,9 @@ object Analytics {
     // When the id changes (the first token after a local id, or a new token after the proxy refused one), the old id is
     // aliased to the new one, so the events sent under it stay with the id Settings shows and are deleted with it.
     // PostHog.alias() would send the SDK's own distinct id, which clean() never uses, so its event is sent here by hand.
+    // Skipped while off, so the alias waits in LINKED's old value and is sent when usage stats are back on.
     private fun link(ctx: Context) {
-        if (!ready) return
+        if (!ready || !on) return
         val now = installId(ctx)
         val p = prefs(ctx)
         val before = p.getString(LINKED, null)
@@ -166,7 +209,7 @@ object Analytics {
 
     // The proxy's idHash (proxy/src/token.ts): SHA-256 of the install id in the token mt1.<id>.<sig>, first 6 bytes as hex.
     // With no token (the user's own key, or offline so far) a random id kept here stands in, hashed the same way.
-    // Empty with analytics off and no token yet: nothing is filed under an id then.
+    // Empty in a build without a PostHog token and no install token yet: nothing is filed under an id then.
     fun installId(ctx: Context): String = identity(ctx).first
 
     fun hash(id: String): String = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8)).take(6).joinToString("") { "%02x".format(Locale.ROOT, it) }
@@ -180,7 +223,7 @@ object Analytics {
         cached?.takeIf { it.first == stamp }?.let { return it.second to it.third }
         val token = runCatching { file.takeIf { it.isFile }?.useLines { it.firstOrNull() }?.trim() }.getOrNull()
         val id = token?.split('.')?.takeIf { it.size == 3 && it[0] == "mt1" && it[1].isNotEmpty() }?.get(1)
-        val r = if (id != null) hash(id) to "token" else if (on) hash(localId(ctx)) to "local" else return "" to "none"
+        val r = if (id != null) hash(id) to "token" else if (available) hash(localId(ctx)) to "local" else return "" to "none"
         val changed = cached != null && cached?.second != r.first
         cached = Triple(stamp, r.first, r.second)
         if (changed) Handler(Looper.getMainLooper()).post { link(ctx) }

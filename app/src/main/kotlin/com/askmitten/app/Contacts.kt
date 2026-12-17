@@ -1,17 +1,20 @@
 package com.askmitten.app
 
 import android.Manifest
+import android.accounts.AccountManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract.CommonDataKinds.Phone
+import android.provider.ContactsContract.Data
 import android.provider.ContactsContract.PhoneLookup
+import android.provider.ContactsContract.RawContacts
 import android.telephony.PhoneNumberUtils
 import android.telephony.TelephonyManager
 
 // The phone's own contacts, read only to find the person a task names, so `phone call` and `phone chat` need no search screen.
 object Contacts {
-    class Number(val name: String, val number: String, val type: String, val primary: Boolean) {
+    class Number(val name: String, val number: String, val type: String, val primary: Boolean, val id: Long = 0) {
         fun shown() = if (name.isBlank()) number else "$name ($number)"
     }
 
@@ -35,7 +38,7 @@ object Contacts {
     // word ("Kenji" finds "Kenji Watanabe"). One person with one number, or with a default number, is the pick.
     fun pick(ctx: Context, who: String): Pick {
         val w = who.trim()
-        if (isNumber(w)) return Pick.One(Number(if (allowed(ctx)) nameOf(ctx, w).orEmpty() else "", w, "", true))
+        if (isNumber(w)) return Pick.One((if (allowed(ctx)) owner(ctx, w) else null)?.let { Number(it.first, w, "", true, it.second) } ?: Number("", w, "", true))
         if (!allowed(ctx)) return Pick.NoAccess
         // Android's filter matches the start of a word, so a Latin name of one or two letters ("An", "J") keeps only contacts it is a whole word of.
         val found = find(ctx, w).filter { !latin(w) || key(w).length > 2 || fits(w, it.name) }
@@ -46,14 +49,22 @@ object Contacts {
         if (people.size > 1) return Pick.Many(exact.take(MAX_LISTED), exact.size > MAX_LISTED)
         val nums = exact.distinctBy { digits(it.number) }
         val one = nums.singleOrNull() ?: nums.singleOrNull { it.primary } ?: return Pick.Many(nums.take(MAX_LISTED), nums.size > MAX_LISTED)
-        return Pick.One(one, partial(roman(w), roman(one.name)), sounded = !latin(w) && !fits(w, one.name))
+        // On the names as written, so a transliteration (मां to "mam", a word of "Miranda Mam") can't clear it; accents alone don't count.
+        val part = partial(w, one.name) && (!latin(w) || !latin(one.name) || partial(roman(w), roman(one.name)))
+        return Pick.One(one, part, sounded = !latin(w) && !fits(w, one.name))
     }
 
-    // Scripts written without spaces (田中 in 田中太郎) fit anywhere in the name.
-    fun fits(given: String, name: String) = key(given) == key(name) || !latin(given) && key(given).isNotEmpty() && key(name).contains(key(given)) ||
+    // Scripts written without spaces (田中 in 田中太郎) fit anywhere in the name; any other script only by whole words.
+    fun fits(given: String, name: String) = key(given) == key(name) || unspaced(given) && key(given).isNotEmpty() && key(name).contains(key(given)) ||
         words(given).let { g -> g.isNotEmpty() && g.all { it in words(name) } }
 
     private fun latin(s: String) = s.any { it in 'a'..'z' || it in 'A'..'Z' }
+
+    private fun unspaced(s: String) = s.any { Character.UnicodeScript.of(it.code) in UNSPACED }
+    private val UNSPACED = setOf(
+        Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA, Character.UnicodeScript.THAI,
+        Character.UnicodeScript.LAO, Character.UnicodeScript.KHMER, Character.UnicodeScript.MYANMAR,
+    )
 
     private fun partial(given: String, name: String): Boolean {
         if (key(given) == key(name)) return false
@@ -68,7 +79,8 @@ object Contacts {
     // (प्रिया and Priya) counts too, compared in Latin letters.
     fun named(who: String, sources: List<String>): Boolean = said(who, sources) || said(roman(who), sources.map { roman(it) })
 
-    private fun said(who: String, sources: List<String>): Boolean {
+    // The name word for word, never respelled or by sound: the only match that may say which remembered fact names someone.
+    fun said(who: String, sources: List<String>): Boolean {
         val w = words(who)
         if (w.isEmpty()) return false
         val joined = " " + w.joinToString(" ") + " "
@@ -76,18 +88,22 @@ object Contacts {
         return sources.any { s ->
             val ws = words(s)
             (" " + ws.joinToString(" ") + " ").contains(joined) || ws.any { key(it) == k } ||
-                (!latin(who) && key(s).contains(k))
+                (unspaced(who) && key(s).contains(k))
         }
     }
+
+    // A word of the name that the user's words hold as written ("Kenji" of "Kenji Watanabe" for "call Kenji"), or null.
+    fun ownWord(who: String, sources: List<String>): String? = words(who).firstOrNull { it.length >= MIN_SOUNDED && said(it, sources) }
 
     // Contacts whose words sound like each word of a name in another script, when no spelling met it. Vowels are where spellings
     // differ most (दीपक, dipak, Deepak), so only the first letter and the consonants count.
     private fun like(ctx: Context, w: String): Pick {
         val r = roman(w)
         if (latin(w) || r == w) return Pick.None
-        val want = words(r).map(::sound)
+        // A word of one or two letters sounds like too many names.
+        val want = words(r).also { ws -> if (ws.any { it.length < MIN_SOUNDED }) return Pick.None }.map(::sound)
         if (want.isEmpty()) return Pick.None
-        val all = rows(ctx, Phone.CONTENT_URI) { name -> words(roman(name)).map(::sound).let { have -> want.all { it in have } } }
+        val all = rows(ctx, Phone.CONTENT_URI) { name -> words(roman(name)).filter { it.length >= MIN_SOUNDED }.map(::sound).let { have -> want.all { it in have } } }
         return if (all.isEmpty()) Pick.None else Pick.Like(all.take(MAX_LISTED), all.size > MAX_LISTED)
     }
 
@@ -157,19 +173,19 @@ object Contacts {
         val key = key(name)
         // A name in another script than the saved one (प्रिया for Priya Nair) meets it in Latin letters.
         val r = roman(name)
-        return found.ifEmpty { if (key.isEmpty()) emptyList() else rows(ctx, Phone.CONTENT_URI) { key(it) == key || fits(r, roman(it)) } }
+        return found.ifEmpty { if (key.isEmpty()) emptyList() else rows(ctx, Phone.CONTENT_URI) { key(it) == key || (unspaced(r) || key(r).length >= MIN_SOUNDED) && fits(r, roman(it)) } }
     }
 
     private fun rows(ctx: Context, uri: Uri, keep: (String) -> Boolean): List<Number> {
         val out = ArrayList<Number>()
         runCatching {
-            ctx.contentResolver.query(uri, arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER, Phone.TYPE, Phone.LABEL, Phone.IS_SUPER_PRIMARY), null, null, null)?.use { c ->
+            ctx.contentResolver.query(uri, arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER, Phone.TYPE, Phone.LABEL, Phone.IS_SUPER_PRIMARY, Phone.CONTACT_ID), null, null, null)?.use { c ->
                 while (c.moveToNext() && out.size < MAX_READ) {
                     val name = c.getString(0).orEmpty()
                     val number = c.getString(1)?.trim().orEmpty()
                     if (number.isEmpty() || !keep(name)) continue
                     val type = Phone.getTypeLabel(ctx.resources, c.getInt(2), c.getString(3)).toString().lowercase()
-                    out += Number(name, number, type, c.getInt(4) != 0)
+                    out += Number(name, number, type, c.getInt(4) != 0, c.getLong(5))
                 }
             }
         }
@@ -178,10 +194,33 @@ object Contacts {
 
     private fun key(name: String) = name.lowercase().filter { it.isLetterOrDigit() }
 
-    private fun nameOf(ctx: Context, number: String): String? = runCatching {
-        ctx.contentResolver.query(Uri.withAppendedPath(PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number)), arrayOf(PhoneLookup.DISPLAY_NAME), null, null, null)
-            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    private fun owner(ctx: Context, number: String): Pair<String, Long>? = runCatching {
+        ctx.contentResolver.query(Uri.withAppendedPath(PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number)), arrayOf(PhoneLookup.DISPLAY_NAME, PhoneLookup._ID), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() to c.getLong(1) else null }
     }.getOrNull()
+
+    // The apps that keep their own entry for a contact: WhatsApp, Telegram and Signal each add one, under their own account, for every
+    // contact who is on them, with rows of their own kind ("…/vnd.com.whatsapp.profile"). Google's and the phone maker's accounts only
+    // store the standard kinds. One indexed query; an app that doesn't sync contacts is missing here even when the person is on it.
+    fun apps(ctx: Context, ids: Collection<Long>): Map<Long, List<String>> {
+        val known = ids.filter { it > 0 }.distinct()
+        if (known.isEmpty() || !allowed(ctx)) return emptyMap()
+        val owners = runCatching { AccountManager.get(ctx).authenticatorTypes.associate { it.type to it.packageName } }.getOrDefault(emptyMap())
+        val pm = ctx.packageManager
+        val out = LinkedHashMap<Long, MutableSet<String>>()
+        runCatching {
+            ctx.contentResolver.query(Data.CONTENT_URI, arrayOf(Data.CONTACT_ID, RawContacts.ACCOUNT_TYPE),
+                "${Data.CONTACT_ID} IN (${known.joinToString(",")}) AND ${Data.MIMETYPE} LIKE 'vnd.android.cursor.item/vnd.%'", null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val pkg = owners[c.getString(1) ?: continue] ?: continue
+                    if (pkg == ctx.packageName || pm.getLaunchIntentForPackage(pkg) == null) continue
+                    val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrNull() ?: continue
+                    out.getOrPut(c.getLong(0)) { linkedSetOf() } += label
+                }
+            }
+        }
+        return out.mapValues { it.value.toList() }
+    }
 
     fun digits(n: String): String = PhoneNumberUtils.normalizeNumber(n)
 
@@ -190,6 +229,7 @@ object Contacts {
         if (cut) "; more match and aren't listed" else ""
 
     private const val MAX_LISTED = 6
+    private const val MIN_SOUNDED = 3
     // Rows read for one name: a one-letter name can match most of the book, and only MAX_LISTED are ever shown.
     private const val MAX_READ = 200
 }

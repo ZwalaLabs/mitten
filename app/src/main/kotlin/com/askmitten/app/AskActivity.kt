@@ -659,7 +659,7 @@ class AskActivity : Activity() {
     // "set me up" resumes first-run setup when screen access is what's missing and setup was never finished; anything
     // else (the debug Termux engine) and every later time, Settings holds the fix.
     private fun setupFailed() = fail(Trouble.SETUP, Checks.blocking(this) ?: SETUP_LINE, { Checks.blocking(this) == null }) {
-        openHome(if (!Setup.consented(this) || !MittenService.running && Setup.unfinished(this)) MittenActivity.Page.SETUP else MittenActivity.Page.SETTINGS)
+        openHome(if (!MittenService.running && Setup.unfinished(this)) MittenActivity.Page.SETUP else MittenActivity.Page.SETTINGS)
     }
 
     private fun loudLine(on: Boolean) {
@@ -1201,7 +1201,8 @@ class AskActivity : Activity() {
         val options = Agent.choices.map { it.second }
         return when {
             Agent.picking -> "$q ${spokenList(options)}?"
-            options.isEmpty() -> "$q $SAY_YES_NO"
+            // A call's heading says it short ("call Hiro Protagonist?"); its number and where it came from are on the sheet.
+            options.isEmpty() -> "${Agent.title ?: q} $SAY_YES_NO"
             else -> "$q say ${spokenList(options + "cancel")}."
         }
     }

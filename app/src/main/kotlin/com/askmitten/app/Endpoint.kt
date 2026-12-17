@@ -44,12 +44,13 @@ object Endpoint {
 
     // What the proxy records with each turn: who started the run, which turn it is (0 for a rule's condition check), the app
     // version and, in a run, when the commands before it ran, as "started-ended" in milliseconds before now: the phone's
-    // clock may be wrong.
+    // clock may be wrong. With "share usage stats" off, it asks the proxy to keep no record of the call at all.
     fun tag(c: HttpURLConnection, ep: Config, source: RunSource, turn: Int, steps: List<AgentLoop.Step>? = null) {
         if (!ep.ours) return
         c.setRequestProperty("X-Mitten-Source", source.name.lowercase())
         c.setRequestProperty("X-Mitten-Turn", turn.toString())
         c.setRequestProperty("X-Mitten-Version", BuildConfig.VERSION_NAME)
+        if (!Analytics.shared) c.setRequestProperty("X-Mitten-Trace", "off")
         val now = SystemClock.elapsedRealtime()
         steps?.let { l -> c.setRequestProperty("X-Mitten-Steps", l.take(MAX_STEPS).joinToString(",") { "${now - it.from}-${now - it.to}" }.ifEmpty { "none" }) }
     }

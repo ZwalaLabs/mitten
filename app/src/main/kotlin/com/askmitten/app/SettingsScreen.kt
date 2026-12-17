@@ -101,7 +101,8 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             SelfSetup.report = null
         }
         if (states != reportFor) report = null
-        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|" + problems.joinToString { it.id.name } + "|$fixable|$report"
+        val defaults = Defaults.summary(c)
+        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|" + problems.joinToString { it.id.name } + "|$fixable|$report" + "|$defaults"
         if (key == drawn) return
         drawn = key
 
@@ -122,6 +123,18 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         rows.addView(c.group(need.map { needRow(it, restricted && it.id == Checks.Id.SCREEN) }))
         rows.addView(c.section("nice to have"))
         rows.addView(c.group(nice.map(::niceRow)))
+        rows.addView(c.section("your apps"))
+        rows.addView(c.group(listOf(
+            // Android owns these choices, so the row opens its page rather than copying them.
+            c.groupRow(null, "default apps", if (defaults.isEmpty()) "none set on this phone. tap to choose them." else "$defaults. tap to change them.", trailing = c.chevron()).apply {
+                setOnClickListener { runCatching { c.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) } }
+                pressable()
+            },
+            c.groupRow(null, "music, rides and more", "tell me once, like “i use Spotify for music”, and i'll remember it.", trailing = c.chevron()).apply {
+                setOnClickListener { app.push(MittenActivity.Page.MEMORY) }
+                pressable()
+            },
+        )))
         rows.addView(c.section("how i behave"))
         rows.addView(c.group(listOfNotNull(askFirstRow(), listenRow(), if (Features.SPEECH) speakRow() else null, tabRow(), lookRow())))
         rows.addView(c.section("about"))
@@ -130,6 +143,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
                 setOnClickListener { app.push(MittenActivity.Page.PRIVACY) }
                 pressable()
             },
+            usageRow(),
             linkRow("privacy policy", "https://askmitten.com/privacy/"),
             linkRow("terms", "https://askmitten.com/terms/"),
             installRow(),
@@ -275,6 +289,23 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             onChange = { Prefs.setListenOnOpen(c, it) }
         }
         return c.groupRow(null, "start listening when i open", "when you hold the power button", Look.soft, toggle)
+    }
+
+    private fun usageRow(): View? {
+        // Shown only when it turns something off in this build: counts, task records or both.
+        val records = Analytics.records(c)
+        val line = when {
+            Analytics.available && records -> "counts and masked task records that help us fix what breaks"
+            Analytics.available -> "counts of what works and what breaks, never your words or screens"
+            records -> "masked task records that help us fix what breaks"
+            else -> return null
+        }
+        val toggle = Toggle(c).apply {
+            set(Prefs.usageStats(c))
+            contentDescription = "share usage stats"
+            onChange = { Analytics.share(c.application, it) }
+        }
+        return c.groupRow(null, "share usage stats", line, Look.soft, toggle)
     }
 
     private fun stepsRow(): View {
@@ -432,16 +463,26 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             ep.proxy -> "your words go to the Mitten server at $host, which passes them to the AI model through OpenRouter."
             else -> "your words go to the AI model at $host."
         }
-        val counts = "we count things like setup steps, tasks run, approvals and crashes, with PostHog in the EU$DEVICE, so we can see what " +
+        val records = Analytics.records(c)
+        val counts = if (!Analytics.available) null else "we count things like setup steps, tasks run, approvals and crashes, with PostHog in the EU$DEVICE, so we can see what " +
             "breaks and fix it. the counts never include the words of your tasks, messages or screen"
-        val kept = (if (ownKey) "during the closed alpha $counts. "
-        else "during the closed alpha, when you use Mitten's built-in AI, we keep a text record of each step of a task or rule check: what you " +
-            "asked, the screen and notification text i read, the things you asked me to remember, and what i did. it's stored with Langfuse " +
-            "in the EU and deleted within 90 days. before storing it we hide one-time codes, passwords, card numbers and any number of 4 or " +
-            "more digits. that catches the usual forms, not every one, and everything else stays as i saw it. the AI model still sees the " +
-            "real text, so it can do the task. $counts, and they're filed under the same random id as your task records. ") +
-            "you can't switch any of this off during the alpha. " +
-            "email $CONTACT with your install id and we'll delete yours. we never sell it or use it for ads."
+        val stopped = listOfNotNull("task records".takeIf { records }, "counts".takeIf { counts != null }).joinToString(" or ")
+        val state = if (Analytics.shared) "“share usage stats” is on, so this is what we keep." else "“share usage stats” is off, so from when you " +
+            "turned it off we keep no $stopped." + (if (!records) "" else " task records from before then are deleted within 90 days. Mitten's " +
+            "server still passes your words to the AI model and counts how much you use.") + " with it on, we keep what's below."
+        val kept = if (!records && counts == null) "nothing: no task records, and no counts of how you use me." else listOfNotNull(
+            state,
+            if (!records) null else "during the closed alpha, when you use Mitten's built-in AI, we keep a task record of each task or rule check: what you " +
+                "asked, the screen and notification text i read, the things you asked me to remember, and what i did. it's stored with Langfuse " +
+                "in the EU and deleted within 90 days. before storing it we hide one-time codes, passwords, card numbers and any number of 4 or " +
+                "more digits. that catches the usual forms, not every one, and everything else stays as i saw it. the AI model still sees the " +
+                "real text, so it can do the task.",
+            counts?.let { if (records) "$it, and they're filed under the same random id as your task records." else "during the closed alpha $it." },
+            if (!records || !Analytics.shared) null else "turn off “share usage stats” and from then on we keep no task records: Mitten's server still " +
+                "passes your words to the AI model and counts how much you use, but stores none of what you asked or what i read. task records " +
+                "already kept stay until they're deleted.",
+            "email $CONTACT with your install id and we'll delete yours. we never sell it or use it for ads.",
+        ).joinToString(" ")
         val whenever = (if (Prefs.askFirst(c)) "a matching one goes to the model to act on only after you say yes."
         else "a matching one is sent to the model right away, and i act on it without asking. turn on “ask before acting” to check each one first.") +
             (if (inApp) " a rule with a condition, like “if it's about rent”, first sends each one that matches its app, person and words to the model, masked, for a quick yes or no."
@@ -455,7 +496,13 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             "what stays here" to (if (inApp) "your one-time tasks, routines and rules, and your settings stay on this phone." else "your one-time tasks, routines and rules, your settings and the pairing with my engine stay on this phone.") +
                 " so do the things you asked me to remember, and activity: what you asked, what i did and how it ended, for your last ${RunLog.MAX} tasks. clear it from the activity page." +
                 (if (inApp) "" else " my engine keeps short notes of the same tasks.") + " none of it is backed up or copied to a new phone.",
-            "turning it off" to "turn off “see and tap the screen” and i can't read or touch anything. stop any task with stop. delete a one-time task, routine or rule from its page.",
+            "turning it off" to "turn off “see and tap the screen” and i can't read or touch anything. stop any task with stop. delete a one-time task, routine or rule from its page." +
+                when {
+                    counts != null && records -> " turn off “share usage stats” and from then on we stop counting and keep no task records."
+                    counts != null -> " turn off “share usage stats” and from then on we stop counting."
+                    records -> " turn off “share usage stats” and from then on we keep no task records."
+                    else -> ""
+                },
         ).forEach { (head, text) ->
             body.addView(c.section(head))
             body.addView(c.text(Type.text16, text).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })

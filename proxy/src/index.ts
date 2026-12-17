@@ -810,6 +810,12 @@ async function runEnded(
 	return new Response(null, { status: 204 });
 }
 
+// Off for a call from an app whose user turned "share usage stats" off: nothing of it reaches Langfuse or the trace log.
+function tracer(req: Request, env: Cloudflare.Env, ctx: ExecutionContext): Tracer | undefined {
+	const lf = req.headers.get("X-Mitten-Trace") === "off" ? undefined : langfuse(env as TraceEnv);
+	return lf && { lf, log: ctx.exports.TraceLog };
+}
+
 export default {
 	async fetch(req, env, ctx) {
 		const { pathname } = new URL(req.url);
@@ -817,13 +823,12 @@ export default {
 			return req.method === "POST" ? install(req, env) : fail(405, "method", "Use POST.");
 		if (pathname === "/v1/chat/completions") {
 			if (req.method !== "POST") return fail(405, "method", "Use POST.");
-			const lf = langfuse(env as TraceEnv);
 			return chat(
 				req,
 				env,
 				ctx,
 				new DurableObjectMeter(ctx.exports.MeterObject),
-				lf && { lf, log: ctx.exports.TraceLog },
+				tracer(req, env, ctx),
 			);
 		}
 		if (pathname === "/v1/search") {
@@ -836,8 +841,7 @@ export default {
 		}
 		if (pathname === "/v1/runs/end") {
 			if (req.method !== "POST") return fail(405, "method", "Use POST.");
-			const lf = langfuse(env as TraceEnv);
-			return runEnded(req, env, ctx, lf && { lf, log: ctx.exports.TraceLog });
+			return runEnded(req, env, ctx, tracer(req, env, ctx));
 		}
 		// The app's warm-up opens a connection here while the Ask sheet is up.
 		if (pathname === "/v1/models" && (req.method === "GET" || req.method === "HEAD"))

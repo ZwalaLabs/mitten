@@ -49,6 +49,12 @@ object Prefs {
 
     fun setAskFirst(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(ASK_FIRST, on).apply()
 
+    private const val USAGE = "usage_stats"
+
+    fun usageStats(ctx: Context) = prefs(ctx).getBoolean(USAGE, true)
+
+    fun setUsageStats(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(USAGE, on).apply()
+
     private const val ENGINE = "engine"
     const val AUTO = "auto"
     const val APP = "app"

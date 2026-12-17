@@ -8,7 +8,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.FutureTask
 
-// A short model call that maps a request onto a few harmless one-step actions (media, torch, Do Not Disturb, volume, an
+// A short model call that maps a request onto a few harmless one-step actions (media, torch, Do Not Disturb, volume, brightness, the ringer, an
 // alarm, a timer) or says none. The model decides what the user meant; code only refuses anything outside the set.
 object Instant {
     class Pick(val command: String, val reply: String)
@@ -68,6 +68,8 @@ object Instant {
         return when (w[0]) {
             "media" -> w.getOrNull(1)?.takeIf { w.size == 2 && it in setOf("pause", "play", "next", "previous") }?.let { "phone media $it" }
             "torch", "dnd" -> w.getOrNull(1)?.takeIf { w.size == 2 && it in setOf("on", "off") }?.let { "phone ${w[0]} $it" }
+            "bright" -> w.getOrNull(1)?.takeIf { w.size == 2 && (it in setOf("up", "down", "auto") || it.toIntOrNull() in 0..100) }?.let { "phone bright $it" }
+            "ring" -> w.getOrNull(1)?.takeIf { w.size == 2 && it in setOf("normal", "vibrate", "silent") }?.let { "phone ring $it" }
             "volume" -> if (w.size == 3 && w[1] in STREAMS && (w[2] in setOf("up", "down") || w[2].toIntOrNull() in 0..100)) "phone volume ${w[1]} ${w[2]}" else null
             "alarm" -> alarm(w.drop(1), label)
             "timer" -> {

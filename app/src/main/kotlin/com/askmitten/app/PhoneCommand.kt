@@ -28,7 +28,7 @@ object PhoneCommand {
     // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask link`, `phone ask send`, `phone ask change`.
     private val KIND_ASKS = setOf("call", "join", "delete", "link", "send", "change")
     private val VERBS = setOf(
-        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "type", "swipe", "back", "home", "recents",
+        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
         "remember", "search", "look", "done", "fail", "wait", "help", "plan",
         // Old verbs, kept working but no longer taught.
@@ -130,7 +130,8 @@ object PhoneCommand {
             "set" -> route("/set", "sel" to arg(2), "to" to arg(3))
             "volume" -> if (n == 1) route("/volume") else route("/volume", "stream" to arg(2), "to" to arg(3))
             "media" -> if (n == 1) route("/media") else route("/media", "do" to arg(2))
-            "torch", "dnd", "dark" -> if (n == 1) route("/$verb") else route("/$verb", "to" to arg(2))
+            "torch", "dnd", "dark", "bright", "ring" -> if (n == 1) route("/$verb") else route("/$verb", "to" to arg(2))
+            "alarm", "screenshot" -> route("/$verb")
             "longpress" -> if (n >= 3) route("/longpress", "x" to arg(2), "y" to arg(3)) else route("/longpress", "sel" to arg(2))
             "type" -> if (n >= 3) route("/type", "sel" to arg(2), "text" to rest(3)) else route("/type", "text" to arg(2))
             "swipe" -> route("/swipe", "dir" to arg(2))
@@ -150,6 +151,7 @@ object PhoneCommand {
             "ask" -> if (n == 2 && (arg(2) == "send" || arg(2) == "change" || arg(2) == "link")) route("/ask", "kind" to arg(2), "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3))
                 else args.indexOf(PICK).let { i -> if (i < 0) route("/ask", "q" to rest(2)) else Call.Route("/ask", listOf("q" to args.subList(1, i).joinToString(" ")) + args.drop(i + 1).map { "pick" to it }.ifEmpty { listOf("pick" to "") }) }
             "when" -> rule(args.drop(1))
+            "who" -> route("/who", "who" to rest(2))
             "remember" -> args.indexOf("--replace").let { i ->
                 if (i < 0) route("/remember", "text" to rest(2))
                 else route("/remember", "text" to (args.subList(1, i) + args.drop(i + 2)).joinToString(" "), "replace" to args.getOrNull(i + 1).orEmpty())
@@ -264,6 +266,10 @@ phone volume [S N]      the volume levels; with S (media, ring, alarm, notificat
 phone media [pause|play|next|previous]   what is playing (app, title, playing or paused); with a word it pauses,
                         resumes or skips whatever plays, in any app and from any screen
 phone torch [on|off]    whether the torch is on; with a word it turns it on or off at once, from any screen
+phone bright [N|up|down|auto]    how bright the screen is; with a percent (as on the shade's slider), up, down or auto it sets it at once
+phone ring [normal|vibrate|silent]    the ringer mode; with a word it sets it at once
+phone alarm             when the next alarm rings, from any Clock app
+phone screenshot        saves a screenshot of the screen shown now to Photos
 phone dnd [on|off]      whether Do Not Disturb is on; with a word it turns it on or off at once, from any screen
 phone dark [on|off]     whether the dark theme is on; with a word it switches it, or opens its settings page when
                         Android doesn't let an app switch it
@@ -315,6 +321,8 @@ phone call "NAME"       place a phone call to a contact, by the name the user ga
 phone call "NAME" --app APP   a call in another app (WhatsApp, Telegram…) to a contact or number, checked the same way;
                         for Telegram also an @username the user wrote or that <about-the-user> gives;
                         it opens the person's chat in that app where it can, then tap its voice or video call button
+phone who "NAME"        the contact a name the user gave matches, with their numbers and the chat apps they're on
+                        (WhatsApp, Telegram…, from those apps' own entries in the contacts), before picking how to reach them
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone look "question"   only when phone screen shows too little (a game, map, drawing or canvas page): a quick
                         look at a screenshot answers the question, such as phone look "where is the Start button?",

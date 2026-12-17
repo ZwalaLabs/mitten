@@ -11,7 +11,8 @@ case "${1:-}" in
   set) call set --data-urlencode "sel=${2:-}" --data-urlencode "to=${3:-}" ;;
   volume) call volume --data-urlencode "stream=${2:-}" --data-urlencode "to=${3:-}" ;;
   media) call media --data-urlencode "do=${2:-}" ;;
-  torch|dnd|dark) call "$1" --data-urlencode "to=${2:-}" ;;
+  torch|dnd|dark|bright|ring) call "$1" --data-urlencode "to=${2:-}" ;;
+  alarm|screenshot) call "$1" ;;
   tapxy) call tapxy --data-urlencode "x=${2:-}" --data-urlencode "y=${3:-}" ;;
   longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "sel=${2:-}"; fi ;;
   type) if [ $# -ge 3 ]; then call type --data-urlencode "sel=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
@@ -23,16 +24,17 @@ case "${1:-}" in
   intent) args=(); for a in "${@:3}"; do args+=(--data-urlencode "a=$a"); done; WAIT=200 call intent --data-urlencode "action=${2:-}" "${args[@]}" ;;
   link) WAIT=200 call link --data-urlencode "url=${2:-}" ;;
   chat) a=(); k=; n=; for x in "${@:2}"; do if [ "$k" = --name ]; then n=$x; k=; elif [ "$x" = --name ]; then k=$x; else a+=("$x"); fi; done
-    call chat --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[1]:-}" --data-urlencode "text=${a[*]:2}" --data-urlencode "name=$n" ;;
+    WAIT=200 call chat --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[1]:-}" --data-urlencode "text=${a[*]:2}" --data-urlencode "name=$n" ;;
   call) a=(); k=; p=(); for x in "${@:2}"; do if [ "$k" = --app ]; then p=(--data-urlencode "app=$x"); k=; elif [ "$x" = --app ]; then k=$x; p=(--data-urlencode "app="); else a+=("$x"); fi; done
-    WAIT=200 call call --data-urlencode "who=${a[*]}" "${p[@]}" ;;
+    WAIT=330 call call --data-urlencode "who=${a[*]}" "${p[@]}" ;;
   wait) if [ $# -ge 2 ] && [[ "$2" =~ [[:alpha:]] && ! "$2" =~ ^[[:space:]]*[0-9.+-] ]]; then WAIT=330 call turn --data-urlencode "text=${*:2}"; elif [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
   ask) if [ $# -eq 2 ] && { [ "$2" = send ] || [ "$2" = change ] || [ "$2" = link ]; }; then WAIT=200 call ask --data-urlencode "kind=$2"; elif [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ] || [ "$2" = delete ] || [ "$2" = link ] || [ "$2" = send ] || [ "$2" = change ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else q=(); o=(); k=; for x in "${@:2}"; do if [ -n "$k" ]; then o+=(--data-urlencode "pick=$x"); elif [ "$x" = --pick ]; then k=1; else q+=("$x"); fi; done; if [ -n "$k" ] && [ ${#o[@]} -eq 0 ]; then o=(--data-urlencode "pick="); fi; WAIT=200 call ask --data-urlencode "q=${q[*]}" "${o[@]}"; fi ;;
   when) a=(); k=; f=; c=; s=; for x in "${@:2}"; do if [ "$k" = --from ]; then f=$x; k=; elif [ "$k" = --if ]; then c=$x; k=; elif [ "$x" = --from ] || [ "$x" = --if ]; then k=$x; elif [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done
-    WAIT=200 call when --data-urlencode "app=${a[0]:-}" --data-urlencode "match=${a[1]:-}" --data-urlencode "task=${a[*]:2}" --data-urlencode "from=$f" --data-urlencode "if=$c" --data-urlencode "say=$s" ;;
+    WAIT=400 call when --data-urlencode "app=${a[0]:-}" --data-urlencode "match=${a[1]:-}" --data-urlencode "task=${a[*]:2}" --data-urlencode "from=$f" --data-urlencode "if=$c" --data-urlencode "say=$s" ;;
   saved) call saved ;;
   cancel) WAIT=200 call cancel --data-urlencode "id=${2:-}" ;;
+  who) WAIT=200 call who --data-urlencode "who=${*:2}" ;;
   remember) a=(); k=; p=(); for x in "${@:2}"; do if [ "$k" = --replace ]; then p=(--data-urlencode "replace=$x"); k=; elif [ "$x" = --replace ]; then k=$x; p=(--data-urlencode "replace="); else a+=("$x"); fi; done
     call remember --data-urlencode "text=${a[*]}" "${p[@]}" ;;
   search) WAIT=200 call search --data-urlencode "q=${*:2}" ;;
@@ -63,6 +65,10 @@ phone volume [S N]      the volume levels; with S (media, ring, alarm, notificat
 phone media [pause|play|next|previous]   what is playing (app, title, playing or paused); with a word it pauses,
                         resumes or skips whatever plays, in any app and from any screen
 phone torch [on|off]    whether the torch is on; with a word it turns it on or off at once, from any screen
+phone bright [N|up|down|auto]    how bright the screen is; with a percent (as on the shade's slider), up, down or auto it sets it at once
+phone ring [normal|vibrate|silent]    the ringer mode; with a word it sets it at once
+phone alarm             when the next alarm rings, from any Clock app
+phone screenshot        saves a screenshot of the screen shown now to Photos
 phone dnd [on|off]      whether Do Not Disturb is on; with a word it turns it on or off at once, from any screen
 phone dark [on|off]     whether the dark theme is on; with a word it switches it, or opens its settings page when
                         Android doesn't let an app switch it
@@ -101,6 +107,8 @@ phone chat sms "NAME" ["text"]   open the text-message chat with a contact, by t
                         and type the text without sending; if several contacts match, it lists them
 phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; Mitten checks the
                         call or asks the user itself, so run no phone ask first
+phone who "NAME"        the contact a name the user gave matches, with their numbers and the chat apps they're on
+                        (WhatsApp, Telegram…, from those apps' own entries in the contacts), before picking how to reach them
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer

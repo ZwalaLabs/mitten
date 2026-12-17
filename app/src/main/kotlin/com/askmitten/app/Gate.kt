@@ -14,6 +14,9 @@ object Gate {
     private const val TERMUX = "com.termux"
     const val OFF_LIMITS = "error: Mitten's own screens are off limits; use phone home or phone open <app>, and leave Mitten's own settings to the user"
     const val TERMUX_OFF = "error: Termux is off limits; use phone home or phone open to continue"
+    const val PERMISSION_OFF = "error: Android is asking the user for a permission, and only they may answer it; run phone wait 5 and look again"
+    // Android's runtime permission question and its permission pages; Mitten never grants itself, or any app, a permission.
+    private val PERMISSION_APPS = setOf("com.google.android.permissioncontroller", "com.android.permissioncontroller", "com.google.android.packageinstaller", "com.android.packageinstaller", "com.coloros.securitypermission")
     const val NO_CALL = "error: not started: place a phone call with phone call \"NAME\" (a contact by name, or a number), which checks the call itself"
     private const val MAX_BODY = 120
     private const val MAX_URL = 200
@@ -794,6 +797,7 @@ object Gate {
         // The slide stops a stray tap, not an injected swipe: this check is what keeps the agent from approving its own question.
         mitten(pkg) -> OFF_LIMITS
         pkg == TERMUX || pkg.startsWith("$TERMUX.") -> TERMUX_OFF
+        pkg in PERMISSION_APPS -> PERMISSION_OFF
         else -> null
     }
 
