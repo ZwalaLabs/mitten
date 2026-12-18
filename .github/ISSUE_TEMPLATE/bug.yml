@@ -1,0 +1,44 @@
+name: Bug
+description: Mitten did the wrong thing, or failed, on a phone or emulator.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One problem per issue. Leave out real names, numbers, messages and screenshots of other people's chats: swap in made-up ones. Security problems go through SECURITY.md instead.
+  - type: textarea
+    id: asked
+    attributes:
+      label: What you asked
+      description: Your exact words to Mitten, with personal details swapped out.
+      placeholder: 'text Kenji on WhatsApp: running 10 minutes late'
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What Mitten did, step by step, and what you expected instead. Say how often it happens (for example 3 of 5 tries).
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone model and Android version
+      placeholder: Pixel 8, Android 15
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Mitten version
+      description: From settings in Mitten, or the release you installed. Say if it's a build from source, and its commit.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Optional. From a debug build, `adb logcat -s mitten mitten-loop` around the task. Check it for personal details before pasting.
+      render: text

@@ -1,0 +1,17 @@
+# gitleaks's default rules, minus two known harmless hits.
+[extend]
+useDefault = true
+
+# PostHog project tokens (phc_) are public by design: they can only send events.
+[[allowlists]]
+description = "public PostHog token on the site"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^site/src/scripts/posthog\.ts$''']
+regexes = ['''phc_[A-Za-z0-9_-]+''']
+
+# Fixed fake values the proxy tests sign and compare.
+[[allowlists]]
+description = "test values in the proxy tests"
+targetRules = ["generic-api-key"]
+paths = ['''^proxy/test/proxy\.test\.ts$''']

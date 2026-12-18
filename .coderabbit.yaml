@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-GB
+reviews:
+  profile: quiet
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  assess_linked_issues: true
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  in_progress_fortune: false
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "**"
+      instructions: >-
+        Review against the repo rules in AGENTS.md: steer, don't fence (no code that blocks one wrong path the model took, no word
+        lists or per-app rules); code guards only for what is universal on every phone; agent-native routes before taps; no new docs
+        beyond the list in AGENTS.md; no comments that restate the code; no new unit tests outside the exact rules AGENTS.md names.
+        Check the PR links an issue labelled `ready` (typo and broken-link fixes excepted), fixes only that issue, and pastes eval
+        counts as case ID, N/N and device. Flag keys, .env files, evals/results/ and anything from a real phone (contacts, numbers,
+        chats, screenshots). Raise only real problems; skip style nits.
+    - path: "android/src/main/assets/skills/**"
+      instructions: >-
+        Skill cards: only `phone` verbs with visible text or #viewId selectors; no tapxy, coordinates, hard-coded element numbers or
+        personal data; no `phone ask` beyond the brief's; a `verified-on` line naming a real device or emulator; an app card's body
+        under 2,000 characters (android-basics is exempt).
+    - path: "android/src/main/assets/agent/**"
+      instructions: >-
+        The brief the phone agent reads. Examples must be international (names, apps, food and places from many regions). Mitten's
+        own words are lowercase, say "i" and "you", and end short sentences with a full stop.
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - AGENTS.md
+chat:
+  auto_reply: true

@@ -1,0 +1,26 @@
+name: Proposal
+description: A change you'd like to make or see. Wait for the ready label before opening a pull request.
+labels: [proposal]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What goes wrong or can't be done today, as seen on a phone. One problem per issue.
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: Proposed change
+      description: The smallest change that fixes it. AGENTS.md › How Mitten is built says what fits, for example a clearer brief or card line before new code.
+    validations:
+      required: true
+  - type: textarea
+    id: eval
+    attributes:
+      label: Eval case idea
+      description: How a device eval would show it works, in the shape of evals/cases.jsonl. What you'd say to Mitten, and what should be true afterwards.
+      placeholder: 'say "turn on do not disturb until 8"; pass when zen_mode is on and ends at 8:00'
+    validations:
+      required: true
