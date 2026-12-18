@@ -1050,7 +1050,10 @@ class MittenService : AccessibilityService() {
         "/when" -> if (!Agent.running) NO_RUN else addRule(p, run)
         "/remember" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else remember(p["text"].orEmpty(), p["replace"], run)
         "/who" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else who(p["who"].orEmpty())
-        "/replied" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else replied(p).also { Agent.readThirdParty() }
+        "/replied" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else replied(p).also {
+            Agent.readThirdParty()
+            Log.i("mitten", "phone replied ${p["app"]}: ${it.substringBefore(':')}")
+        }
         "/search" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else search(p["q"].orEmpty().trim(), run)
         "/look" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING
             else typingHold() ?: look(p["q"].orEmpty().trim(), run).also { endHandBack(run) }

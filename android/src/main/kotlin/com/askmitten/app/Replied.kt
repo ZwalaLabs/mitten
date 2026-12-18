@@ -40,6 +40,9 @@ object Replied {
     // In a run nobody watches, their words get the masking `phone notifs` gives them there.
     private fun quoted(text: String, mask: Boolean) = "\"" + Memory.clean(text).take(300).let { if (mask) Memory.hideLinks(Memory.maskNumbers(it)) else it } + "\""
 
+    // A fast model on the Oppo opened the chat after a yes and read a GIF as the user's own, so yes and no say they are final.
+    private const val FINAL = " This is final: answer the user from it, without opening the chat."
+
     fun cantTell(why: String, chat: String) = "can't tell: $why. Open the chat to read it: $chat"
 
     private class Row(val type: Int, val date: Long, val body: String, val thread: Long)
@@ -73,7 +76,7 @@ object Replied {
         }
         // A picture or group message (MMS) after the user's text keeps only whole seconds and sits elsewhere.
         if (mms(ctx, rows.map { it.thread }.toSet(), mine.date)) return cantTell("a picture or group message is in the thread after the user's text at ${at(mine.date, true)}", chat)
-        return if (theirs.isEmpty()) "no: nothing from $name since the user's text at ${at(mine.date, true)}, by the exact times in the phone's text messages"
+        return if (theirs.isEmpty()) "no: nothing from $name since the user's text at ${at(mine.date, true)}, by the exact times in the phone's text messages.$FINAL"
         else yes(name, theirs, "after the user's text at ${at(mine.date, true)}", true, mask)
     }
 
@@ -87,7 +90,7 @@ object Replied {
         val first = theirs.minBy { it.date }
         val newest = theirs.maxBy { it.date }
         return "yes: $name wrote at ${at(first.date, seconds)}, $after: ${quoted(first.body, mask)}" +
-            if (theirs.size > 1) "; ${theirs.size} messages in all, the newest at ${at(newest.date, seconds)}: ${quoted(newest.body, mask)}" else ""
+            (if (theirs.size > 1) "; ${theirs.size} messages in all, the newest at ${at(newest.date, seconds)}: ${quoted(newest.body, mask)}" else "") + "." + FINAL
     }
 
     // From the notifications Mitten saw: an app posts none for a chat that is muted or open on screen, so a no needs Mitten to
@@ -111,7 +114,7 @@ object Replied {
             watched > since -> cantTell("Mitten has seen notifications only since ${at(watched, false)}, after ${at(since, false)}", chat)
             front >= since -> cantTell("$app was open at ${at(front, false)}, after ${at(since, false)}, and it posts no notification for messages that arrive while it's open", chat)
             names.none { Names.fitsTo(name, it, false) } -> cantTell("$name's $app chat has never notified on this phone, so it may be muted", chat)
-            else -> "no: no $app message from $name since ${at(since, false)}; Mitten has seen every notification since then, $app stayed closed, and this chat notifies"
+            else -> "no: no $app message from $name since ${at(since, false)}; Mitten has seen every notification since then, $app stayed closed, and this chat notifies.$FINAL"
         }
     }
 }
