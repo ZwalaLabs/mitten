@@ -1,6 +1,6 @@
 # Mitten
 
-Repo-wide rules for agents. app/src/main/assets/agent/AGENTS.md is the brief the phone agent gets.
+Repo-wide rules for agents. android/src/main/assets/agent/AGENTS.md is the brief the phone agent gets.
 
 ## How Mitten is built
 
@@ -33,7 +33,7 @@ That leaves four docs: proxy/README.md, evals/README.md, docs/cast.md and docs/d
 
 ## Skill cards
 
-Cards in app/src/main/assets/skills use only `phone` verbs with visible text or `#viewId` selectors: no `tapxy`, coordinates, hard-coded element numbers or personal data (telling the agent to tap by number from the latest screen is fine). Sends, deletes, calls, orders and payments in a card follow the brief's rules for the active mode, and a card adds no `phone ask` beyond the brief's. A card ships only with a real `verified-on` device. App cards stay under 2,000 characters; android-basics, which is always in the brief, is exempt. Nothing lints this, so check by hand.
+Cards in android/src/main/assets/skills use only `phone` verbs with visible text or `#viewId` selectors: no `tapxy`, coordinates, hard-coded element numbers or personal data (telling the agent to tap by number from the latest screen is fine). Sends, deletes, calls, orders and payments in a card follow the brief's rules for the active mode, and a card adds no `phone ask` beyond the brief's. A card ships only with a real `verified-on` device. App cards stay under 2,000 characters; android-basics, which is always in the brief, is exempt. Nothing lints this, so check by hand.
 
 ## Tests
 

@@ -47,7 +47,7 @@ fun speech(default: Boolean): String {
     return v
 }
 
-// PostHog tokens are public (they can only send events) but the owner keeps them in app/local.properties (gitignored); a non-empty Gradle property wins.
+// PostHog tokens are public (they can only send events) but the owner keeps them in android/local.properties (gitignored); a non-empty Gradle property wins.
 val localProps = Properties().apply { file("local.properties").takeIf { it.isFile }?.reader(Charsets.UTF_8)?.use { load(it) } }
 
 fun setting(name: String): String? =

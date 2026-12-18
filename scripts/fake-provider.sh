@@ -42,6 +42,6 @@ EOF
   plan) printf "cat > $F/plan.json <<'PLAN_EOF'\n%s\nPLAN_EOF\n" "${2:?give the plan as a JSON list of turns}" | scripts/tmx.sh ;;
   clear) echo ": > $F/requests.jsonl" | scripts/tmx.sh ;;
   requests) echo "cat $F/requests.jsonl" | scripts/tmx.sh ;;
-  check) echo "grep '\"body\"' $F/requests.jsonl | tail -n 1" | scripts/tmx.sh | node scripts/check-prompt.js app/src/main/assets "${@:2}" ;;
+  check) echo "grep '\"body\"' $F/requests.jsonl | tail -n 1" | scripts/tmx.sh | node scripts/check-prompt.js android/src/main/assets "${@:2}" ;;
   *) echo "usage: scripts/fake-provider.sh start|stop|plan JSON|clear|requests|check [ABSENT_TEXT ...]" >&2; exit 1 ;;
 esac

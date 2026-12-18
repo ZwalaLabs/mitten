@@ -1,5 +1,5 @@
 // Masking for the stored copy of a turn only; the model always gets the real text.
-// maskNumbers is a port of the app's Memory.maskNumbers (app/src/main/kotlin/com/askmitten/app/Memory.kt), kept exact and
+// maskNumbers is a port of the app's Memory.maskNumbers (android/src/main/kotlin/com/askmitten/app/Memory.kt), kept exact and
 // tested against the app's cases. maskStored is what the proxy stores with: it goes further, because a stored prompt holds
 // whole screens and tool results, and it is built so that no input can make it slow (see maskText).
 

@@ -37,9 +37,9 @@ ALT_PORT = 8798
 LINK_CHECK_HEADER = "X-Mitten-Link-Check"
 RELAY_URL = f"http://127.0.0.1:{MODEL_PORT}/v1"
 # The debug build's hosted proxy, which a scripted case's change check and other side requests still reach.
-HOSTED = re.search(r'HOSTED_BASE", "\\"(https://[^/"\\]+)', open(os.path.join(ROOT, "app/build.gradle.kts")).read()).group(1)
+HOSTED = re.search(r'HOSTED_BASE", "\\"(https://[^/"\\]+)', open(os.path.join(ROOT, "android/build.gradle.kts")).read()).group(1)
 # The app's own default, so rows without --model name the model they asked for too.
-DEFAULT_MODEL = re.search(r'const val MODEL = "([^"]+)"', open(os.path.join(ROOT, "app/src/main/kotlin/com/askmitten/app/Chat.kt")).read()).group(1)
+DEFAULT_MODEL = re.search(r'const val MODEL = "([^"]+)"', open(os.path.join(ROOT, "android/src/main/kotlin/com/askmitten/app/Chat.kt")).read()).group(1)
 MADRID_MINUTES = 2
 MISSING = "__mitten_eval_missing__"
 END = "__mitten_eval_end__"

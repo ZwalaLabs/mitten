@@ -7,11 +7,11 @@ cd "$(dirname "$0")/.."
 JAVA_HOME="${MITTEN_JAVA_HOME:-$(/usr/libexec/java_home -v 17)}"
 export JAVA_HOME
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-(cd app && ./gradlew -q assembleDebug ${MITTEN_MIN_SDK:+-Pmitten.minSdk=$MITTEN_MIN_SDK})
+(cd android && ./gradlew -q assembleDebug ${MITTEN_MIN_SDK:+-Pmitten.minSdk=$MITTEN_MIN_SDK})
 PKG=com.askmitten.app.dev
 SVC=$PKG/com.askmitten.app.MittenService
 a11y_before=$(adb -s "$ANDROID_SERIAL" shell settings get secure enabled_accessibility_services | tr -d '\r')
-adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/mitten-debug.apk
+adb -s "$ANDROID_SERIAL" install -r android/build/outputs/apk/debug/mitten-debug.apk
 # Carries an older Mitten's one-time tasks, routines, rules, activity and memory into Mitten Dev; removes the old app only if told to
 # and every file copied. Stopping the old app turns off its screen access and alarms, so its routines and rules stop firing twice.
 carry() {
@@ -59,9 +59,9 @@ TOKEN=$(openssl rand -hex 16)
 adb -s "$ANDROID_SERIAL" shell "run-as $PKG sh -c 'umask 077; mkdir -p files && echo $TOKEN > files/token && chmod 600 files/token'"
 {
   echo "umask 077; echo $TOKEN > ~/.phone_token; mkdir -p ~/work"
-  echo "cat > \$PREFIX/bin/phone <<'PHONE_EOF'"; cat phone/phone; echo "PHONE_EOF"
-  echo "cat > \$PREFIX/bin/mitten-stop <<'STOP_EOF'"; cat phone/mitten-stop; echo "STOP_EOF"
-  echo "cat > \$PREFIX/bin/mitten-stats <<'STATS_EOF'"; cat phone/mitten-stats; echo "STATS_EOF"
+  echo "cat > \$PREFIX/bin/phone <<'PHONE_EOF'"; cat android/device/phone; echo "PHONE_EOF"
+  echo "cat > \$PREFIX/bin/mitten-stop <<'STOP_EOF'"; cat android/device/mitten-stop; echo "STOP_EOF"
+  echo "cat > \$PREFIX/bin/mitten-stats <<'STATS_EOF'"; cat android/device/mitten-stats; echo "STATS_EOF"
   echo "chmod 700 \$PREFIX/bin/phone \$PREFIX/bin/mitten-stop \$PREFIX/bin/mitten-stats"
   echo "mkdir -p ~/.termux; touch ~/.termux/termux.properties; sed -i '/^allow-external-apps/d' ~/.termux/termux.properties; echo 'allow-external-apps = true' >> ~/.termux/termux.properties; termux-reload-settings 2>/dev/null"
   # The runner and the agent's instructions now come from the app on every run; copies left here would only mislead.

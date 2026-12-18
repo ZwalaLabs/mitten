@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds the signed release APK for the version in app/gradle.properties, checks it, and prints the command that
+# Builds the signed release APK for the version in android/gradle.properties, checks it, and prints the command that
 # publishes it on GitHub Releases. It publishes nothing itself.
-# Usage: scripts/release.sh        (raise mitten.version in app/gradle.properties and commit first)
+# Usage: scripts/release.sh        (raise mitten.version in android/gradle.properties and commit first)
 set -euo pipefail
 set +x
 cd "$(dirname "$0")/.."
@@ -9,10 +9,10 @@ export JAVA_HOME="${MITTEN_JAVA_HOME:-${JAVA_HOME:-$(/usr/libexec/java_home -v 1
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export PATH="$JAVA_HOME/bin:$PATH"
 PROPS="${MITTEN_RELEASE_PROPERTIES:-$HOME/.config/mitten/release.properties}"
-PIN=app/release-cert.sha256
+PIN=android/release-cert.sha256
 
-VERSION=$(sed -n 's/^mitten\.version=//p' app/gradle.properties | tr -d '[:space:]')
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "mitten.version in app/gradle.properties must be MAJOR.MINOR.PATCH, got '$VERSION'" >&2; exit 1; }
+VERSION=$(sed -n 's/^mitten\.version=//p' android/gradle.properties | tr -d '[:space:]')
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "mitten.version in android/gradle.properties must be MAJOR.MINOR.PATCH, got '$VERSION'" >&2; exit 1; }
 TAG="v$VERSION"
 
 if [ -n "$(git status --porcelain)" ] && [ "${ALLOW_DIRTY:-}" != 1 ]; then
@@ -21,15 +21,15 @@ if [ -n "$(git status --porcelain)" ] && [ "${ALLOW_DIRTY:-}" != 1 ]; then
 fi
 git fetch -q --tags origin 2>/dev/null || true
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-  echo "$TAG is already tagged. Raise mitten.version in app/gradle.properties: phones only update to a higher version." >&2
+  echo "$TAG is already tagged. Raise mitten.version in android/gradle.properties: phones only update to a higher version." >&2
   exit 1
 fi
 
 # A release build has no other way to reach a model: without the hosted proxy it can't run a single task.
 if [ "${ALLOW_NO_PROXY:-}" != 1 ]; then
   # The release build type's HOSTED_BASE, not a comment that mentions the proxy.
-  if ! grep -v '^[[:space:]]*//' app/build.gradle.kts | grep -q '"HOSTED_BASE", "\\"https://api\.askmitten\.com/'; then
-    echo "app/build.gradle.kts doesn't point release builds at api.askmitten.com, so a release build couldn't run tasks. Merge the hosted proxy first (ALLOW_NO_PROXY=1 builds anyway, for testing only)." >&2
+  if ! grep -v '^[[:space:]]*//' android/build.gradle.kts | grep -q '"HOSTED_BASE", "\\"https://api\.askmitten\.com/'; then
+    echo "android/build.gradle.kts doesn't point release builds at api.askmitten.com, so a release build couldn't run tasks. Merge the hosted proxy first (ALLOW_NO_PROXY=1 builds anyway, for testing only)." >&2
     exit 1
   fi
   if ! curl -fsS -o /dev/null --max-time 15 https://api.askmitten.com/v1/models; then
@@ -48,10 +48,10 @@ if [ -z "${MITTEN_STORE_PASSWORD:-}" ] && ! grep -q '^storePassword=.' "$PROPS" 
 fi
 
 # No Gradle daemon and no Kotlin compile daemon: either would inherit a password from the environment and keep it after this script exits.
-(cd app && ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process -q clean assembleRelease)
+(cd android && ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process -q clean assembleRelease)
 unset MITTEN_STORE_PASSWORD MITTEN_KEY_PASSWORD
 
-OUT=app/build/outputs/apk/release
+OUT=android/build/outputs/apk/release
 APK="$OUT/mitten-release.apk"
 if [ ! -f "$APK" ]; then
   echo "no signed APK in $OUT: the build found no release key. Run scripts/make-keystore.sh once, or check $PROPS." >&2
