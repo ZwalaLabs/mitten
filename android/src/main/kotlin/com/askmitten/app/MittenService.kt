@@ -36,7 +36,7 @@ class MittenService : AccessibilityService() {
             "`phone ask \"which app?\" --pick \"Spotify\" \"YouTube\"` with the names shown. When none fits: a website only if " +
             "the task can be done there, saying in your reply that no app for it is installed; otherwise `phone fail`, naming the kind of app that's " +
             "missing. Never install an app unless the task asks."
-        // phone/phone, the server's only client, calls this port.
+        // android/device/phone, the server's only client, calls this port.
         private const val PORT = 8766
         private const val WAITING = "error: waiting for the user's answer"
         private const val MAX_TASK = 200

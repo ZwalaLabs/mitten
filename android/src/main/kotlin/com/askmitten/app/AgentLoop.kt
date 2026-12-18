@@ -53,7 +53,7 @@ object AgentLoop {
     private const val INSTANT_WAIT_MS = 4500L
     private val SWITCH_READS = setOf("/media", "/torch", "/dnd", "/dark", "/bright", "/ring")
     private val READS = setOf("/alarm", "/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
-    // Per-call limits, as phone/phone gives curl: commands that may wait on the user get 200 s (chat and who for Android's
+    // Per-call limits, as android/device/phone gives curl: commands that may wait on the user get 200 s (chat and who for Android's
     // contacts question), a hand-off to the user (its 5 minutes and a screen read) and a call (its question, then Android's) 330 s, a rule (its question, then notification
     // access) 400 s, a batch 60 s, the rest 30 s.
     private val SLOW = setOf("/ask", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/search", "/look", "/chat", "/who")

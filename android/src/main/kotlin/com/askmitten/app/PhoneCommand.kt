@@ -1,6 +1,6 @@
 package com.askmitten.app
 
-// The in-app `phone` tool's grammar: a POSIX-style tokenizer with no expansion, then the argument mapping of phone/phone,
+// The in-app `phone` tool's grammar: a POSIX-style tokenizer with no expansion, then the argument mapping of android/device/phone,
 // so a command means the same here as it does through bash and curl on the Termux path.
 object PhoneCommand {
     class Rejected(message: String) : Exception(message)
@@ -115,7 +115,7 @@ object PhoneCommand {
     // An element's number, bare or in the brackets the screen prints around it.
     fun number(target: String): Int? = target.trim().let { if (it.startsWith('[') && it.endsWith(']')) it.drop(1).dropLast(1) else it }.toIntOrNull()
 
-    // args[0] is the verb, as bash's $1 is in phone/phone; arg(k) is $k, rest(k) is "${*:k}" and from(k) is "${@:k}".
+    // args[0] is the verb, as bash's $1 is in android/device/phone; arg(k) is $k, rest(k) is "${*:k}" and from(k) is "${@:k}".
     private fun map(args: List<String>): Call {
         fun arg(k: Int) = args.getOrNull(k - 1).orEmpty()
         fun rest(k: Int) = args.drop(k - 1).joinToString(" ")
@@ -199,7 +199,7 @@ object PhoneCommand {
 
     private val PLAN_ITEM = Regex("(?:- )?\\[([ xX!-])]\\s*(.*)", RegexOption.DOT_MATCHES_ALL)
 
-    // phone when APP "words" "task", with --from NAME, --if "condition" and --say anywhere after the verb, as phone/phone reads them.
+    // phone when APP "words" "task", with --from NAME, --if "condition" and --say anywhere after the verb, as android/device/phone reads them.
     private fun rule(words: List<String>): Call.Route {
         val plain = ArrayList<String>()
         val flags = LinkedHashMap<String, String>()
