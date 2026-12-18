@@ -1,0 +1,35 @@
+---
+import Mitten from './Mitten.astro';
+import { GITHUB } from '../lib/repo';
+---
+
+<footer class="foot">
+  <div class="foot-main">
+    <p class="foot-brand"><Mitten size={22} /> <span>mitten · © 2026 Vyags Technologies · <a class="foot-link" href="mailto:hi@askmitten.com">hi@askmitten.com</a></span></p>
+    <nav class="foot-nav" aria-label="More from Mitten">
+      <a class="foot-link" href="/open-source/" data-cta="footer_open_source">open source</a>
+      <a class="foot-link" href={GITHUB} data-cta="footer_github">GitHub</a>
+    </nav>
+  </div>
+  <p class="foot-note"><slot /></p>
+</footer>
+
+<style>
+  .foot {
+    max-width: 1440px; margin: 0 auto; padding: var(--s32) var(--edge) var(--s48);
+    display: grid; grid-template-columns: auto 1fr; gap: var(--s12) var(--s48); align-items: start;
+    font-size: var(--text-14); color: var(--ink-2);
+  }
+  .foot-main { display: grid; gap: var(--s4); justify-items: start; }
+  .foot-brand { display: inline-flex; align-items: center; gap: var(--s8); color: var(--ink); font-weight: var(--w-strong); }
+  .foot-nav { display: flex; flex-wrap: wrap; margin-left: calc(-1 * var(--s8)); }
+  .foot-nav .foot-link { display: inline-flex; align-items: center; min-height: var(--s48); padding: 0 var(--s8); }
+  .foot-link { color: var(--ink-2); font-weight: var(--w-text); text-underline-offset: 0.2em; border-radius: var(--r8); }
+  .foot-link:hover { color: var(--ink); }
+  .foot-note { max-width: 72ch; justify-self: end; text-align: right; }
+
+  @media (max-width: 720px) {
+    .foot { grid-template-columns: 1fr; padding: var(--s32) var(--s16) var(--s48); }
+    .foot-note { justify-self: start; text-align: left; }
+  }
+</style>

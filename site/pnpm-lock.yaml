@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@astrojs/markdown-satteri':
+        specifier: ^0.4.10
+        version: 0.4.10
       '@astrojs/sitemap':
         specifier: ^3.7.7
         version: 3.7.7
@@ -20,6 +23,9 @@ importers:
       canvas-confetti:
         specifier: ^1.9.4
         version: 1.9.4
+      github-slugger:
+        specifier: ^2.0.0
+        version: 2.0.0
       posthog-js:
         specifier: 1.458.0
         version: 1.458.0

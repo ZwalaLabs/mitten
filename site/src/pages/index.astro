@@ -3,6 +3,8 @@ import Base from '../layouts/Base.astro';
 import Mitten from '../components/Mitten.astro';
 import Flows from '../components/Flows.astro';
 import Waitlist from '../components/Waitlist.astro';
+import Top from '../components/Top.astro';
+import Footer from '../components/Footer.astro';
 
 const huntSteps = ['opening Settings', 'scrolling', 'tapping “Display”', 'tapping “Font size”', 'looking at the screen'];
 
@@ -30,13 +32,9 @@ const verdicts = [
     },
     { '@context': 'https://schema.org', '@type': 'WebSite', name: 'Mitten', url: 'https://askmitten.com/' },
   ])} />
-  <header class="top">
-    <a class="brand" href="/" aria-label="Mitten, home" data-cta="header_logo">
-      <Mitten size={30} />
-      <span>mitten</span>
-    </a>
+  <Top>
     <a class="btn btn-ink btn-sm" href="#join" data-join data-cta="header_join">join the waitlist</a>
-  </header>
+  </Top>
 
   <main id="main">
     <section class="hero" id="hero" aria-labelledby="hero-title">
@@ -212,33 +210,15 @@ const verdicts = [
     </section>
   </main>
 
-  <footer class="foot">
-    <p class="foot-brand"><Mitten size={22} /> <span>mitten · © 2026 Vyags Technologies · <a class="foot-mail" href="mailto:hi@askmitten.com">hi@askmitten.com</a></span></p>
-    <p class="foot-note">closed alpha · app names belong to their owners. the people on this page are made up.</p>
-  </footer>
+  <Footer>closed alpha · app names belong to their owners. the people on this page are made up.</Footer>
 </Base>
 
 <script>
   import '../scripts/reveal';
-
-  const top = document.querySelector<HTMLElement>('.top');
-  const mark = () => top?.toggleAttribute('data-scrolled', scrollY > 4);
-  addEventListener('scroll', mark, { passive: true });
-  mark();
 </script>
 
 <style>
-  .top {
-    position: sticky; top: 0; z-index: 20;
-    display: flex; justify-content: space-between; align-items: center;
-    padding: var(--s16) max(var(--edge), calc((100% - 1440px) / 2 + var(--edge)));
-    background: var(--page);
-    transition: box-shadow var(--base) var(--ease-out);
-  }
-  .top[data-scrolled] { box-shadow: 0 1px 0 var(--line), 0 8px 24px -16px rgb(30 28 25 / 0.25); }
   :global(html) { scroll-padding-top: var(--s96); }
-  .brand { display: inline-flex; align-items: center; gap: var(--s8); text-decoration: none; font-weight: var(--w-strong); font-size: var(--text-20); letter-spacing: var(--track-display); border-radius: var(--r12); }
-  .btn-sm { min-height: var(--s48); padding: 0 var(--s16); font-size: var(--text-16); gap: var(--s8); }
 
   main { max-width: 1440px; margin: 0 auto; padding: 0 var(--edge); }
   .tray { display: grid; gap: var(--gap); margin-bottom: var(--gap); }
@@ -328,7 +308,7 @@ const verdicts = [
     .hero :global(.hero-join .wl-row .wl-input) { flex: 1 1 auto; background: transparent; box-shadow: none; }
     .hero :global(.hero-join .wl-submit) { box-shadow: none; }
   }
-  .btn-sm:active, .hero :global(.hero-join .wl-submit:active) { transform: scale(0.97); }
+  .hero :global(.hero-join .wl-submit:active) { transform: scale(0.97); }
   @media (prefers-reduced-motion: no-preference) {
     .hero-title, .hero :global(.hero-join), .hero-demo { animation: rise var(--spring-time) var(--spring) both; }
     .hero :global(.hero-join) { animation-delay: 80ms; }
@@ -587,15 +567,6 @@ const verdicts = [
   }
   .close-title { font-size: var(--text-36); line-height: var(--lh-tight); letter-spacing: var(--track-head); font-weight: var(--w-strong); color: rgb(30 28 25 / 0.64); text-wrap: balance; max-width: 24ch; }
   .close-cta { display: grid; justify-items: start; width: 100%; }
-  .foot {
-    max-width: 1440px; margin: 0 auto; padding: var(--s32) var(--edge) var(--s48);
-    display: grid; grid-template-columns: auto 1fr; gap: var(--s12) var(--s48); align-items: start;
-    font-size: var(--text-14); color: var(--ink-2);
-  }
-  .foot-brand { display: inline-flex; align-items: center; gap: var(--s8); color: var(--ink); font-weight: var(--w-strong); }
-  .foot-mail { color: var(--ink-2); font-weight: var(--w-text); text-underline-offset: 0.2em; border-radius: var(--r8); }
-  .foot-mail:hover { color: var(--ink); }
-  .foot-note { max-width: 72ch; justify-self: end; text-align: right; }
 
   /* tablet */
   @media (max-width: 1100px) {
@@ -609,7 +580,6 @@ const verdicts = [
 
   /* phone */
   @media (max-width: 720px) {
-    .top { padding: var(--s12) var(--s16); }
     :global(html) { scroll-padding-top: var(--s64); }
     :is(.block-title, .safe-title, .close-title) { font-size: var(--text-30); }
     .close-tile { --close-face: var(--s64); }
@@ -633,7 +603,5 @@ const verdicts = [
     .safe-row:nth-child(2) .safe-words { order: 0; }
     .close-tile { grid-template-columns: 1fr; justify-items: start; }
     .close-cta { grid-column: auto; width: 100%; }
-    .foot { grid-template-columns: 1fr; padding: var(--s32) var(--s16) var(--s48); }
-    .foot-note { justify-self: start; text-align: left; }
   }
 </style>

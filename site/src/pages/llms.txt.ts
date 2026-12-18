@@ -1,0 +1,43 @@
+import type { APIRoute } from 'astro';
+import { DOCS, GITHUB, LATEST_RELEASE, rawUrl } from '../lib/repo';
+
+// Fails the build if a page this file links to is renamed or removed.
+const pages = import.meta.glob('./{open-source,privacy,terms}.astro');
+const page = (name: string) => {
+  if (!pages[`./${name}.astro`]) throw new Error(`llms.txt links to /${name}, but src/pages/${name}.astro is missing.`);
+  return `https://askmitten.com/${name}/`;
+};
+
+const docNotes: Record<string, string> = {
+  'README.md': 'what Mitten is and what is in the repo',
+  'SETUP.md': 'build Mitten and install it on an emulator or an Android phone; start here if you are a coding agent',
+  'CONTRIBUTING.md': 'how to propose and test a change',
+  'AGENTS.md': 'how Mitten is built and the rules for anyone, human or agent, changing the code',
+};
+
+const files = [...DOCS.map((d) => d.file), 'AGENTS.md'];
+
+const body = `# Mitten
+
+> Mitten is an open-source Android app that does the boring work on your phone. You say what you need, and it works through your apps for you by reading the screen and tapping and typing the way a person would. It runs on Android 14 and up.
+
+The code lives at ${GITHUB}. To build Mitten, clone the repo and follow SETUP.md.
+
+## Open source
+
+- [Mitten open source](${page('open-source')}): the README, setup guide and contributing guide on one page, with the APK download
+- [GitHub repo](${GITHUB}): source code, issues and pull requests
+- [Latest release](${LATEST_RELEASE}): the APK to install on a phone
+
+## Repo docs
+
+${files.map((f) => `- [${f}](${rawUrl(f)}): ${docNotes[f]}`).join('\n')}
+
+## Optional
+
+- [Privacy](${page('privacy')}): what Mitten and askmitten.com collect, and who sees it
+- [Terms](${page('terms')}): the terms for using the Mitten alpha
+`;
+
+export const GET: APIRoute = () =>
+  new Response(body, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });

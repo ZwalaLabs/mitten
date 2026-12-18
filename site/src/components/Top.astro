@@ -1,0 +1,44 @@
+---
+import Mitten from './Mitten.astro';
+
+interface Props {
+  sticky?: boolean;
+}
+const { sticky = true } = Astro.props;
+---
+
+<header class:list={['top', { sticky }]}>
+  <a class="brand" href="/" aria-label="Mitten, home" data-cta="header_logo">
+    <Mitten size={30} />
+    <span>mitten</span>
+  </a>
+  <slot />
+</header>
+
+<script>
+  const top = document.querySelector<HTMLElement>('.top.sticky');
+  if (top) {
+    const mark = () => top.toggleAttribute('data-scrolled', scrollY > 4);
+    addEventListener('scroll', mark, { passive: true });
+    mark();
+  }
+</script>
+
+<style>
+  .top {
+    z-index: 20;
+    display: flex; justify-content: space-between; align-items: center; gap: var(--s16);
+    padding: var(--s16) max(var(--edge), calc((100% - 1440px) / 2 + var(--edge)));
+    background: var(--page);
+    transition: box-shadow var(--base) var(--ease-out);
+  }
+  .sticky { position: sticky; top: 0; }
+  .top[data-scrolled] { box-shadow: 0 1px 0 var(--line), 0 8px 24px -16px rgb(30 28 25 / 0.25); }
+  .brand { display: inline-flex; align-items: center; gap: var(--s8); text-decoration: none; font-weight: var(--w-strong); font-size: var(--text-20); letter-spacing: var(--track-display); border-radius: var(--r12); }
+  .top :global(.btn-sm) { min-height: var(--s48); padding: 0 var(--s16); font-size: var(--text-16); gap: var(--s8); }
+  .top :global(.btn-sm:active) { transform: scale(0.97); }
+
+  @media (max-width: 720px) {
+    .top { padding: var(--s12) var(--s16); }
+  }
+</style>

@@ -1,0 +1,253 @@
+---
+import { getEntry, render } from 'astro:content';
+import Base from '../layouts/Base.astro';
+import Mitten from '../components/Mitten.astro';
+import Top from '../components/Top.astro';
+import Footer from '../components/Footer.astro';
+import { AGENT_PROMPT, DOCS, GITHUB, LATEST_RELEASE, blobUrl } from '../lib/repo';
+
+const githubMark = 'M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.71 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z';
+
+const docs = await Promise.all(
+  DOCS.map(async (doc) => {
+    const entry = await getEntry('repo', doc.file);
+    if (!entry) {
+      throw new Error(`/open-source renders ${doc.file} from the repo root, but ../${doc.file} is missing. Add the file, or drop it from DOCS in site/src/lib/repo.ts.`);
+    }
+    const { Content, headings } = await render(entry);
+    return { ...doc, Content, sections: headings.filter((h) => h.depth === 3) };
+  }),
+);
+---
+
+<Base
+  title="Mitten: open source"
+  description="Mitten is open source. Download the Android APK, read the code on GitHub, build it yourself or help make it better."
+>
+  <Top sticky={false}>
+    <a class="btn btn-quiet btn-sm" href={GITHUB} data-cta="oss_header_github">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d={githubMark} /></svg>
+      GitHub
+    </a>
+  </Top>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="oss-title">
+      <Mitten mood="happy" size="var(--hero-face)" />
+      <h1 id="oss-title" class="hero-title"><strong>Mitten is open source.</strong> read how it works, build it yourself or help make it better.</h1>
+      <div class="actions">
+        <a class="btn btn-ink" href={LATEST_RELEASE} data-cta="oss_download">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v9m0 0L4 7m4 4 4-4M3 14h10" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          download the APK
+        </a>
+        <a class="btn btn-quiet" href={GITHUB} data-cta="oss_github">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d={githubMark} /></svg>
+          view on GitHub
+        </a>
+      </div>
+      <p class="hero-note">the APK is for Android 14 and up.</p>
+
+      <div class="prompt">
+        <p class="prompt-label" id="prompt-label">paste this into your coding agent</p>
+        <p class="prompt-text" id="agent-prompt" aria-labelledby="prompt-label">{AGENT_PROMPT}</p>
+        <button type="button" class="btn btn-ink btn-sm prompt-copy" data-copy="#agent-prompt" data-cta="oss_copy_prompt">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M11 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+          <span class="copy-label">copy</span>
+        </button>
+      </div>
+    </section>
+
+    <div class="docs">
+      <nav class="doc-nav" aria-label="On this page">
+        <ol class="doc-list">
+          {docs.map((doc) => (
+            <li>
+              <a class="doc-link" href={`#${doc.id}`}>{doc.nav}</a>
+              {doc.sections.length > 0 && (
+                <ol class="toc">
+                  {doc.sections.map((h) => <li><a href={`#${h.slug}`}>{h.text}</a></li>)}
+                </ol>
+              )}
+            </li>
+          ))}
+        </ol>
+      </nav>
+
+      <div class="doc-body">
+        {docs.map(({ id, file, title, Content }) => (
+          <section class="doc" id={id} aria-labelledby={`${id}-title`}>
+            <header class="doc-head">
+              <h2 id={`${id}-title`} class="doc-title">{title}</h2>
+              <a class="doc-file" href={blobUrl(file)} data-cta={`oss_source_${id}`}>{file} on GitHub</a>
+            </header>
+            <div class="prose">
+              <Content />
+            </div>
+          </section>
+        ))}
+      </div>
+    </div>
+  </main>
+
+  <Footer>app names belong to their owners.</Footer>
+</Base>
+
+<script>
+  import '../scripts/copy';
+</script>
+
+<style>
+  :global(html) { scroll-padding-top: var(--s32); }
+  main { max-width: 1440px; margin: 0 auto; padding: 0 var(--edge); }
+  .btn svg { width: var(--s16); height: var(--s16); }
+
+  /* hero */
+  .hero {
+    --hero-face: var(--s96);
+    display: flex; flex-direction: column; align-items: center; gap: var(--s24);
+    padding: var(--s64) var(--pad);
+    border-radius: var(--r-tile);
+    background: var(--sky-soft);
+    text-align: center;
+  }
+  .hero-title {
+    max-width: 18ch; text-wrap: balance;
+    font-size: var(--text-60); line-height: var(--lh-display); letter-spacing: var(--track-display); font-weight: var(--w-strong);
+    color: var(--ink-3);
+  }
+  .hero-title strong { color: var(--ink); font-weight: inherit; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s12); margin-top: var(--s8); }
+  .hero-note { font-size: var(--text-14); color: var(--ink-2); margin-top: calc(-1 * var(--s8)); }
+
+  .prompt {
+    width: min(640px, 100%); margin-top: var(--s24);
+    display: grid; grid-template-columns: 1fr auto; align-items: center; gap: var(--s8) var(--s16);
+    padding: var(--s16) var(--s16) var(--s16) var(--s24); border-radius: var(--r24);
+    background: #fff; box-shadow: var(--shadow-2);
+    text-align: left;
+  }
+  .prompt-label { grid-column: 1 / -1; font-size: var(--text-14); font-weight: var(--w-strong); color: var(--ink-2); }
+  .prompt-text { font-size: var(--text-16); line-height: var(--lh-snug); color: var(--ink); overflow-wrap: anywhere; }
+  .prompt-copy { align-self: end; }
+  .btn[data-copied] { background: #2f6b3a; }
+
+  /* docs */
+  .docs { display: grid; gap: var(--s32); padding: var(--section) 0 var(--s64); }
+
+  .doc-nav { font-size: var(--text-16); }
+  .doc-list { display: grid; gap: var(--s4); }
+  .doc-link {
+    display: flex; align-items: center; min-height: var(--s48); padding: 0 var(--s16);
+    border-radius: var(--r-pill); text-decoration: none; font-weight: var(--w-strong); color: var(--ink);
+  }
+  .doc-link:hover { background: rgb(30 28 25 / 0.07); }
+  .toc { display: grid; padding: 0 0 var(--s8) var(--s16); }
+  .toc a {
+    display: flex; align-items: center; min-height: var(--s32); padding: var(--s4) 0;
+    color: var(--ink-2); text-decoration: none; line-height: var(--lh-snug); border-radius: var(--r8);
+  }
+  .toc a:hover { color: var(--ink); text-decoration: underline; }
+
+  .doc-body { display: grid; gap: var(--s96); min-width: 0; }
+  .doc { display: grid; gap: var(--s32); min-width: 0; }
+  .doc + .doc { padding-top: var(--s96); border-top: 1px solid var(--line); margin-top: calc(-1 * var(--s32)); }
+  .doc-head { display: grid; justify-items: start; gap: var(--s8); }
+  .doc-title { font-size: var(--text-48); line-height: var(--lh-display); letter-spacing: var(--track-display); font-weight: var(--w-strong); }
+  .doc-file { font-size: var(--text-14); color: var(--ink-2); text-underline-offset: 0.2em; border-radius: var(--r8); }
+  .doc-file:hover { color: var(--ink); }
+
+  /* the rendered Markdown */
+  .prose { display: grid; gap: var(--s16); max-width: 720px; color: var(--ink-2); font-size: var(--text-18); }
+  .prose > :global(*) { min-width: 0; }
+  .prose :global(h3) {
+    margin-top: var(--s32); color: var(--ink);
+    font-size: var(--text-30); line-height: var(--lh-tight); letter-spacing: var(--track-head); font-weight: var(--w-strong);
+  }
+  .prose :global(h4), .prose :global(h5), .prose :global(h6) {
+    margin-top: var(--s16); color: var(--ink);
+    font-size: var(--text-20); line-height: var(--lh-snug); letter-spacing: var(--track-head); font-weight: var(--w-strong);
+  }
+  .prose > :global(:first-child) { margin-top: 0; }
+  .prose :global(p), .prose :global(li) { max-width: 60ch; text-wrap: pretty; }
+  .prose :global(strong) { color: var(--ink); font-weight: var(--w-strong); }
+  .prose :global(a) { color: var(--ink); text-decoration-color: var(--tangerine); text-decoration-thickness: 2px; border-radius: var(--r8); }
+  .prose :global(a:hover) { text-decoration-color: currentColor; }
+  .prose :global(ul), .prose :global(ol) { display: grid; gap: var(--s8); padding-left: var(--s24); }
+  .prose :global(ul) { list-style: disc; }
+  .prose :global(ol) { list-style: decimal; }
+  .prose :global(li::marker) { color: var(--ink-3); }
+  .prose :global(li > ul), .prose :global(li > ol), .prose :global(li > .code), .prose :global(li > p + p) { margin-top: var(--s8); }
+  .prose :global(blockquote) { margin: 0; padding: var(--s4) 0 var(--s4) var(--s16); border-left: 3px solid var(--tangerine); }
+  .prose :global(hr) { width: 100%; border: 0; border-top: 1px solid var(--line); margin: var(--s16) 0; }
+  .prose :global(img) { border-radius: var(--r16); height: auto; }
+
+  .prose :global(code) { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 0.86em; }
+  .prose :global(:not(pre) > code) {
+    padding: 0.1em 0.4em; border-radius: var(--r8);
+    background: var(--well); color: var(--ink); overflow-wrap: anywhere;
+  }
+
+  .prose :global(.code) {
+    display: flex; flex-direction: column; min-width: 0;
+    border-radius: var(--r16); background: var(--paper); box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .prose :global(.code-bar) {
+    order: -1; display: flex; justify-content: space-between; align-items: center;
+    padding: var(--s4) var(--s4) 0 var(--s16);
+  }
+  .prose :global(.code-lang) { font-size: var(--text-14); color: var(--ink-3); }
+  .prose :global(.code-copy) {
+    display: inline-flex; align-items: center; min-height: var(--s48); padding: 0 var(--s16);
+    border: 0; border-radius: var(--r-pill); background: transparent;
+    font: inherit; font-size: var(--text-14); font-weight: var(--w-strong); color: var(--ink-2); cursor: pointer;
+    transition: background-color var(--fast), color var(--fast);
+  }
+  .prose :global(.code-copy:hover) { background: rgb(30 28 25 / 0.07); color: var(--ink); }
+  .prose :global(.code-copy[data-copied]) { color: #2f6b3a; }
+  .prose :global(pre) {
+    margin: 0; padding: 0 var(--s16) var(--s16); overflow-x: auto;
+    background: transparent !important; border-radius: 0 0 var(--r16) var(--r16);
+    font-size: var(--text-14); line-height: 1.6;
+  }
+  .prose :global(pre code) { font-size: inherit; }
+
+  .prose :global(.table-scroll) { overflow-x: auto; border-radius: var(--r16); box-shadow: inset 0 0 0 1px var(--line); }
+  .prose :global(table) { width: 100%; border-collapse: collapse; font-size: var(--text-16); }
+  .prose :global(th), .prose :global(td) { padding: var(--s12) var(--s16); text-align: left; vertical-align: top; }
+  .prose :global(th) { color: var(--ink); font-weight: var(--w-strong); background: var(--paper); }
+  .prose :global(tr + tr td), .prose :global(tbody tr:first-child td) { border-top: 1px solid var(--line); }
+
+  @media (min-width: 960px) {
+    .docs { grid-template-columns: minmax(0, 256px) minmax(0, 1fr); gap: var(--s96); }
+    .doc-nav { position: sticky; top: var(--s32); align-self: start; max-height: calc(100svh - var(--s64)); overflow-y: auto; margin-left: calc(-1 * var(--s16)); }
+  }
+
+  @media (max-width: 959px) {
+    :global(html) { scroll-padding-top: var(--s96); }
+    .docs { padding-top: var(--s32); }
+    .doc-nav {
+      position: sticky; top: 0; z-index: 10;
+      margin: 0 calc(-1 * var(--edge)); padding: var(--s8) var(--edge);
+      background: var(--page); box-shadow: 0 1px 0 var(--line);
+      overflow-x: auto; scrollbar-width: none;
+    }
+    .doc-list { display: flex; gap: var(--s8); }
+    .doc-link { background: rgb(30 28 25 / 0.07); white-space: nowrap; }
+    .toc { display: none; }
+  }
+
+  @media (max-width: 720px) {
+    .hero { --hero-face: var(--s64); padding: var(--s48) var(--s16) var(--s16); gap: var(--s16); }
+    .hero-title { font-size: var(--text-36); }
+    .actions { flex-direction: column; align-self: stretch; }
+    .actions .btn { justify-content: center; }
+    .hero-note { margin-top: 0; }
+    .prompt { grid-template-columns: 1fr; padding: var(--s16); margin-top: var(--s16); }
+    .prompt-copy { justify-self: start; }
+    .doc-body { gap: var(--s64); }
+    .doc + .doc { padding-top: var(--s64); }
+    .doc-title { font-size: var(--text-36); }
+    .prose { font-size: var(--text-16); }
+    .prose :global(h3) { font-size: var(--text-24); margin-top: var(--s24); }
+  }
+</style>
