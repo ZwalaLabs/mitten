@@ -2,6 +2,8 @@
 
 `evals/run` runs the automated cases in `cases.jsonl` on an emulator (`--help` lists its options; `--tag bench` runs the model-comparison slate, and the tags are listed in `TAGS` in `run`). The steps and checks a case can use are in `run` (`Case.step` and `Case.check`).
 
+Each run appends its rows to `evals/results/`, which stays local (gitignored). Put the pass counts in the PR description instead.
+
 **Baseline**, which most cases' `setup` names: an emulator from `scripts/emulator.sh provision`, exact alarms turned on in Mitten's setup (provision doesn't) and "ask before acting" off.
 
 ## By hand
