@@ -368,6 +368,11 @@ class GateTest {
         // Ids only trigger: a search box's delete key or an Archive folder goes to the check, which answers go for it.
         for (id in listOf("com.example.app:id/context_delete", "com.example.app:id/passkey_delete", "com.example.app:id/api_key_remove", "com.example.app:id/search_delete"))
             assertTrue(id, i(id))
+        // The shade's own clear buttons trigger it by SystemUI's ids in any language, and only in SystemUI.
+        assertTrue(c("CLEAR ALL", "notifications"))
+        for (id in listOf("dismiss_text", "clear_all", "clear_all_button")) assertTrue(id, Gate.shadeClears("com.android.systemui", listOf("com.android.systemui:id/$id")))
+        assertFalse(Gate.shadeClears("com.android.systemui", listOf("com.android.systemui:id/notification_panel")))
+        assertFalse(Gate.shadeClears("com.example.app", listOf("com.example.app:id/clear_all")))
     }
 
     // A plain confirm counts only in a dialog about a bulk delete; one item, or one delete for good, is the change check's.

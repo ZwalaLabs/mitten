@@ -3869,8 +3869,8 @@ class MittenService : AccessibilityService() {
             return needYes("I need your yes before I delete anything here. Tap Try again and I'll ask you first.", null) ?: NO_DELETE_TAP
         }
         val ids = listOf(n.viewIdResourceName, clicked.viewIdResourceName)
-        if (!bulk && seen.isEmpty() && !Gate.mightChange(labels, ids)) return null
         val pkg = n.packageName?.toString().orEmpty()
+        if (!bulk && seen.isEmpty() && !Gate.mightChange(labels, ids) && !Gate.shadeClears(pkg, ids)) return null
         val control = if (seen.isNotEmpty()) seen[0] else live.ifEmpty { shown }.joinToString(" · ").ifBlank { ids.firstNotNullOfOrNull { it?.substringAfter(":id/")?.replace('_', ' ') }.orEmpty() }.take(80)
         val key = "$pkg|$control"
         checkedTap = true
@@ -4282,6 +4282,7 @@ class MittenService : AccessibilityService() {
     }
 
     // A swipe starts on an element like a tap does, and on some phones a sideways swipe on a contact or a chat calls it.
+    // Known gap: a sideways swipe over a notification row in the shade dismisses it unchecked; only the brief steers it (#124).
     private fun swipeRule(n: AccessibilityNodeInfo?, sideways: Boolean): String? {
         if (n == null || !Agent.running) return null
         val pkg = n.packageName?.toString()
