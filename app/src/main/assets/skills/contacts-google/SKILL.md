@@ -11,6 +11,8 @@ metadata:
 
 ## Fast paths
 
+Who someone is or their number: `phone who "NAME"`, not this app. Open Contacts only to add, edit or delete one.
+
 ```
 phone open Contacts
 phone do 'tap "Search contacts"' 'type "zed"' 'expect "Zed Tester"'
@@ -23,7 +25,6 @@ phone do 'tap "Search contacts"' 'type "zed"' 'expect "Zed Tester"'
 
 ## Recipes
 
-- Someone's number: search, tap their name, read the `text` under "Contact info".
 - Add: `phone do 'tap "Create contact"' 'type "First name" "Zed"' 'type "Last name" "Tester"' 'type "Phone" "5551234"' 'tap "Save"' 'expect "Zed Tester"'`. Empty fields are typed into by their hint.
 - Edit: open the contact, tap "Edit contact", `type "Tester" "Testing"` (a field by its current text), tap "Save".
 - Delete: open the contact, "More options", "Delete", then "Delete" again.

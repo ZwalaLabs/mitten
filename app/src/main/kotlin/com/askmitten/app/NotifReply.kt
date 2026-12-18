@@ -35,10 +35,10 @@ object NotifReply {
     private fun hint(ctx: Context, loose: List<Pair<String, NotifReader.Companion.Chat>>, started: Long): String? {
         val t0 = SystemClock.elapsedRealtime()
         val verdict = Agent.replyVerdict(ctx, until = started + OFFER_WAIT_MS)
-        val fits = verdict?.to?.takeIf { verdict.send }?.let { r -> loose.filter { forThem(r, it.second) } }.orEmpty()
+        val fits = verdict?.to?.let { r -> loose.filter { forThem(r, it.second) } }.orEmpty()
         val now = SystemClock.elapsedRealtime()
         Log.i(AgentLoop.TAG, "reply judge waited ${now - t0} ms (${now - started} ms since it started): " +
-            if (verdict == null) "no answer" else if (!verdict.send) "no send" else "${fits.size} of ${loose.size} chats fit")
+            if (verdict == null) "no answer" else if (verdict.to == null) "no one named" else "${fits.size} of ${loose.size} chats fit")
         // Two chats that both fit leave the model to pick one; the app shows it which is which.
         if (fits.size != 1) return null
         return fits.joinToString("\n") { (said, c) ->
@@ -81,18 +81,10 @@ object NotifReply {
         val all = NotifReader.chats()
         val matches = all.filter { fits(to, it) }
         if (matches.isEmpty()) return missing(ctx, to, all)
-        val verdict = Agent.replyVerdict(ctx) ?: return if (Agent.halted()) STOPPED else "error: not sent: I couldn't check that the user asked to send; $IN_APP"
+        val verdict = Agent.replyVerdict(ctx) ?: return if (Agent.halted()) STOPPED else "error: not sent: I couldn't check who the user asked to message; $IN_APP"
         if (Agent.replyJudgedOn() != words) return CHANGED
-        if (!verdict.send) {
-            Log.i("mitten", "refused a notification reply: the user didn't ask to send")
-            Agent.heldReply()
-            // Oppo, ask-first mode: after this refusal the model sent its own words in the app without asking, 3 of 4 runs.
-            val rule = if (Prefs.askFirst(ctx)) ", which in this mode means `phone ask` first for words the user didn't give" else ""
-            return "error: not sent: the task doesn't plainly ask to send, so phone reply won't. If the user wants a draft, type it in the app and leave it unsent; " +
-                "otherwise send it in the app under the brief's rules for sending$rule"
-        }
-        val r = verdict.to ?: return "error: not sent: I couldn't tell from the task who to message; $IN_APP"
         if (verdict.self) return "error: not sent: this message is for the user themself, and phone reply only answers other people; $IN_APP"
+        val r = verdict.to ?: return "error: not sent: I couldn't tell from the task who to message; $IN_APP"
         // The one check on who it goes to: the person the judge read in the user's words, not the name the model passed.
         val chats = matches.filter { forThem(r, it) }
         if (chats.isEmpty()) return notThem(r, matches.first())
@@ -103,21 +95,11 @@ object NotifReply {
         if (TestRecipients.on(ctx)) TestRecipients.chatRefusal(ctx, c.pkg, sms, c.title, c.numbers)?.let { return it }
         val key = Gate.sendKey(c.pkg, name(c), text)
         if (Agent.sentBefore(key)) return "error: not sent: you already sent \u201c${text.take(60)}\u201d to ${their(c)} in this task, and sending it again would text them twice"
-        // The app never opens on this route, so the model can't see the earlier send in the chat; the hold is the only brake.
+        // The app never opens on this route, so a rule or routine firing twice would text twice.
         Agent.repeatAgo(key)?.let { ago ->
-            val again = Agent.resendAsked(key)
-            if (Agent.halted()) return STOPPED
-            if (!again) {
-                Agent.heldRepeat()
-                Log.i("mitten", "held back a notification reply that repeats one from an earlier task ${ago / 1000} s ago")
-                if (!Agent.watched) return "error: not sent: \u201c${text.take(60)}\u201d already went to ${their(c)} ${Gate.ago(ago)}, in an earlier task, " +
-                    "and sending it again would text them twice. Don't send it; say in your answer that it went earlier"
-                val a = Agent.ask(ctx, "you sent ${label(c)} \u201c$text\u201d in ${c.app} ${Gate.ago(ago)}. send it again?", 180, run, kind = "send")
-                if (Agent.halted()) return STOPPED
-                if (a != "approved") return "${AgentLoop.DECLINE} sending it again ($a)"
-                Agent.approveRepeat(key)
-                return go(ctx, c, text, key, run, words, wait = false)
-            }
+            Log.i("mitten", "held back a notification reply that repeats this saved task's own ${ago / 1000} s ago")
+            return "error: not sent: \u201c${text.take(60)}\u201d already went to ${their(c)} ${Gate.ago(ago)}, from this same saved task, " +
+                "and sending it again would text them twice. Don't send it; say in your answer that it went earlier"
         }
         // Settings promise that ask-first mode waits for the user's ok on every message; only the user's own span, as they
         // typed it, needs none: "I'll pay him $500" for "i'll pay him 500", or an added emoji, is Mitten's wording.
@@ -138,7 +120,7 @@ object NotifReply {
         val others = all.filter { !it.group && Names.tokens(it.title).firstOrNull() == first }
         if (others.isNotEmpty()) {
             val who = others.joinToString(" and ") { their(it) }
-            val r = Agent.replyVerdict(ctx)?.takeIf { it.send }?.to
+            val r = Agent.replyVerdict(ctx)?.to
             if (r != null && others.none { forThem(r, it) }) return "error: not sent: no notification from $to is showing. $who is someone else, " +
                 "so don't message them. Look for $to in the app; if there is no chat with $to, tell the user so"
             if (r != null && !r.equals(to, ignoreCase = true)) return "error: not sent: no notification from $to is showing, and the task reads as addressed to " +

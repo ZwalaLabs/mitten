@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-// Sends of the last day, in filesDir/repeats.json, so a later run doesn't text someone the same words twice. Only hashes (salted
+// Sends from saved tasks of the last half hour, in filesDir/repeats.json, so a rule or routine firing twice doesn't text someone twice. Only hashes (salted
 // per install) and times are kept: never the text, the chat or the task. Read on every call, so deleting the file resets it.
 object Repeats {
     private const val FILE = "repeats.json"
@@ -20,7 +20,7 @@ object Repeats {
         val a = o?.optJSONArray("sent") ?: JSONArray()
         val sent = (0 until a.length()).map { a.getJSONObject(it) }.map {
             Gate.PastSend(it.getString("k"), it.getLong("at"), it.optString("o").ifEmpty { null }, it.optString("f").ifEmpty { null })
-        }.filter { it.at <= now && now - it.at < Gate.REPEAT_WINDOW_MS }
+        }.filter { it.at <= now && now - it.at < Gate.DOUBLE_FIRE_MS }
         Store(o?.optString("salt").orEmpty().ifEmpty { newSalt() }, sent)
     }.getOrElse {
         Log.w("mitten", "repeats unreadable: $it")
@@ -48,7 +48,7 @@ object Repeats {
         }.onFailure { Log.w("mitten", "repeats not saved: $it") }
     }
 
-    // When this send last went out in the past day, leaving out what Gate.repeatOf doesn't count.
+    // When this send last went out in the last half hour, leaving out what Gate.repeatOf doesn't count.
     @Synchronized
     fun of(ctx: Context, key: String, origin: String?, prompt: String): Long? {
         val k = Gate.repeatKey(key) ?: return null

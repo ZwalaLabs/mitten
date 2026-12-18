@@ -237,6 +237,7 @@ object Scheduler {
         val handAt = byHandAt.remove(id)
         val watched = handAt != null && SystemClock.elapsedRealtime() - handAt < Agent.WATCHED_MS
         val error = Agent.run(ctx, prompt(s, Prefs.askFirst(ctx), orderedIn(ctx, s), watched), s.task, interactive = false, origin = ORIGIN + id, watched = watched)
+        if (error == null && s.once) Rules.dropPaired(ctx, id)
         if (error != null) {
             if (byHand) byUser += id
             if (handAt != null) byHandAt[id] = handAt
@@ -292,7 +293,7 @@ object Scheduler {
         return runCatching { ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(at, 0)).toString() }.getOrDefault(at)
     }
 
-    private fun callLine(watched: Boolean) = if (watched) "A call goes only through phone call \"NAME\" (with --app APP for WhatsApp and other apps), with no phone ask before it: Mitten checks it against the task first. "
+    private fun callLine(watched: Boolean) = if (watched) "A call goes only through phone call \"NAME\" (with --app APP for WhatsApp and other apps), with no phone ask before it. "
     else "A call goes only through phone call \"NAME\" (with --app APP for WhatsApp and other apps), with no phone ask before it: since nobody is watching, it sends the user a notification to start the call and calls no one itself, and you finish saying so. "
 
     fun prompt(s: Schedules.Schedule, askFirst: Boolean, orderedIn: String? = null, watched: Boolean = false): String = callLine(watched).let { call -> s.task +

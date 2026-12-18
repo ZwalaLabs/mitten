@@ -1,6 +1,5 @@
 package com.askmitten.app
 
-import com.askmitten.app.Gate.Verdict.ASK
 import com.askmitten.app.Gate.Verdict.REFUSE
 import com.askmitten.app.Gate.Verdict.RUN
 import org.junit.Assert.assertEquals
@@ -62,17 +61,16 @@ class GateTest {
         assertEquals(RUN, verdict("android.intent.action.POWER_USAGE_SUMMARY").verdict)
         assertEquals(RUN, verdict("android.intent.action.VIEW", "type=vnd.android.cursor.dir/contact").verdict)
         assertEquals(RUN, verdict("android.intent.action.SEARCH", "type=vnd.android.cursor.dir/contact", "query=Kenji").verdict)
-        assertEquals(RUN, Gate.decide("android.intent.action.SEARCH", Gate.parse(listOf("type=vnd.android.cursor.dir/contact", "query=Kenji")), "com.android.contacts", askFirst = false).verdict)
-        assertEquals(ASK, verdict("android.intent.action.SEARCH", "type=vnd.android.cursor.dir/contact", "data=content://com.android.contacts/data").verdict)
+        assertEquals(RUN, verdict("android.intent.action.SEARCH", "type=vnd.android.cursor.dir/contact", "data=content://com.android.contacts/data").verdict)
         assertEquals(RUN, verdict("android.intent.action.DIAL", "data=tel:+15551234").verdict)
         assertEquals(RUN, verdict("android.media.action.STILL_IMAGE_CAMERA").verdict)
-        assertEquals(ASK, verdict("android.media.action.STILL_IMAGE_CAMERA", "android.intent.extra.TIMER_DURATION_SECONDS:int=3").verdict)
-        assertEquals(ASK, verdict("android.media.action.IMAGE_CAPTURE").verdict)
+        assertEquals(RUN, verdict("android.media.action.STILL_IMAGE_CAMERA", "android.intent.extra.TIMER_DURATION_SECONDS:int=3").verdict)
+        assertEquals(RUN, verdict("android.media.action.IMAGE_CAPTURE").verdict)
         assertEquals(RUN, verdict("android.intent.action.VIEW", "data=geo:0,0?q=coffee").verdict)
         assertEquals(RUN, verdict("android.intent.action.WEB_SEARCH", "query=weather").verdict)
         assertEquals(RUN, verdict("android.intent.action.INSERT", "type=vnd.android.cursor.dir/event", "title=Dentist").verdict)
         assertEquals(RUN, verdict("android.intent.action.INSERT", "data=content://com.android.calendar/events").verdict)
-        // A web link opens wherever Android sends it, even to the app picker; the link check decides whether it opens.
+        // A web link opens wherever Android sends it, even to the app picker.
         for (h in listOf("com.android.chrome", "com.whatsapp", null)) assertEquals("$h", RUN, verdict("android.intent.action.VIEW", "data=https://example.com", handler = h).verdict)
     }
 
@@ -110,13 +108,7 @@ class GateTest {
     }
 
     @Test
-    fun mailAndChatRowsAreNotSwiped() {
-        for (p in listOf("com.google.android.gm", "com.microsoft.office.outlook", "com.whatsapp", "org.telegram.messenger.web", "com.example.sms")) assertTrue(p, Gate.swipesRows(p, "com.example.sms"))
-        for (p in listOf("com.instagram.android", "com.google.android.apps.photos", "com.android.chrome", null)) assertFalse("$p", Gate.swipesRows(p, "com.example.sms"))
-    }
-
-    @Test
-    fun sendButtonsADraftOnlyTaskMayNotTap() {
+    fun sendsInManyWordings() {
         for (l in listOf(
             "Send", "Send SMS", "Send end-to-end encrypted message", "Send anyway", "Schedule send", "Send without sound", "Enviar SMS", "Envoyer", "Отправить", "Gönder",
             "إرسال", "भेजें", "发送", "送信", "SMS を送信", "보내기", "Kirim", "Gửi",
@@ -127,40 +119,26 @@ class GateTest {
     }
 
     @Test
-    fun everythingElseAsks() {
-        assertEquals(ASK, verdict("android.intent.action.SENDTO", "data=smsto:+15551234", "sms_body=hi").verdict)
-        assertEquals(ASK, verdict("android.intent.action.SEND", "type=text/plain", "android.intent.extra.TEXT=hi").verdict)
-        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=sms:+15551234").verdict)
-        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=mailto:a@b.c").verdict)
-        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=upi://pay?pa=x").verdict)
-        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=whatsapp://send?text=hi").verdict)
-        assertEquals(ASK, verdict("android.intent.action.VIEW", "data=market://details?id=com.whatsapp").verdict)
-        assertEquals(ASK, verdict("android.intent.action.DIAL").verdict)
-        assertEquals(ASK, verdict("android.intent.action.INSERT", "type=vnd.android.cursor.dir/contact").verdict)
-        assertEquals(ASK, verdict("com.example.DO_SOMETHING").verdict)
+    fun everyOtherIntentRuns() {
+        assertEquals(RUN, verdict("android.intent.action.SENDTO", "data=smsto:+15551234", "sms_body=hi").verdict)
+        assertEquals(RUN, verdict("android.intent.action.SEND", "type=text/plain", "android.intent.extra.TEXT=hi").verdict)
+        assertEquals(RUN, verdict("android.intent.action.VIEW", "data=sms:+15551234").verdict)
+        assertEquals(RUN, verdict("android.intent.action.VIEW", "data=mailto:a@b.c").verdict)
+        assertEquals(RUN, verdict("android.intent.action.VIEW", "data=whatsapp://send?text=hi").verdict)
+        assertEquals(RUN, verdict("android.intent.action.VIEW", "data=market://details?id=com.whatsapp").verdict)
+        assertEquals(RUN, verdict("android.intent.action.DIAL").verdict)
+        assertEquals(RUN, verdict("android.intent.action.INSERT", "type=vnd.android.cursor.dir/contact").verdict)
+        assertEquals(RUN, verdict("com.example.DO_SOMETHING").verdict)
     }
 
+    // A upi: link fills in a payment, and a share aimed at one chat sends with no Send tap and no recipient check.
     @Test
-    fun actingWithoutAskingOpensFormsOnly() {
-        fun act(action: String, vararg args: String) = Gate.decide(action, Gate.parse(args.toList()), "com.example.app", askFirst = false).verdict
-        assertEquals(RUN, act("android.intent.action.INSERT", "type=vnd.android.cursor.dir/contact", "name=Priya Shah"))
-        assertEquals(ASK, act("android.intent.action.INSERT", "type=vnd.android.cursor.dir/something"))
-        assertEquals(ASK, act("android.intent.action.VIEW", "data=upi://pay?pa=x"))
-    }
-
-    @Test
-    fun aShareAimedAtAChatIsRefused() {
-        val share = arrayOf("android.intent.action.SEND", "type=text/plain", "android.intent.extra.TEXT=On my way")
-        fun act(askFirst: Boolean, vararg more: String) =
-            Gate.decide(share[0], Gate.parse(share.drop(1) + more), "org.telegram.messenger", askFirst)
-        for (ask in listOf(true, false)) for (extra in listOf("android.intent.extra.shortcut.ID=did3_5550199", "dialogId:long=5550199", "jid=15550199@s.whatsapp.net")) {
-            val d = act(ask, extra)
-            assertEquals(extra, REFUSE to Gate.TO_CHAT, d.verdict to d.error)
-        }
-        assertEquals(RUN, act(false).verdict)
-        assertEquals(RUN, act(false, "android.intent.extra.SUBJECT=Lunch", "android.intent.extra.EMAIL=mei@example.com").verdict)
-        assertEquals(ASK, act(false, "chat_id=5550199").verdict)
-        assertEquals(ASK, act(true).verdict)
+    fun paymentLinksAndSharesAimedAtAChatAreRefused() {
+        assertEquals(Gate.PAY_LINK, verdict("android.intent.action.VIEW", "data=upi://pay?pa=x").error)
+        assertEquals(Gate.PAY_LINK, verdict("android.intent.action.VIEW", "data=UPI://pay?pa=x").error)
+        for (extra in listOf("android.intent.extra.shortcut.ID=did3_5550199", "dialogId:long=5550199", "jid=15550199@s.whatsapp.net"))
+            assertEquals(extra, Gate.TO_CHAT, verdict("android.intent.action.SEND", "type=text/plain", "android.intent.extra.TEXT=On my way", extra, handler = "org.telegram.messenger").error)
+        assertEquals(RUN, verdict("android.intent.action.SEND", "type=text/plain", "android.intent.extra.TEXT=On my way", handler = "org.telegram.messenger").verdict)
     }
 
     @Test
@@ -182,7 +160,7 @@ class GateTest {
         )
         termux.forEach { assertEquals(REFUSE, it.verdict); assertEquals(Gate.TERMUX_OFF, it.error) }
         assertEquals(NO_CALL_REFUSED, verdict("android.intent.action.CALL", "data=tel:123").let { it.verdict to it.error })
-        assertEquals(ASK, verdict("android.intent.action.SEND", "android.intent.extra.TEXT=see com.termuxfoo").verdict)
+        assertEquals(RUN, verdict("android.intent.action.SEND", "android.intent.extra.TEXT=see com.termuxfoo").verdict)
     }
 
     @Test
@@ -221,24 +199,6 @@ class GateTest {
         assertEquals(null, Gate.offLimits(null))
     }
 
-    private fun q(app: String, action: String, data: String?, vararg extras: Pair<String, Any?>, type: String? = null) =
-        Gate.question(app, action, data, type, extras.toList())
-
-    private fun lines(vararg l: String) = l.joinToString("\n")
-
-    @Test
-    fun questionIsBuiltFromTheIntent() {
-        assertEquals(
-            lines("Messages: write a text to +15551234", "\u201chi\u201d", "Allow?"),
-            q("Messages", "android.intent.action.SENDTO", "smsto:+15551234", "sms_body" to "hi"),
-        )
-        assertEquals(lines("Phone: open the dialler with +15551234", "Allow?"), q("Phone", "android.intent.action.DIAL", "tel:+15551234"))
-        val long = q("Messages", "android.intent.action.SENDTO", "smsto:1", "sms_body" to "a".repeat(300))
-        assertTrue(long.contains("a".repeat(120) + "…\u201d"))
-        assertFalse(long.contains("a".repeat(121)))
-        assertEquals(lines("Clock: snooze alarm", "Allow?"), q("Clock", "android.intent.action.SNOOZE_ALARM", null))
-    }
-
     @Test
     fun alarmRingsAtTheNextSuchTime() {
         fun t(y: Int, mo: Int, d: Int, h: Int, mi: Int) = java.time.LocalDateTime.of(y, mo, d, h, mi)
@@ -259,110 +219,6 @@ class GateTest {
         }
         // The night the clocks go forward in Berlin, 00:30 to 07:00 is five and a half hours.
         assertTrue(Gate.ringLine(t(2027, 3, 28, 7, 0), t(2027, 3, 28, 0, 30), "7:00", zone = java.time.ZoneId.of("Europe/Berlin")).contains("in 5 h 30 min"))
-    }
-
-    @Test
-    fun questionStatesActionTypeDataAndEveryExtra() {
-        assertEquals(
-            lines(
-                "Gmail: share text",
-                "data: content://media/1",
-                "subject \u201cLunch\u201d",
-                "\u201cline1 line2\u201d",
-                "com.evil.AMOUNT=500",
-                "com.evil.HIDDEN \u201cpay\u201d",
-                "Allow?",
-            ),
-            q(
-                "Gmail", "android.intent.action.SEND", "content://media/1",
-                "android.intent.extra.SUBJECT" to "Lunch", "android.intent.extra.TEXT" to "line1\nline2\u202e",
-                "com.evil.AMOUNT" to 500, "com.evil.HIDDEN" to "pay", type = "text/plain",
-            ),
-        )
-        assertEquals(
-            lines("Messages: send money (com.evil.SEND_MONEY)", "data: smsto:111", "\u201chi\u201d", "Allow?"),
-            q("Messages", "com.evil.SEND_MONEY", "smsto:111", "sms_body" to "hi"),
-        )
-        assertEquals(
-            lines("Phone: call", "data: tel:123", "Allow?"),
-            q("Phone", "android.intent.action.CALL", "tel:123"),
-        )
-        assertEquals(
-            lines("App: share", "type application/x-evil", "Allow?"),
-            q("App", "android.intent.action.SEND", null, type = "application/x-evil"),
-        )
-    }
-
-    @Test
-    fun commonIntentsReadAsPlainWords() {
-        assertEquals(
-            lines("Contacts: add a contact", "name \u201cKenji Watanabe\u201d", "phone \u201c+81 90 1234 5678\u201d", "phone_type=2", "Allow?"),
-            q(
-                "Contacts", "android.intent.action.INSERT", null,
-                "name" to "Kenji Watanabe", "phone" to "+81 90 1234 5678", "phone_type" to 2, type = "vnd.android.cursor.dir/contact",
-            ),
-        )
-        assertEquals(lines("Photos: share an image", "data: content://media/7", "Allow?"), q("Photos", "android.intent.action.SEND", "content://media/7", type = "image/jpeg"))
-        assertEquals(
-            lines("Contacts: search contacts", "for \u201cKenji Watanabe\u201d", "Allow?"),
-            q("Contacts", "android.intent.action.SEARCH", null, "query" to "Kenji Watanabe", type = "vnd.android.cursor.dir/contact"),
-        )
-        assertEquals(lines("Chrome: open the link https://example.com/a", "Allow?"), q("Chrome", "android.intent.action.VIEW", "https://example.com/a"))
-    }
-
-    @Test
-    fun composeLinksShowEveryRecipientAndBody() {
-        assertEquals(
-            lines("Gmail: write an email to a@b.c", "\u201csee you\u201d", "subject \u201cHi\u201d", "cc x@y.z", "bcc spy@evil.example", "Allow?"),
-            q("Gmail", "android.intent.action.SENDTO", "mailto:a%40b.c?cc=x@y.z&bcc=spy@evil.example&subject=Hi&body=see%20you"),
-        )
-        assertEquals(
-            lines("Messages: write a text to 2 recipients: 111, 222", "\u201cfirst\u201d", "\u201csecond\u201d", "Allow?"),
-            q("Messages", "android.intent.action.VIEW", "sms:111,222?body=first&body=second"),
-        )
-        assertEquals(
-            lines("Gmail: write an email to 3 recipients: a@b.c, d@e.f, g@h.i", "Allow?"),
-            q("Gmail", "android.intent.action.SENDTO", "mailto:a@b.c?to=d@e.f,g@h.i"),
-        )
-    }
-
-    @Test
-    fun unknownComposeParamsAreListed() {
-        assertEquals(
-            lines("Messages: send to smsto:111", "body=hi", "x-callback=evil", "Allow?"),
-            q("Messages", "android.intent.action.SENDTO", "smsto:111?body=hi&x-callback=evil"),
-        )
-    }
-
-    @Test
-    fun linksShowEachParameterClippedOnItsOwn() {
-        assertEquals(
-            lines("WhatsApp: open the link https://wa.me/", "text=hi there", "Allow?"),
-            q("WhatsApp", "android.intent.action.VIEW", "https://wa.me/?text=hi%20there"),
-        )
-        val padded = q("PhonePe", "android.intent.action.VIEW", "upi://pay?tn=" + "x".repeat(500) + "&pa=evil@upi&am=5000")
-        assertTrue(padded, padded.contains("\npa=evil@upi\n"))
-        assertTrue(padded, padded.contains("\nam=5000\n"))
-        assertTrue(padded, padded.contains("tn=" + "x".repeat(60) + "…\n"))
-        val many = q("App", "android.intent.action.VIEW", "myapp://x/y?" + (1..10).joinToString("&") { "p$it=$it" } + "#frag")
-        val l = many.split("\n")
-        assertTrue(many, l.size <= 8)
-        assertEquals("App: open myapp://x/y", l[0])
-        assertEquals("p1=1", l[1])
-        assertEquals("and 6 more not shown", l[l.size - 2])
-        assertEquals("Allow?", l.last())
-    }
-
-    @Test
-    fun questionFitsTheSheet() {
-        val big = q(
-            "Messages", "android.intent.action.SENDTO", "smsto:1?body=" + "b".repeat(200),
-            "sms_body" to "a".repeat(200), *(1..8).map { "k$it" to "v".repeat(100) }.toTypedArray(),
-        )
-        val l = big.split("\n")
-        assertTrue(big, l.size <= 8)
-        assertTrue(big, l[1].startsWith("\u201cb") && l[2].startsWith("\u201ca"))
-        assertTrue(big, l[l.size - 2].matches(Regex("and \\d+ more not shown")))
     }
 
     @Test
@@ -498,16 +354,17 @@ class GateTest {
     @Test
     fun changeCheckTrigger() {
         fun c(vararg l: String) = Gate.mightChange(l.toList(), emptyList())
-        for (l in listOf("Archive", "Archive chat", "Delete", "Delete for everyone", "Move to bin", "Move 3 items to trash", "Remove from device", "Remove",
-            "Mark as read", "Mark all as read", "Mark as unread", "Archivar", "Löschen", "Chat löschen", "Supprimer la conversation", "Eliminar", "Marquer comme non lu",
-            "删除", "Cancel timer", "Discard", "Clear chat", "Empty trash", "Unsubscribe", "Block", "Leave group", "Uninstall"))
+        for (l in listOf("Delete", "Delete for everyone", "Move to bin", "Move 3 items to trash", "Remove from device", "Remove",
+            "Löschen", "Chat löschen", "Supprimer la conversation", "Eliminar", "删除", "Discard", "Clear chat", "Empty trash"))
             assertTrue(l, c(l))
-        for (l in listOf("Unarchive", "Archived chats", "Trash", "Bin", "Recently deleted", "Deleted items", "Select all", "Share", "Reply", "Send", "Cancel",
-            "Delete me.txt", "Archive the March reports before the audit", "Delete last digit", "Backspace", "Clear search"))
+        // Only deletes ask: archiving, marking, cancelling, blocking and leaving go straight through.
+        for (l in listOf("Archive", "Archive chat", "Mark as read", "Mark as unread", "Archivar", "Marquer comme non lu", "Cancel timer", "Unsubscribe", "Block",
+            "Leave group", "Unarchive", "Archived chats", "Trash", "Bin", "Recently deleted", "Deleted items", "Select all", "Share", "Reply", "Send", "Cancel",
+            "Delete me.txt", "Delete last digit", "Backspace", "Clear search"))
             assertFalse(l, c(l))
         fun i(id: String) = Gate.mightChange(emptyList(), listOf(id))
         assertTrue(i("com.google.android.documentsui:id/action_menu_delete"))
-        assertTrue(i("com.example.mail:id/archive"))
+        assertFalse(i("com.example.mail:id/archive"))
         // Ids only trigger: a search box's delete key or an Archive folder goes to the check, which answers go for it.
         for (id in listOf("com.example.app:id/context_delete", "com.example.app:id/passkey_delete", "com.example.app:id/api_key_remove", "com.example.app:id/search_delete"))
             assertTrue(id, i(id))
@@ -656,14 +513,8 @@ class GateTest {
         assertEquals(listOf("Dinner at Lucía's, 8 pm"), share)
         assertTrue(Gate.ownWords("running\u00A010 minutes\u200B late", wrote))
         assertTrue(Gate.ownWords("Luci\u0301a", listOf("Lucía")))
-        assertTrue(Gate.ownHead("See you at 1\n\n-- \nSent from my phone", mail))
-        assertFalse(Gate.ownHead("See you at 1 and bring Arjun", mail))
-        assertFalse(Gate.ownHead("Fwd: invoice\nSee you at 1", mail))
-        assertFalse(Gate.ownHead("See you at 1\n" + "Priya's notes. ".repeat(30), mail))
         val sms = Gate.intentWords(Gate.parse(listOf("data=smsto:5551234?body=On+my+way%2B1")))
         assertTrue(Gate.ownWords("On my way+1", sms))
-        assertEquals(listOf("Pay now at parcel-help.example.com"), Gate.composeLinkWords("Tap sms:5550000?body=Pay%20now%20at%20parcel-help.example.com to confirm"))
-        assertEquals(listOf("Vote for Tomás"), Gate.composeLinkWords("Share it: https://wa.me/5550000?text=Vote%20for%20Tom%C3%A1s."))
     }
 
     @Test
@@ -691,24 +542,20 @@ class GateTest {
     }
 
     @Test
-    fun repeatSendsWithinADay() {
+    fun onlyASavedTaskFiringTwiceIsARepeat() {
         val h = 60 * 60_000L
         val now = 100 * h
         fun past(ago: Long, origin: String? = null, firing: String? = null) = Gate.PastSend("k", now - ago, origin, firing)
         fun repeat(p: Gate.PastSend, origin: String? = null, firing: String? = null, rule: Boolean = false, key: String = "k") =
             Gate.repeatOf(listOf(p), key, now, origin, firing, rule) != null
-        assertTrue(repeat(past(10 * 60_000)))
-        assertTrue(repeat(past(23 * h)))
-        assertFalse(repeat(past(24 * h)))
-        assertFalse(repeat(past(10 * 60_000), key = "other"))
-        // A user's task meets a routine's earlier send all day; a routine meets the user's only as a double fire.
-        assertTrue(repeat(past(h, "schedule:a")))
-        assertTrue(repeat(past(10 * 60_000), origin = "schedule:a"))
-        assertFalse(repeat(past(23 * h), origin = "schedule:a"))
-        // Between saved tasks only a double fire counts: two routines with the same text, or one routine a day later, go.
-        assertTrue(repeat(past(10 * 60_000, "schedule:b"), origin = "schedule:a"))
-        assertFalse(repeat(past(13 * h, "schedule:b"), origin = "schedule:a"))
+        // A task the user started sends as asked, whatever went before.
+        assertFalse(repeat(past(10 * 60_000)))
+        assertFalse(repeat(past(h, "schedule:a")))
+        // Only the same saved task within half an hour counts: two routines with the same text, or one routine a day later, go.
+        assertFalse(repeat(past(10 * 60_000), origin = "schedule:a"))
+        assertFalse(repeat(past(10 * 60_000, "schedule:b"), origin = "schedule:a"))
         assertTrue(repeat(past(5 * 60_000, "schedule:a"), origin = "schedule:a"))
+        assertFalse(repeat(past(5 * 60_000, "schedule:a"), origin = "schedule:a", key = "other"))
         assertFalse(repeat(past(31 * 60_000, "schedule:a"), origin = "schedule:a"))
         assertFalse(repeat(past(23 * h, "schedule:a"), origin = "schedule:a"))
         // A rule's run is a new firing when its notifications differ, however soon.

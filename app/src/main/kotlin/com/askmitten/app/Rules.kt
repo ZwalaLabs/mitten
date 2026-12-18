@@ -46,8 +46,10 @@ object Rules {
         // Saved from a request to read its answer aloud; nothing a notification says can set it.
         val say: Boolean = false,
         val id: Int = 0,
-        // Whether its runs may send messages (Sends); null in one saved before that was decided, until its next run.
+        // False for a rule saved as draft-only, whose runs never send; null for every other.
         val sends: Boolean? = null,
+        // A no-reply check's reply rule: when it first runs, it deletes itself and this one-time task. Set only in a task the user started.
+        val cancels: String = "",
     )
 
     @Volatile
@@ -64,7 +66,7 @@ object Rules {
             val a = JSONArray(f.readText())
             val read = (0 until a.length()).map {
                 a.getJSONObject(it).let { o ->
-                    Rule(o.getString("app"), o.getString("pkg"), o.optString("match"), o.getString("task"), o.optBoolean("paused"), o.optString("from"), o.optString("if"), o.optBoolean("say"), o.optInt("id"), if (o.has("sends")) o.optBoolean("sends") else null)
+                    Rule(o.getString("app"), o.getString("pkg"), o.optString("match"), o.getString("task"), o.optBoolean("paused"), o.optString("from"), o.optString("if"), o.optBoolean("say"), o.optInt("id"), if (o.has("sends")) o.optBoolean("sends") else null, o.optString("cancels"))
                 }
             }
             // Rules saved before ids existed take the numbers they were listed under: their position.
@@ -87,6 +89,7 @@ object Rules {
             if (it.cond.isNotEmpty()) o.put("if", it.cond)
             if (it.say) o.put("say", true)
             it.sends?.let { v -> o.put("sends", v) }
+            if (it.cancels.isNotEmpty()) o.put("cancels", it.cancels)
             a.put(o)
         }
         file(ctx).writeText(a.toString(2))
@@ -113,17 +116,18 @@ object Rules {
     }
 
     @Synchronized
-    fun add(ctx: Context, app: String, match: String, task: String, from: String = "", cond: String = "", say: Boolean = false, sends: Boolean): String {
+    fun add(ctx: Context, app: String, match: String, task: String, from: String = "", cond: String = "", say: Boolean = false, sends: Boolean? = null, cancels: String = ""): String {
         invalid(ctx, app, match, task, from)?.let { return it }
         val (label, pkg) = resolve(ctx, app.trim())!!
         val saved = load(ctx)
         // Never reused, so an id the agent listed earlier in a run can't come to mean a rule saved since.
         val id = maxOf(saved.maxOfOrNull { it.id } ?: 0, Prefs.lastRuleId(ctx)) + 1
         Prefs.setLastRuleId(ctx, id)
-        save(ctx, saved + Rule(label, pkg, match.trim(), task.trim(), from = from.trim(), cond = cond.trim(), say = say, id = id, sends = sends))
+        save(ctx, saved + Rule(label, pkg, match.trim(), task.trim(), from = from.trim(), cond = cond.trim(), say = say, id = id, sends = sends, cancels = cancels))
         Analytics.capture("saved_task_created", "kind" to "rule", "from" to "agent", "say" to say, "has_sender" to from.isNotBlank(), "has_condition" to cond.isNotBlank())
-        val runs = if (Prefs.askFirst(ctx)) "each time it matches, the user slides to run its task" else "each time it matches, its task starts by itself"
-        return "saved rule r$id; $runs\n" + promise(ctx, task, sends) + asleep(ctx) + SavedTasks.list(ctx)
+        val runs = if (cancels.isNotEmpty()) "the first time it matches, its task starts and it deletes itself and one-time task $cancels"
+            else if (Prefs.askFirst(ctx)) "each time it matches, the user slides to run its task" else "each time it matches, its task starts by itself"
+        return "saved rule r$id; $runs\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
     }
 
     private val CALLS = Regex(
@@ -149,7 +153,7 @@ object Rules {
     // before paying and before ordering (a routine only until the user says yes to its order once), and leaves each call to the
     // user, so saving a rule, routine or one-time task hands the reply the truth to repeat. Only a hint: "tell me to call the
     // dentist" mentions a call without making one, and only the model can tell.
-    fun promise(ctx: Context, task: String, sends: Boolean?, routine: Boolean = false): String {
+    fun promise(ctx: Context, task: String, routine: Boolean = false): String {
         val ask = Prefs.askFirst(ctx)
         return listOfNotNull(
             if (CALLS.containsMatchIn(task)) "calls someone" to "I won't call by myself: I'll send you a notification, and a call starts only from your press" else null,
@@ -157,7 +161,7 @@ object Rules {
             // A delete nobody can answer ends the run, and Try again asks the user then.
             if (DELETES.containsMatchIn(task)) "deletes something" to (if (ask) "I'll check with you before deleting" else if (routine) "I'll ask you the first time it deletes; after your yes, later runs delete the same kind of thing without asking" else "I'll check with you before deleting a chat, anything that can't be restored or several things") else null,
             if (ORDERS.containsMatchIn(task)) "orders or buys something" to (if (ask || !routine) "I'll ask you before ordering" else "I'll ask you the first time it orders; after your yes, I'll order there again cash on delivery without asking") else null,
-        ).joinToString("") { (does, line) -> "if this task itself $does, your reply must say: $line.\n" } + if (sends == true) "" else Sends.DRAFT_NOTE
+        ).joinToString("") { (does, line) -> "if this task itself $does, your reply must say: $line.\n" }
     }
 
     // A saved rule the new one repeats, so adding it warns first.
@@ -170,17 +174,14 @@ object Rules {
 
     // Update from the repeat warning: the new task, and turned back on, since the user just asked for it to run.
     @Synchronized
-    fun retask(ctx: Context, r: Rule, task: String, say: Boolean, sends: Boolean?): String {
+    fun retask(ctx: Context, r: Rule, task: String, say: Boolean): String {
         if (task.isBlank()) return "error: a rule needs a task"
         val i = indexOf(ctx, r)
         if (i < 0) return "error: that rule is gone already\n" + SavedTasks.list(ctx)
-        save(ctx, load(ctx).mapIndexed { j, it -> if (j == i) it.copy(task = task.trim(), paused = false, say = say, sends = sends) else it })
+        save(ctx, load(ctx).mapIndexed { j, it -> if (j == i) it.copy(task = task.trim(), paused = false, say = say) else it })
         if (r.paused) Agent.cancel(ctx, pausedId(r))
-        return "updated rule r${r.id}\n" + promise(ctx, task, sends) + asleep(ctx) + SavedTasks.list(ctx)
+        return "updated rule r${r.id}\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
     }
-
-    @Synchronized
-    fun setSends(ctx: Context, id: Int, sends: Boolean) = save(ctx, load(ctx).map { if (it.id == id) it.copy(sends = sends) else it })
 
     @Synchronized
     fun resume(ctx: Context, r: Rule): String {
@@ -463,6 +464,11 @@ object Rules {
             Agent.onChange?.invoke()
             return
         }
+        // Its no-reply check already ran, was missed or was deleted, so the reply it waited for is old news.
+        if (r.cancels.isNotEmpty() && Schedules.load(ctx).none { it.id == r.cancels }) {
+            remove(ctx, r)
+            return
+        }
         Log.i("mitten", "rule r${r.id} fired for $pkg")
         fire(ctx, r, Burst(listOf(line), last = raw))
     }
@@ -563,6 +569,18 @@ object Rules {
             else -> go(ctx, o, r)
         }
         keepAwake(ctx)
+    }
+
+    // A no-reply check that runs has answered for itself, so the reply alert waiting beside it goes.
+    @Synchronized
+    fun dropPaired(ctx: Context, id: String) = load(ctx).filter { it.cancels == id }.forEach { remove(ctx, it) }
+
+    // Called once the alert's run has started and read the rule's limits, so a skipped or declined alert leaves the check in place.
+    fun spend(ctx: Context, r: Rule) {
+        if (r.cancels.isEmpty()) return
+        Schedules.remove(ctx, r.cancels)
+        remove(ctx, r)
+        Log.i("mitten", "rule r${r.id} ran once and deleted itself and ${r.cancels}")
     }
 
     private fun go(ctx: Context, o: String, r: Rule) {

@@ -1,6 +1,6 @@
 ---
 name: dialer-google
-description: Google Phone. Find a contact, read recent and missed calls; phone call places a call after its own check.
+description: Google Phone. Find a contact, read recent and missed calls; phone call places a call.
 metadata:
   packages: com.google.android.dialer
   covers: recent calls, missed calls, find a contact, call
@@ -26,7 +26,7 @@ phone open Phone
 
 - Missed or recent calls: tap "Recents" and read the row labels; nothing to open.
 - Find a contact: `phone do 'tap "Search contacts"' 'type "zed"' 'expect "Zed Tester"'`; the result reads "Zed Tester · Mobile 555-1234". Read the number from there.
-- Call someone: `phone call "Zed Tester"`, or the number; it checks the call and dials itself. If it opens the dialler instead, it says the call is approved: tap "Call".
+- Call someone: `phone call "Zed Tester"`, or the number; it dials itself. If it opens the dialler instead, tap "Call".
 
 ## Gotchas
 

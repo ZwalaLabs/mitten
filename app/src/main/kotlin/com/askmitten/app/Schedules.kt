@@ -35,7 +35,7 @@ object Schedules {
         // The shop app (and site, in a browser) and task a yes to this routine's order was given for (orderKey): later runs may
         // order there without one.
         val orderOk: String? = null,
-        // Whether its runs may send messages (Sends); null in one saved before that was decided, until its next run.
+        // False for a task saved as draft-only, whose runs never send; null for every other.
         val sends: Boolean? = null,
         // Whether the routine places orders, as the order check read its task at save time; null when it wasn't asked or couldn't answer.
         val orders: Boolean? = null,
@@ -276,19 +276,16 @@ object Schedules {
     fun describe(s: Schedule) = parse(s.spec)?.let(::sentence) ?: s.spec
 
     // Scheduler.plan is always called after this object's lock is released: the scheduler holds its own lock while it reads schedules.
-    fun add(ctx: Context, plan: Plan, task: String, say: Boolean = false, sends: Boolean, orders: Boolean? = null): String {
+    fun add(ctx: Context, plan: Plan, task: String, say: Boolean = false, orders: Boolean? = null): String {
         val s = synchronized(this) {
             if (!plan.first.isAfter(now())) return "error: that time passed while waiting for the user; ask again with a later time"
-            Schedule(UUID.randomUUID().toString().take(6), plan.spec, task.trim(), anchor = plan.anchor?.toString(), handled = now().toString(), say = say, sends = sends, orders = orders)
+            Schedule(UUID.randomUUID().toString().take(6), plan.spec, task.trim(), anchor = plan.anchor?.toString(), handled = now().toString(), say = say, orders = orders)
                 .also { save(ctx, load(ctx) + it) }
         }
         Scheduler.plan(ctx)
         Analytics.capture("saved_task_created", "kind" to if (s.once) "once" else "routine", "from" to "agent", "say" to say)
-        return "saved ${Wording.noun(s)} ${s.id}: ${describe(s)}: ${s.task}\n" + Rules.promise(ctx, s.task, sends, routine = !s.once) + SavedTasks.list(ctx)
+        return "saved ${Wording.noun(s)} ${s.id}: ${describe(s)}: ${s.task}\n" + Rules.promise(ctx, s.task, routine = !s.once) + SavedTasks.list(ctx)
     }
-
-    @Synchronized
-    fun setSends(ctx: Context, id: String, sends: Boolean) = save(ctx, load(ctx).map { if (it.id == id) it.copy(sends = sends) else it })
 
     fun remove(ctx: Context, id: String): String {
         synchronized(this) {

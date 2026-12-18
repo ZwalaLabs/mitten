@@ -63,6 +63,7 @@ class AskActivity : Activity() {
     private lateinit var sourceIcon: ImageView
     private lateinit var source: TextView
     private lateinit var slide: Slide
+    private lateinit var yes: LinearLayout
     private lateinit var deny: LinearLayout
     private lateinit var choiceRow: LinearLayout
     private var choicesShown: List<Pair<String, String>> = emptyList()
@@ -395,6 +396,8 @@ class AskActivity : Activity() {
         askCard.setOnClickListener { hearAgain() }
         head.eye.setOnClickListener { hearAgain() }
         slide = Slide(this).apply { onYes = { decide(true) } }
+        // Only an order or a payment takes the slide; any other yes is a tap.
+        yes = button("yes", Btn.PRIMARY) { decide(true) }.apply { filterTouchesWhenObscured = true }
         deny = button("no, don't", Btn.LINE) { decide(false) }
         choiceRow = row()
         memoText = text(Type.text18, "", Look.ink, Weight.strong)
@@ -537,6 +540,7 @@ class AskActivity : Activity() {
             addView(resultBox, lp { topMargin = dp(Space.s8); bottomMargin = -dp(Space.s8); marginStart = -dp(Space.s12); marginEnd = -dp(Space.s12) })
             addView(chips, lp { topMargin = dp(Space.s16) - chipBleed; bottomMargin = -chipBleed })
             addView(slide, lp { topMargin = dp(Space.s16) })
+            addView(yes, lp { topMargin = dp(Space.s16) })
             addView(choiceRow, lp { topMargin = dp(Space.s16) })
             addView(deny, lp { topMargin = dp(Space.s12) })
             addView(memoButtons, lp { topMargin = dp(Space.s16) })
@@ -610,7 +614,7 @@ class AskActivity : Activity() {
             val nid = i.getIntExtra(EXTRA_NOTIFICATION, -1)
             val prompt = i.getStringExtra(EXTRA_PROMPT).orEmpty()
             val source = RunSource.entries.firstOrNull { it.name == i.getStringExtra(EXTRA_SOURCE) }
-            val r = Agent.Retry(prompt, i.getStringExtra(EXTRA_TEXT) ?: prompt, i.getStringExtra(EXTRA_ORIGIN), i.getBooleanExtra(EXTRA_TRUSTED, false), source, i.getStringExtra(EXTRA_SENDS)?.toBoolean())
+            val r = Agent.Retry(prompt, i.getStringExtra(EXTRA_TEXT) ?: prompt, i.getStringExtra(EXTRA_ORIGIN), i.getBooleanExtra(EXTRA_TRUSTED, false), source, i.getStringExtra(EXTRA_DRAFT_ONLY)?.toBoolean())
             // Posted so it starts after onResume, as a task sent from an open sheet does. Each nonce starts one run; one that
             // couldn't start (busy, setup) keeps its nonce and its notification.
             if (prompt.isNotBlank()) sheet.post {
@@ -748,11 +752,12 @@ class AskActivity : Activity() {
                     else -> "i've stopped until you say."
                 }
                 if (answering) head.eye.mood = PebbleView.Mood.LISTENING
-                question.say(linkShown(Agent.question))
+                question.say(Agent.question)
                 val (icon, from) = origin()
                 sourceIcon.setImageResource(icon)
                 source.text = from
                 slideLabel = "slide to say yes"
+                yes.relabel("yes")
                 deny.relabel(if (Agent.picking) "none of these" else if (Agent.choices.isEmpty()) "no, don't" else "cancel")
                 approveVisible = true
             }
@@ -783,6 +788,7 @@ class AskActivity : Activity() {
                 sourceIcon.setImageResource(R.drawable.ic_bell)
                 source.text = if (at < 0) "" else proposal.second.substring(at + 2)
                 slideLabel = "slide to run it"
+                yes.relabel("run it")
                 deny.relabel("skip")
                 approveVisible = true
             }
@@ -959,7 +965,9 @@ class AskActivity : Activity() {
             }
         }
         choiceRow.visibility = if (picks.isEmpty()) View.GONE else View.VISIBLE
-        slide.visibility = if (approveVisible && picks.isEmpty()) View.VISIBLE else View.GONE
+        val slid = Agent.waiting && Agent.money
+        slide.visibility = if (approveVisible && picks.isEmpty() && slid) View.VISIBLE else View.GONE
+        yes.visibility = if (approveVisible && picks.isEmpty() && !slid) View.VISIBLE else View.GONE
         deny.visibility = askCard.visibility
         resultBox.visibility = if (resultVisible) View.VISIBLE else View.GONE
         fix.visibility = if (fixVisible) View.VISIBLE else View.GONE
@@ -976,7 +984,7 @@ class AskActivity : Activity() {
             // Out of touch mode the window would hand focus to the first focusable, the answer; it goes where the user acts next.
             if (!sheet.isInTouchMode) when (state) {
                 "result", "oops", "idle" -> if (talk) talkMic.requestFocus() else field.requestFocus()
-                "waiting", "proposal" -> slide.requestFocus()
+                "waiting", "proposal" -> if (slide.visibility == View.VISIBLE) slide.requestFocus() else yes.requestFocus()
             }
         }
         shownState = state
@@ -1262,9 +1270,9 @@ class AskActivity : Activity() {
         }.start()
     }
 
-    // A yes by voice lets an irreversible step go, so it takes a second yes, said or slid: one heard yes from a TV or someone
-    // nearby never answers. A pick is said back and takes a yes too, since a send or call follows it. A no or none of these is
-    // answered at once; an unclear answer asks once more. In a run the user neither started nor watches, a yes or a pick is
+    // A yes by voice to an order or a payment takes a second yes, said or slid: one heard yes from a TV or someone nearby never
+    // spends money. A pick is said back and takes a yes too, since a send or call to that person follows it. A no or none of these
+    // is answered at once; an unclear answer asks once more. In a run the user neither started nor watches, a yes or a pick is
     // only ever a tap, and so is a yes to a question too long to read out whole.
     private fun judged(key: String, a: Heard.Answer, checking: String?) {
         if (!voiceOk(key)) {
@@ -1298,8 +1306,9 @@ class AskActivity : Activity() {
                     }
                 }
             } ?: tryAgain(key, ASK_AGAIN)
-            Agent.alone() -> byHand(key, SLIDE_YES, "a yes in a run nobody watches")
-            !heardAll -> byHand(key, SLIDE_YES, "a yes to a question too long to read out whole")
+            Agent.alone() -> byHand(key, if (Agent.money) SLIDE_YES else TAP_YES, "a yes in a run nobody watches")
+            !heardAll -> byHand(key, if (Agent.money) SLIDE_YES else TAP_YES, "a yes to a question too long to read out whole")
+            !Agent.money -> answerByVoice(APPROVED)
             else -> {
                 held = APPROVED
                 sayThenHear(key, CONFIRM)
@@ -1720,7 +1729,7 @@ class AskActivity : Activity() {
             return false
         }
         AgentLoop.submitAt = at
-        val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, maySend = r.maySend)
+        val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, draftOnly = r.draftOnly)
         if (error != null) {
             Log.w(TAG, "could not start: $error")
             hideKeyboard()
@@ -1776,17 +1785,6 @@ class AskActivity : Activity() {
         }
     }
 
-    // A link question's domain line is what the user must check, so it stands out; a link whose site can't be seen has none.
-    private fun linkShown(q: String): CharSequence {
-        val r = Links.domainLine(q) ?: return q
-        return android.text.SpannableString(q).apply {
-            val flags = android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-            // The question is already at emphasis weight, so the line stands out by one type step and colour, not a third weight.
-            setSpan(android.text.style.RelativeSizeSpan(Type.text20.size / Type.text18.size), r.first, r.last + 1, flags)
-            setSpan(android.text.style.ForegroundColorSpan(Look.ember), r.first, r.last + 1, flags)
-        }
-    }
-
     companion object {
         const val EXTRA_RESULT = "result"
         const val EXTRA_KEY = "key"
@@ -1802,7 +1800,7 @@ class AskActivity : Activity() {
         private const val EXTRA_ORIGIN = "origin"
         private const val EXTRA_TRUSTED = "trusted"
         private const val EXTRA_SOURCE = "source"
-        private const val EXTRA_SENDS = "sends"
+        private const val EXTRA_DRAFT_ONLY = "draft_only"
         private const val EXTRA_NOTIFICATION = "notification"
         const val OPEN_LISTEN = "listen"
         const val OPEN_TYPE = "type"
@@ -1815,6 +1813,7 @@ class AskActivity : Activity() {
         private const val ASK_AGAIN = "i didn't catch that. "
         private const val STILL_HERE = "i'm listening. "
         private const val SLIDE_YES = "to say yes, slide the big button."
+        private const val TAP_YES = "to say yes, tap yes."
         private const val GIVE_UP = "use the buttons, or tap me to hear it again."
         private const val APPROVED = "approved"
         private val ORDINALS = listOf("first", "second", "third", "fourth")
@@ -1868,6 +1867,6 @@ class AskActivity : Activity() {
         // The task goes in the intent, so Try again works even after this app was restarted; the nonce keeps other apps from starting a task this way.
         fun retry(ctx: Context, r: Agent.Retry, notification: Int = -1): Intent = Intent(ctx, AskActivity::class.java)
             .putExtra(EXTRA_RETRY, Prefs.retryNonce(ctx)).putExtra(EXTRA_PROMPT, r.prompt).putExtra(EXTRA_TEXT, r.display)
-            .putExtra(EXTRA_ORIGIN, r.origin).putExtra(EXTRA_TRUSTED, r.interactive).putExtra(EXTRA_SOURCE, r.source?.name).putExtra(EXTRA_SENDS, r.maySend?.toString()).putExtra(EXTRA_NOTIFICATION, notification)
+            .putExtra(EXTRA_ORIGIN, r.origin).putExtra(EXTRA_TRUSTED, r.interactive).putExtra(EXTRA_SOURCE, r.source?.name).putExtra(EXTRA_DRAFT_ONLY, r.draftOnly?.toString()).putExtra(EXTRA_NOTIFICATION, notification)
     }
 }

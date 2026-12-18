@@ -41,8 +41,8 @@ case "${1:-}" in
   look) WAIT=200 call look --data-urlencode "q=${*:2}" ;;
   # Old verbs, kept working but no longer taught.
   rules) call rules ;;
-  once|every) a=(); s=; for x in "${@:2}"; do if [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done
-    WAIT=200 call "$1" --data-urlencode "when=${a[0]:-}" --data-urlencode "task=${a[*]:1}" --data-urlencode "say=$s" ;;
+  once|every) a=(); s=; k=; r=(); for x in "${@:2}"; do if [ "$k" = --reply ]; then r=(--data-urlencode "reply=$x"); k=; elif [ "$x" = --reply ]; then k=$x; elif [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done
+    WAIT=200 call "$1" --data-urlencode "when=${a[0]:-}" --data-urlencode "task=${a[*]:1}" --data-urlencode "say=$s" "${r[@]}" ;;
   schedules) call schedules ;;
   unschedule) WAIT=200 call unschedule --data-urlencode "id=${2:-}" ;;
   fail) call fail --data-urlencode "text=${*:2}" ;;
@@ -128,6 +128,7 @@ phone once "WHEN" "task"    save a one-time task ("at 6 tonight", "in 2 hours", 
                         WHEN is HH:MM (the next one), YYYY-MM-DD HH:MM (24-hour, local time) or +10m / +2h from now
                         "remind me to ..." or "tell me to ..." at a time is a one-time task, not an alarm: save it as "tell me to ...";
                         only a repeating time makes a routine; alarms and timers go to Clock
+    [--reply "NAME"]    on once: if NAME writes first (any app), tell the user at once and drop the task: a no-reply check
 phone every "WHEN" "task"   save a routine ("every day", "each morning", "on Mondays", "weekends"): it runs the task by itself each time;
                         WHEN is one of: daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM,
                         every Nd HH:MM [from YYYY-MM-DD] (24-hour, local time)

@@ -6,8 +6,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-// Facts from the user's own words, in filesDir/memory.json: saved when the memory check finds them there, else on the remember
-// sheet's save; the Memory page forgets them.
+// Facts from the user's own words, in filesDir/memory.json: saved by `phone remember`, or on the remember sheet's save when a fact
+// holds a number or address the user didn't write or "ask before acting" is on; the Memory page forgets them.
 object Memory {
     const val MAX = 50
     const val MAX_TEXT = 150

@@ -145,7 +145,6 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/skill", listOf("name" to "WA Business")), route("phone skill WA Business"))
         assertEquals(Call.Route("/ask", listOf("q" to "Send the message to Kenji?")), route("phone ask \"Send the message to Kenji?\""))
         assertEquals(Call.Route("/ask", listOf("kind" to "delete", "who" to "6 screenshots")), route("phone ask delete \"6 screenshots\""))
-        assertEquals(Call.Route("/ask", listOf("kind" to "link", "who" to "http://parcel-help.example.com/pay")), route("phone ask link \"http://parcel-help.example.com/pay\""))
         assertEquals(Call.Route("/ask", listOf("kind" to "send", "who" to "")), route("phone ask send"))
         assertEquals(Call.Route("/ask", listOf("kind" to "change", "who" to "")), route("phone ask change"))
         assertEquals(Call.Route("/ask", listOf("kind" to "send", "who" to "the draft to Mei")), route("phone ask send \"the draft to Mei\""))
@@ -171,6 +170,10 @@ class PhoneCommandTest {
             route("phone when WhatsApp --from \"Dave B.\" --if \"it's about rent\" \"\" \"read it to me\""),
         )
         assertEquals(Call.Route("/when", listOf("app" to "Messages", "match" to "", "task" to "read it", "from" to "Amara")), route("phone when Messages \"\" read it --from Amara"))
+        assertEquals(
+            Call.Route("/once", listOf("when" to "+30m", "task" to "if Kenji hasn't written since 14:05, tell me", "reply" to "Kenji")),
+            route("phone once \"+30m\" --reply Kenji \"if Kenji hasn't written since 14:05, tell me\""),
+        )
         assertEquals(Call.Route("/every", listOf("when" to "daily 07:00", "task" to "check the weather in Lagos")), route("phone every \"daily 07:00\" \"check the weather in Lagos\""))
         assertEquals(Call.Route("/longpress", listOf("sel" to "3")), route("phone longpress 3"))
         assertEquals(Call.Route("/longpress", listOf("x" to "100", "y" to "200")), route("phone longpress 100 200"))

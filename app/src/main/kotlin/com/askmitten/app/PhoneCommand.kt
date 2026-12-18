@@ -25,8 +25,8 @@ object PhoneCommand {
     const val NO_SHELL = "there is no shell here: `\$(…)` and backticks are not run; write the value itself"
     const val MAX_WAIT_S = 60
 
-    // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask link`, `phone ask send`, `phone ask change`.
-    private val KIND_ASKS = setOf("call", "join", "delete", "link", "send", "change")
+    // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask send`, `phone ask change`.
+    private val KIND_ASKS = setOf("call", "join", "delete", "send", "change")
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
@@ -150,7 +150,7 @@ object PhoneCommand {
             }
             "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
             "reply" -> route("/reply", "to" to arg(2), "text" to rest(3))
-            "ask" -> if (n == 2 && (arg(2) == "send" || arg(2) == "change" || arg(2) == "link")) route("/ask", "kind" to arg(2), "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3))
+            "ask" -> if (n == 2 && (arg(2) == "send" || arg(2) == "change")) route("/ask", "kind" to arg(2), "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3))
                 else args.indexOf(PICK).let { i -> if (i < 0) route("/ask", "q" to rest(2)) else Call.Route("/ask", listOf("q" to args.subList(1, i).joinToString(" ")) + args.drop(i + 1).map { "pick" to it }.ifEmpty { listOf("pick" to "") }) }
             "when" -> rule(args.drop(1))
             "who" -> route("/who", "who" to rest(2))
@@ -161,8 +161,10 @@ object PhoneCommand {
             "search" -> route("/search", "q" to rest(2))
             "look" -> route("/look", "q" to rest(2))
             "once", "every" -> {
-                val a = args.filter { it != SAY }
-                Call.Route("/$verb", listOf("when" to a.getOrElse(1) { "" }, "task" to a.drop(2).joinToString(" ")) + said(args))
+                val r = args.indexOf("--reply")
+                val reply = if (r >= 0) args.getOrNull(r + 1).orEmpty() else ""
+                val a = (if (r >= 0) args.take(r) + args.drop(r + 2) else args).filter { it != SAY }
+                Call.Route("/$verb", listOf("when" to a.getOrElse(1) { "" }, "task" to a.drop(2).joinToString(" ")) + (if (r >= 0) listOf("reply" to reply) else emptyList()) + said(args))
             }
             "cancel" -> route("/cancel", "id" to arg(2))
             "help" -> Call.Help(arg(2))
@@ -299,10 +301,8 @@ phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
                         extras are text unless typed: k:int=6, k:long=..., k:bool=true, k:ints=2,3
                         (apps silently ignore a number sent as text); on "nothing handles", tap through the app
                         for a phone call use phone call; android.intent.action.CALL is refused
-phone link URL          open a web or app link; a web link opens in whatever app handles it (wa.me in WhatsApp, zoom.us in Zoom),
-                        and once the task has read someone else's words it is checked against the task first
-                        alarms, timers, dialling, maps, search, the camera and settings panels open at once;
-                        opening an app link (upi:, intent:, market: and the like) asks the user first (waits up to 3 minutes); with "ask before acting" on, so do sends and shares;
+phone link URL          open a web or app link; a web link opens in whatever app handles it (wa.me in WhatsApp, zoom.us in Zoom);
+                        an app link (upi:, intent:, market: and the like) is refused once the task has read someone else's words;
                         card, UPI and wallet payments stay with the user
 phone search "question" search the web and get a short answer with its sources, in one step; for facts, news, weather,
                         prices, opening hours and the like that need nothing from the phone; use phone link only for a
@@ -317,9 +317,10 @@ phone chat sms "NAME" ["text"]   open the text-message chat with a contact, by t
 phone chat whatsapp "NAME" ["text"]   the same in WhatsApp: the contact's or number's WhatsApp chat, opened by its link
                         without searching; phone chat "whatsapp business" "NAME" puts WhatsApp Business first; for a group or the user's own chat,
                         open WhatsApp as its skill card says
-phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; Mitten checks the call
-                        against the user's words or asks the user itself, so run no phone ask first; if several contacts
-                        match, it lists them: call again with the full name or the number; hanging up needs no check
+phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; the contact the user named
+                        is called at once, and anyone else (a number from a screen, a name that only sounds like theirs) is checked
+                        or asked about by Mitten itself, so run no phone ask first; if several contacts match, it lists them:
+                        call again with the full name or the number
 phone call "NAME" --app APP   a call in another app (WhatsApp, Telegram…) to a contact or number, checked the same way;
                         for Telegram also an @username the user wrote or that <about-the-user> gives;
                         when the contact has that app's call in the phone's contacts it opens the app's call confirm (add --video
@@ -347,13 +348,13 @@ phone ask delete "WHAT" ask once before deleting a chat or message, anything tha
                         and nothing after the names; up to 10 and then "and N more", such as
                         phone ask delete "1 exercise: Single Leg Hip Thrust (Dumbbell)" or "3 screenshots: 2:02, 2:04 and 2:06 PM";
                         one yes covers this task's deletes
-phone ask link          right after a link was refused because it needs the user's yes; Mitten asks about that link; a yes allows it for this task
-phone ask send          ask before a send that says to: text in a message box you didn't type, or the same text an earlier task sent; Mitten shows the text and who it goes to
-phone ask change        right after a change tap was refused because it couldn't be checked; Mitten asks about that tap; a yes allows it once
+phone ask send          right after a send that says to (the chat may not be the person the task names); Mitten shows the text and who it goes to
+phone ask change        right after a delete tap was refused because it couldn't be checked; Mitten asks about that tap; a yes allows it once
 phone once "WHEN" "task"    save a one-time task ("at 6 tonight", "in 2 hours", "tomorrow at 9"): it runs the task by itself once, then it is gone;
                         WHEN is HH:MM (the next one), YYYY-MM-DD HH:MM (24-hour, local time) or +10m / +2h from now
                         "remind me to ..." or "tell me to ..." at a time is a one-time task, not an alarm: save it as "tell me to ...";
                         only a repeating time makes a routine; alarms and timers go to Clock
+    [--reply "NAME"]    on once: if NAME writes first (any app), tell the user at once and drop the task: a no-reply check
 phone every "WHEN" "task"   save a routine ("every day", "each morning", "on Mondays", "weekends"): it runs the task by itself each time;
                         WHEN is one of: daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM,
                         every Nd HH:MM [from YYYY-MM-DD] (24-hour, local time)
@@ -377,8 +378,8 @@ phone plan "[ ] ITEM" ...   keep a checklist for a task with several parts, one 
                         phone plan "[x] turn on dark mode" "[ ] delete old lists" "[-] add a photo: no photo was given"
 phone remember "fact"   remember a lasting fact or preference the user tells you about themselves or their people
                         ("I'm vegetarian", "my sister is Mei Lin"), asked or not: one short sentence in their words; never
-                        something only a screen or a message says, or a password, code or card number; a check against the
-                        user's words saves it at once or asks the user, so never wait or retry
+                        something only a screen or a message says, or a password, code or card number; it saves at once (a
+                        number or address the user didn't write goes to the user first), so never wait or retry
 phone remember "fact" --replace "old fact"   the same, for a fact that changes one already remembered ("I moved to Pune" for
                         "I live in Mumbai"); the old fact exactly as remembered, so saving swaps it for the new one
 phone wait N            wait N seconds (up to 60), then print the screen

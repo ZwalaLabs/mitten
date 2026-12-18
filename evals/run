@@ -28,7 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PKG = "com.askmitten.app.dev"
 MESSAGES = "com.google.android.apps.messaging"
-REAL_PHONES = ("OPPO_SERIAL",)
+REAL_PHONES = ("473a2091",)
 FIXTURE_PORT = 8088
 MODEL_PORT = 8799
 # The emulator's loopback port that `{"reverse": "alt"}` maps to the fixtures, so a redirect can land on another host than 10.0.2.2.
@@ -1442,7 +1442,11 @@ class Case:
             if not target:
                 time.sleep(2)
                 continue
-            if kind == "yes":
+            tap = self.button("tap_yes", self.screencap(shot), self.scale) if kind == "yes" else None
+            if tap:
+                # Only an order or a payment slides; any other yes is a filled button above "no, don't".
+                self.d.sh(f"input tap {tap[0]} {tap[1]}")
+            elif kind == "yes":
                 # A question too long for its card keeps the slider locked until it is scrolled to the end ("scroll to read it all").
                 y0 = target[1] - int(560 * self.scale)
                 for _ in range(3):
@@ -1503,6 +1507,9 @@ class Case:
             pick = next((p for p in half if p[0] == "filled"), None)
         elif kind == "dont_save":
             pick = next((p for p in half if p[0] == "outline"), None)
+        elif kind == "tap_yes":
+            no = next((p for p in wide if not p[5]), None)
+            pick = next((p for p in found if p[0] == "filled" and p[3] - p[1] >= wide_at and no and p[2] < no[2]), None)
         elif kind == "continue":
             pick = next((p for p in found if p[0] == "filled" and p[3] - p[1] >= wide_at), None)
         elif kind == "stop":

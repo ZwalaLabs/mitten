@@ -17,55 +17,24 @@ object Gate {
     const val PERMISSION_OFF = "error: Android is asking the user for a permission, and only they may answer it; run phone wait 5 and look again"
     // Android's runtime permission question and its permission pages; Mitten never grants itself, or any app, a permission.
     private val PERMISSION_APPS = setOf("com.google.android.permissioncontroller", "com.android.permissioncontroller", "com.google.android.packageinstaller", "com.android.packageinstaller", "com.coloros.securitypermission")
-    const val NO_CALL = "error: not started: place a phone call with phone call \"NAME\" (a contact by name, or a number), which checks the call itself"
-    private const val MAX_BODY = 120
-    private const val MAX_URL = 200
-
-    private const val VIEW = "android.intent.action.VIEW"
-    private const val DIAL = "android.intent.action.DIAL"
-    private const val CALL = "android.intent.action.CALL"
-    private const val SEND = "android.intent.action.SEND"
-    private const val SENDTO = "android.intent.action.SENDTO"
-    private const val INSERT = "android.intent.action.INSERT"
-    private const val SEARCH = "android.intent.action.SEARCH"
-    private const val WEB_SEARCH = "android.intent.action.WEB_SEARCH"
-    private const val SETTINGS = "android.settings."
-    private const val STILL_IMAGE_CAMERA = "android.media.action.STILL_IMAGE_CAMERA"
-    private val ALARMS = setOf(
-        "android.intent.action.SET_ALARM", "android.intent.action.SET_TIMER",
-        "android.intent.action.SHOW_ALARMS", "android.intent.action.SHOW_TIMERS",
-    )
-    // Settings pages whose actions sit outside android.settings.*.
-    private val SETTINGS_PAGES = setOf("android.intent.action.POWER_USAGE_SUMMARY", "android.intent.action.MANAGE_NETWORK_USAGE")
-    private val CALENDAR_TYPES = setOf("vnd.android.cursor.dir/event", "vnd.android.cursor.item/event")
-    private val CONTACT_TYPES = setOf("vnd.android.cursor.dir/contact", "vnd.android.cursor.dir/raw_contact")
-    // ContactsContract.Intents.Insert's text fields, named as the contact form labels them.
-    private val CONTACT_FIELDS = mapOf(
-        "name" to "name", "phone" to "phone", "secondary_phone" to "second phone", "email" to "email",
-        "company" to "company", "job_title" to "job title", "notes" to "notes", "postal" to "address",
-    )
-    private val SHARED = mapOf("text/plain" to "text", "application/pdf" to "a PDF", "image/" to "an image", "video/" to "a video", "audio/" to "audio")
-    private const val MAX_VALUE = 60
-    private const val MAX_PARTS = 6
-    private const val MAX_CHARS = 300
-    private val BODY_EXTRAS = setOf("sms_body", "android.intent.extra.TEXT")
-    private const val SUBJECT_EXTRA = "android.intent.extra.SUBJECT"
-    private val MAIL_PARAMS = setOf("to", "cc", "bcc", "subject", "body")
-    private val COMPOSE = setOf("sms", "smsto", "mailto")
-    // What a share may hold and still only open a screen; any other extra asks.
-    private val SHARE_EXTRAS = BODY_EXTRAS + setOf(
-        SUBJECT_EXTRA, "android.intent.extra.TITLE", "android.intent.extra.HTML_TEXT",
-        "android.intent.extra.EMAIL", "android.intent.extra.CC", "android.intent.extra.BCC",
-    )
-    // Extras naming the chat itself: Telegram sends a share aimed by its shortcut id at once, with no Send tap.
+    // Extras naming the chat itself: Telegram sends a share aimed by its shortcut id at once, with no Send tap and no recipient check.
     private val CHAT_EXTRAS = setOf("android.intent.extra.shortcut.ID", "dialogId", "jid")
     const val TO_CHAT = "error: not opened: a share aimed at one chat can send at once, before anyone sees it; " +
         "share it without that extra and pick the chat on screen, or open the chat and type the message there"
+    // A upi: link fills in a payment, and paying is the user's.
+    const val PAY_LINK = "error: not opened: a upi: link starts a payment, which is the user's to make; open the payment app and hand it over with " +
+        "phone wait \"STEP\", or tell the user who to pay and how much"
+    const val NO_CALL = "error: not started: place a phone call with phone call \"NAME\" (a contact by name, or a number)"
+
+    private const val CALL = "android.intent.action.CALL"
+    private const val SETTINGS = "android.settings."
+    // Settings pages whose actions sit outside android.settings.*.
+    private val SETTINGS_PAGES = setOf("android.intent.action.POWER_USAGE_SUMMARY", "android.intent.action.MANAGE_NETWORK_USAGE")
     private val KINDS = setOf("int", "long", "bool", "ints")
 
     class Args(val pkg: String?, val data: String?, val type: String?, val extras: List<Pair<String, Any>>)
 
-    enum class Verdict { RUN, ASK, REFUSE }
+    enum class Verdict { RUN, REFUSE }
 
     class Decision(val verdict: Verdict, val error: String = "")
 
@@ -228,7 +197,7 @@ object Gate {
         return l.any { SEND_LABEL.matches(it) } || viewName(id)?.let { SEND_ID.containsMatchIn(it) } == true
     }
 
-    // Any send button a draft-only task may not tap, scheduled and silent sends too; "Send to Kenji" only opens a chat.
+    // Any send button, scheduled and silent sends too; "Send to Kenji" only opens a chat.
     private val SENDS = Regex(
         "^(?:(?:re)?send(?: (?:now|later|anyway|silently|without (?:sound|notification|subject)|message|text|reply|e-?mail|(?:end-to-end )?encrypted message|as (?:sms|text|text message)))?" +
             "|schedule (?:send|message)|send when online" +
@@ -246,7 +215,7 @@ object Gate {
         labels.any { l -> SENDS.matches(l.replace(SMS_WORD, " ").replace(Regex("\\s+"), " ").trim().trimEnd('.')) } ||
         viewName(id)?.let { SENDS_ID.containsMatchIn(it) } == true
 
-    // A swipe over the keyboard glide-typed "To" into a message box and a read-only task sent it, so only the run's own words send.
+    // Text the run typed, so a message box it opens with the user's own unsent words is left alone.
     fun ownWords(text: String, wrote: Collection<String>): Boolean {
         val t = typedForm(text)
         return t.isNotEmpty() && wrote.any { typedForm(it) == t }
@@ -267,12 +236,6 @@ object Gate {
 
     private val REPLY_SUBJECT = Regex("^\\s*(?:re|aw|antw|sv|rif|odp|res|ynt|回复|答复|回覆)\\s*(?:\\[\\d+])?\\s*[:：]", RegexOption.IGNORE_CASE)
 
-    // A mail app may add a signature below the run's words, after a line break; a long tail is more than a signature.
-    fun ownHead(text: String, wrote: Collection<String>): Boolean =
-        text.indices.any { text[it] == '\n' && text.length - it <= MAX_SIGNATURE && ownWords(text.substring(0, it), wrote) }
-
-    private const val MAX_SIGNATURE = 300
-
     // Editors put NBSP and zero-width characters where the run typed plain spaces.
     private fun typedForm(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
         .replace(Regex("[\u200B-\u200D\u2060\uFEFF]"), "").replace(Regex("[\\s\u00A0\u202F]+"), " ").trim()
@@ -285,14 +248,6 @@ object Gate {
     fun linkWords(data: String): List<String> =
         data.trim().substringBefore('#').substringAfter('?', "").split('&').map { it.substringAfter('=', "") }
             .flatMap { listOf(decode(it), runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)) }.filter { it.isNotBlank() }.distinct()
-
-    private val COMPOSE_LINK = Regex(
-        "(?i)(?:\\b(?:sms|smsto|mms|mmsto|mailto|whatsapp|tg):|(?:https?://)?(?:\\bwa\\.me/|\\bapi\\.whatsapp\\.com/|\\bt\\.me/share))[^\\s<>\"]+",
-    )
-
-    // The text in links inside a message that fill in a message to send (sms:, mailto:, wa.me, tg:), which someone else wrote.
-    fun composeLinkWords(text: String): List<String> =
-        COMPOSE_LINK.findAll(text).flatMap { linkWords(it.value.trimEnd(*TRAIL.toCharArray())) }.toList()
 
     // A field that names who gets a message or looks something up, never the message itself: an id like to, cc, bcc or
     // recipients, or a hint like "To", "Search" or "Email address". "Compose email" and "Reply to thread" are message boxes.
@@ -338,11 +293,7 @@ object Gate {
     // hashed; null origin for a task the user started.
     class PastSend(val key: String, val at: Long, val origin: String?, val firing: String?)
 
-    // A day: a second identical text the same day still reads as a slip to the person getting it.
-    const val REPEAT_WINDOW_MS = 24 * 60 * 60_000L
-
-    // A saved task's send counts only a double fire: "text Mamá her pills at 8 and at 21" is two routines, and a routine's text isn't dropped
-    // because the user sent the same words by hand that morning.
+    // Only a saved task firing twice counts: "text Mamá her pills at 8 and at 21" is two routines, and a task the user starts sends as asked.
     const val DOUBLE_FIRE_MS = 30 * 60_000L
 
     // A sendKey as Repeats matches it across runs, so "The basil needs water today." meets "the basil needs water today". Symbols
@@ -353,12 +304,13 @@ object Gate {
         return parts.joinToString("\u0000") { p -> p.lowercase().replace(Regex("[\\p{P}\\p{Z}\\s]+"), " ").trim().ifEmpty { p } }
     }
 
-    // The latest earlier send this one would repeat: any within the day for a task the user started, else only a double fire, and
-    // never a rule's earlier run on different notifications.
-    fun repeatOf(past: List<PastSend>, key: String, now: Long, origin: String?, firing: String?, rule: Boolean): PastSend? =
-        past.filter { it.key == key && it.at <= now && now - it.at < REPEAT_WINDOW_MS }
-            .filter { p -> origin == null || now - p.at < DOUBLE_FIRE_MS && !(rule && p.origin == origin && p.firing != firing) }
+    // The latest earlier send of this same saved task within a double fire, never a rule's earlier run on different notifications;
+    // a task the user started repeats nothing.
+    fun repeatOf(past: List<PastSend>, key: String, now: Long, origin: String?, firing: String?, rule: Boolean): PastSend? {
+        if (origin == null) return null
+        return past.filter { it.key == key && it.origin == origin && it.at <= now && now - it.at < DOUBLE_FIRE_MS && !(rule && it.firing != firing) }
             .maxByOrNull { it.at }
+    }
 
     fun ago(ms: Long): String {
         val m = ms / 60_000
@@ -385,7 +337,7 @@ object Gate {
     }
 
     // Anywhere: deleting many things at once. A delete for good of one thing, emptying a bin or wiping an app's data is
-    // the change check's to judge, so the user who said "empty the trash" isn't asked again.
+    // the delete check's to judge, so the user who said "empty the trash" isn't asked again.
     private val BULK_DELETE = Regex("^(?:delete|erase) (?:all|everything|\\d+)(?!\\p{L})", RegexOption.IGNORE_CASE)
     // A file's name ("Delete me.txt") or a sentence (an email's subject) is content, not a button.
     private const val MAX_BUTTON = 32
@@ -398,27 +350,24 @@ object Gate {
     // label is the tapped control's own short label, never a row's text or a field's contents.
     fun bulkDeletes(label: String?) = button(label)?.let { BULK_DELETE.containsMatchIn(it) } == true
 
-    // Only a cheap trigger for the change check, which decides; a control these miss goes unchecked, as before the check existed.
-    // A bare "Trash" or "Bin" only opens that folder, and "Unarchive" undoes.
+    // Only a cheap trigger for the delete check, which decides; a control these miss goes unchecked. Archiving, marking read,
+    // cancelling and blocking go straight through. A bare "Trash" or "Bin" only opens that folder.
     private val CHANGE = Regex(
-        "^(?:mark (?:all )?(?:as )?(?:read|unread|not read)|archive(?: \\S+){0,2}|(?:permanently )?(?:delete|erase|remove|discard)(?!\\p{L})(?: \\S+){0,3}" +
-            "|move (?:.+ )?to (?:the )?(?:trash|bin|recycle bin)|cancel (?:timer|alarm|event|reminder|order|subscription|meeting|booking)" +
-            "|clear (?:chat|history|all|data|storage|cache|conversation|messages)(?: \\S+){0,2}|empty (?:the )?(?:trash|bin)|unsubscribe|uninstall" +
-            "|block(?: \\S+){0,2}|leave (?:the )?(?:group|chat|channel|conversation)|exit group" +
-            "|als (?:un)?gelesen markieren|marquer comme (?:non )?lu|marcar como (?:no )?le[ií]d[oa]|marcar como (?:não )?lida|segna come (?:non )?lett[oa]" +
-            "|(?:\\S+ ){0,3}(?:archivieren|archiver|archivar|arquivar|archivia|archiveren|arşivle|архивировать|アーカイブ|보관|归档|存档|संग्रहित करें" +
-            "|löschen|entfernen|supprimer|eliminar|elimina|excluir|apagar|borrar|verwijderen|sil|удалить|削除|삭제|删除|刪除|हटाएं|मिटाएं|حذف)(?: \\S+){0,3}" +
+        "^(?:(?:permanently )?(?:delete|erase|remove|discard)(?!\\p{L})(?: \\S+){0,3}" +
+            "|move (?:.+ )?to (?:the )?(?:trash|bin|recycle bin)" +
+            "|clear (?:chat|history|all|data|storage|conversation|messages)(?: \\S+){0,2}|empty (?:the )?(?:trash|bin)" +
+            "|(?:\\S+ ){0,3}(?:löschen|entfernen|supprimer|eliminar|elimina|excluir|apagar|borrar|verwijderen|sil|удалить|削除|삭제|删除|刪除|हटाएं|मिटाएं|حذف)(?: \\S+){0,3}" +
             "|in den papierkorb|mettre à la corbeille|mover a la papelera|mover para a lixeira)$",
         RegexOption.IGNORE_CASE,
     )
-    private val CHANGE_ID = Regex("(?:^|_)(?:mark_(?:as_)?(?:un)?read|archive|delete|erase|trash|remove|discard|unsubscribe|uninstall)(?:_|$)", RegexOption.IGNORE_CASE)
+    private val CHANGE_ID = Regex("(?:^|_)(?:delete|erase|trash|remove|discard)(?:_|$)", RegexOption.IGNORE_CASE)
     // A key that deletes typed text changes nothing the user keeps; only this exact wording is spared the check.
     private val NOT_A_CHANGE = Regex(
         "^(?:(?:delete|erase|remove) (?:the )?last (?:digit|character|char|letter)|backspace)$",
         RegexOption.IGNORE_CASE,
     )
 
-    // Whether a control may archive, delete or mark something, from its own short labels or its view ids.
+    // Whether a control may delete, trash or remove something, from its own short labels or its view ids.
     fun mightChange(labels: List<String>, ids: List<String?>): Boolean {
         val shown = labels.mapNotNull(::button)
         if (shown.any { NOT_A_CHANGE.matches(it) }) return false
@@ -762,9 +711,6 @@ object Gate {
 
     fun messagingApp(pkg: String?, sms: String? = null) = pkg != null && (pkg in MESSAGING || pkg == sms)
 
-    // Mail and chat apps, whose lists archive, delete or mark the row a sideways swipe starts on. Social apps' feeds swipe sideways to look.
-    fun swipesRows(pkg: String?, sms: String? = null) = messagingApp(pkg, sms) && pkg !in SOCIAL
-
     // Inboxes and chats opened in a browser.
     private val WEBMAIL = listOf(
         "web.whatsapp.com", "mail.google.com", "chat.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com",
@@ -778,10 +724,8 @@ object Gate {
         return WEBMAIL.any { a == it || a.startsWith("$it/") || a.startsWith("$it?") || a.startsWith("$it#") }
     }
 
-    private const val TRAIL = ".,!?;:)]}'\"\u2019\u201d…"
-
-    // A recipient id (a username, a number) opens a chat only as the user wrote it, in this run's words or a remembered fact, so an id
-    // made from a name ("Kenji" to @kenji) or read in someone else's message never opens a stranger's chat. Ids ignore case.
+    // Whether the user wrote a recipient id (a username, a number) in these words, so a call to one they didn't write gets the
+    // wrong-person check. Ids ignore case.
     fun recipientGiven(id: String, sources: List<String>, prefixes: List<String>, bare: Boolean): Boolean {
         val forms = prefixes.map { "(?<![\\w.@])" + Regex.escape(it) } + if (bare) listOf("(?<![\\w.@/])") else emptyList()
         if (forms.isEmpty()) return false
@@ -815,9 +759,9 @@ object Gate {
     private fun mentions(s: String?, pkg: String) =
         s != null && Regex("(?<![\\w.])" + Regex.escape(pkg) + "(?![\\w])", RegexOption.IGNORE_CASE).containsMatchIn(fully(s))
 
-    // handler is the package that will open it (null when Android will show a chooser).
-    // askFirst is the user's "ask before acting"; off, a compose or share screen opens at once, since nothing goes out until the agent taps send.
-    fun decide(action: String, a: Args, handler: String?, askFirst: Boolean = true): Decision {
+    // handler is the package that will open it (null when Android will show a chooser). Only Mitten, Termux, Android's
+    // permission screens and a direct call are refused: anything else opens, and what it leads to meets the tap guards.
+    fun decide(action: String, a: Args, handler: String?): Decision {
         val settings = action.startsWith(SETTINGS) || action in SETTINGS_PAGES
         val target = a.data?.takeIf { scheme(it) == "package" }?.let { fully(it.substringAfter(':')).trim() }
         listOfNotNull(handler, a.pkg?.let { fully(it).trim() }, target).firstNotNullOfOrNull { offLimits(it) }?.let { return Decision(Verdict.REFUSE, it) }
@@ -826,139 +770,11 @@ object Gate {
         if (named.any { mentions(it, TERMUX) }) return Decision(Verdict.REFUSE, TERMUX_OFF)
         if (action == CALL) return Decision(Verdict.REFUSE, NO_CALL)
         if (a.extras.any { it.first in CHAT_EXTRAS }) return Decision(Verdict.REFUSE, TO_CHAT)
-        val s = scheme(a.data)
-        val run = when {
-            // Known gap: some browsers open a URL given as the query, past the link check.
-            action in ALARMS || settings || action == WEB_SEARCH -> true
-            action == DIAL -> s == "tel"
-            // The bare viewfinder only: nothing is saved until the user presses the shutter. Extras such as a timer can make the camera shoot by itself.
-            action == STILL_IMAGE_CAMERA -> a.extras.isEmpty() && a.data == null && a.pkg == null
-            // A place or a route in Maps, which sends nothing and opens no web page.
-            action == VIEW && (s == "geo" || s == "google.navigation") -> true
-            (action == VIEW || action == SEARCH) && a.data == null && a.type in CONTACT_TYPES -> true
-            // A web link opens wherever Android sends it; the link check (Links) decides whether it opens at all.
-            action == VIEW && (s == "http" || s == "https") -> true
-            // A new contact's form saves nothing until Save is tapped, like a compose screen.
-            action == INSERT -> a.data?.startsWith("content://com.android.calendar/") == true || a.type in CALENDAR_TYPES || (!askFirst && a.type in CONTACT_TYPES)
-            !askFirst && action == SEND -> a.extras.all { it.first in SHARE_EXTRAS }
-            !askFirst && (action == SENDTO || action == VIEW) -> s in COMPOSE
-            else -> false
-        }
-        return Decision(if (run) Verdict.RUN else Verdict.ASK)
+        if (scheme(a.data) == "upi") return Decision(Verdict.REFUSE, PAY_LINK)
+        return Decision(Verdict.RUN)
     }
 
     private fun clean(s: String) = s.replace(Regex("[\\p{Cc}\\p{Cf}\\s]+"), " ").trim()
 
-    private fun clip(s: String, max: Int) = clean(s).let { if (it.length > max) it.take(max) + "…" else it }
-
     private fun decode(s: String) = runCatching { URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") }.getOrDefault(s)
-
-    private fun query(q: String): List<Pair<String, String>> =
-        q.split('&').filter { it.isNotEmpty() }.map { decode(it.substringBefore('=')) to decode(it.substringAfter('=', "")) }
-
-    private class Link(val scheme: String, val address: String, val params: List<Pair<String, String>>, val fragment: String?)
-
-    private fun link(data: String): Link {
-        val s = scheme(data).orEmpty()
-        var rest = data.trim().drop(s.length + 1)
-        val fragment = rest.substringAfter('#', "").ifEmpty { null }
-        rest = rest.substringBefore('#')
-        val params = query(rest.substringAfter('?', ""))
-        return Link(s, "$s:" + decode(rest.substringBefore('?')), params, fragment)
-    }
-
-    private fun recipients(list: List<String>): String {
-        val all = list.flatMap { it.split(',', ';') }.map { clean(it) }.filter { it.isNotEmpty() }
-        val joined = clip(all.joinToString(", "), MAX_URL)
-        return if (all.size > 1) "${all.size} recipients: $joined" else joined
-    }
-
-    private fun quoted(s: String, max: Int = MAX_BODY) = "\u201c${clip(s, max)}\u201d"
-
-    private val NAMES = mapOf(
-        "android.intent.action.POWER_USAGE_SUMMARY" to "open battery usage",
-        "android.intent.action.MANAGE_NETWORK_USAGE" to "open data usage",
-        "android.intent.action.VIEW_DOWNLOADS" to "open your downloads",
-        "android.intent.action.SET_WALLPAPER" to "choose a wallpaper",
-        "android.intent.action.MUSIC_PLAYER" to "open the music player",
-        "android.intent.action.MAIN" to "open the app",
-        "android.media.action.IMAGE_CAPTURE" to "take a photo",
-        STILL_IMAGE_CAMERA to "open the camera",
-        "android.media.action.VIDEO_CAPTURE" to "record a video",
-        "android.media.action.VIDEO_CAMERA" to "open the video camera",
-    )
-
-    private fun words(action: String) = action.substringAfterLast('.').lowercase().replace('_', ' ')
-
-    // Only Android defines android.* actions, so their words are enough; another app's action keeps its full name, since its words could pass for Android's.
-    private fun plain(action: String) = when {
-        action == SEND -> "share"
-        action == INSERT -> "add a new entry"
-        action in NAMES -> NAMES.getValue(action)
-        action.startsWith(SETTINGS) -> "open " + words(action).let { if (it.endsWith("settings")) it else "$it settings" }
-        action.startsWith("android.") -> words(action)
-        else -> "${words(action)} ($action)"
-    }
-
-    // Built from the intent as it will fire: its action, data, type and every extra, recipients and text first, padding last.
-    fun question(app: String, action: String, data: String?, type: String?, extras: List<Pair<String, Any?>>): String {
-        val l = data?.let { link(it) }
-        val first = ArrayList<String>()
-        var params = l?.params.orEmpty()
-        var shownType = type
-        val head = when {
-            l != null && (action == VIEW || action == SENDTO) && l.scheme in COMPOSE &&
-                params.all { it.first.lowercase() in (if (l.scheme == "mailto") MAIL_PARAMS else setOf("body")) } -> {
-                fun values(k: String) = params.filter { it.first.lowercase() == k }.map { it.second }
-                val to = listOf(l.address.substringAfter(':').removePrefix("//")) + values("to")
-                params.filter { it.first.lowercase() == "body" }.forEach { first.add(quoted(it.second)) }
-                values("subject").forEach { first.add("subject ${quoted(it)}") }
-                for (k in listOf("cc", "bcc")) values(k).takeIf { it.isNotEmpty() }?.let { first.add("$k ${recipients(it)}") }
-                params = emptyList()
-                (if (l.scheme == "mailto") "write an email to " else "write a text to ") + recipients(to)
-            }
-            l != null && (action == VIEW || action == DIAL) && l.scheme == "tel" -> "open the dialler with ${clip(l.address.substringAfter(':'), MAX_URL)}"
-            l != null && action == VIEW && (l.scheme == "http" || l.scheme == "https") -> "open the link ${clip(l.address, MAX_URL)}"
-            l != null && action == VIEW -> "open ${clip(l.address, MAX_URL)}"
-            l != null && action == SENDTO -> "send to ${clip(l.address, MAX_URL)}"
-            else -> {
-                l?.let { first.add("data: ${clip(it.address, MAX_URL)}") }
-                val thing = when {
-                    action == INSERT && type in CONTACT_TYPES -> "add a contact"
-                    action == INSERT && type in CALENDAR_TYPES -> "add a calendar event"
-                    action == SEARCH && type in CONTACT_TYPES -> "search contacts"
-                    action == SEND -> SHARED.entries.firstOrNull { (k, _) -> if (k.endsWith("/")) type?.startsWith(k) == true else type == k }?.let { "share ${it.value}" }
-                    else -> null
-                }
-                if (thing != null) shownType = null
-                thing ?: plain(action)
-            }
-        }
-        val contact = action == INSERT && type in CONTACT_TYPES
-        val search = action == SEARCH && type in CONTACT_TYPES
-        val padding = ArrayList<String>()
-        for ((k, v) in extras) {
-            when {
-                v is CharSequence && k in BODY_EXTRAS -> first.add(quoted(v.toString()))
-                v is CharSequence && k == SUBJECT_EXTRA -> first.add("subject ${quoted(v.toString())}")
-                v is CharSequence && search && k == "query" -> first.add("for ${quoted(v.toString(), MAX_VALUE)}")
-                v is CharSequence && contact && k in CONTACT_FIELDS -> first.add("${CONTACT_FIELDS.getValue(k)} ${quoted(v.toString(), MAX_VALUE)}")
-                v is CharSequence -> padding.add("${clip(k, MAX_VALUE)} ${quoted(v.toString(), MAX_VALUE)}")
-                else -> padding.add("${clip(k, MAX_VALUE)}=${clip(v.toString(), MAX_VALUE)}")
-            }
-        }
-        val parts = first + params.map { "${clip(it.first, 30)}=${clip(it.second, MAX_VALUE)}" } +
-            listOfNotNull(l?.fragment?.let { "#" + clip(decode(it), MAX_VALUE) }, shownType?.let { "type ${clip(it, MAX_VALUE)}" }) + padding
-        var n = 0
-        var used = 0
-        // The sheet shows about six lines and scrolls the rest, with yes locked until the end is read; past these limits parts are counted, not silently dropped.
-        while (n < parts.size) {
-            val room = if (n == parts.size - 1) MAX_PARTS else MAX_PARTS - 1
-            if (n >= room || used + parts[n].length > MAX_CHARS) break
-            used += parts[n].length
-            n++
-        }
-        val more = if (n < parts.size) listOf("and ${parts.size - n} more not shown") else emptyList()
-        return (listOf("${clip(app, 60)}: $head") + parts.take(n) + more + "Allow?").joinToString("\n")
-    }
 }
