@@ -57,7 +57,7 @@ object NotifReply {
         if (c.group) c.conversation.isNotBlank() && Names.whole(name, c.conversation) else Names.same(name, c.title)
 
     // Whether the judge's recipient may get a reply through this chat.
-    private fun forThem(r: String, c: NotifReader.Companion.Chat) = name(c).isNotBlank() && Names.fitsTo(r, name(c), c.group)
+    private fun forThem(r: String, c: NotifReader.Companion.Chat) = !Sends.self(r) && name(c).isNotBlank() && Names.fitsTo(r, name(c), c.group)
 
     private fun name(c: NotifReader.Companion.Chat) = if (c.group) c.conversation else c.title
 
@@ -92,6 +92,7 @@ object NotifReply {
                 "otherwise send it in the app under the brief's rules for sending$rule"
         }
         val r = verdict.to ?: return "error: not sent: I couldn't tell from the task who to message; $IN_APP"
+        if (verdict.self) return "error: not sent: this message is for the user themself, and phone reply only answers other people; $IN_APP"
         // The one check on who it goes to: the person the judge read in the user's words, not the name the model passed.
         val chats = matches.filter { forThem(r, it) }
         if (chats.isEmpty()) return notThem(r, matches.first())

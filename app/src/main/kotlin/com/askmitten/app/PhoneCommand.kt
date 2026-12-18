@@ -142,9 +142,11 @@ object PhoneCommand {
             "intent" -> Call.Route("/intent", listOf("action" to arg(2)) + from(3).map { "a" to it })
             "link" -> route("/link", "url" to arg(2))
             "chat" -> chat(args.drop(1))
-            "call" -> args.indexOf("--app").let { i ->
-                if (i < 0) route("/call", "who" to rest(2))
-                else route("/call", "who" to (args.subList(1, i) + args.drop(i + 2)).joinToString(" "), "app" to args.getOrNull(i + 1).orEmpty())
+            "call" -> args.filter { it != "--video" }.let { a ->
+                val video = if (a.size < args.size) listOf("video" to "1") else emptyList()
+                val i = a.indexOf("--app")
+                if (i < 0) Call.Route("/call", listOf("who" to a.drop(1).joinToString(" ")) + video)
+                else Call.Route("/call", listOf("who" to (a.subList(1, i) + a.drop(i + 2)).joinToString(" "), "app" to a.getOrNull(i + 1).orEmpty()) + video)
             }
             "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
             "reply" -> route("/reply", "to" to arg(2), "text" to rest(3))
@@ -320,8 +322,9 @@ phone call "NAME"       place a phone call to a contact, by the name the user ga
                         match, it lists them: call again with the full name or the number; hanging up needs no check
 phone call "NAME" --app APP   a call in another app (WhatsApp, Telegram…) to a contact or number, checked the same way;
                         for Telegram also an @username the user wrote or that <about-the-user> gives;
-                        it opens the person's chat in that app where it can, then tap its voice or video call button
-phone who "NAME"        the contact a name the user gave matches, with their numbers and the chat apps they're on
+                        when the contact has that app's call in the phone's contacts it opens the app's call confirm (add --video
+                        for video): tap its call button; otherwise it opens the person's chat: tap its voice or video call button
+phone who "NAME"        the contact a name the user gave matches, with their numbers and the chat apps they're on; for any question about a contact
                         (WhatsApp, Telegram…, from those apps' own entries in the contacts), before picking how to reach them
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone look "question"   only when phone screen shows too little (a game, map, drawing or canvas page): a quick

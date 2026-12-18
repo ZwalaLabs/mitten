@@ -95,11 +95,12 @@ object Contacts {
     // A word of the name that the user's words hold as written ("Kenji" of "Kenji Watanabe" for "call Kenji"), or null.
     fun ownWord(who: String, sources: List<String>): String? = words(who).firstOrNull { it.length >= MIN_SOUNDED && said(it, sources) }
 
-    // Contacts whose words sound like each word of a name in another script, when no spelling met it. Vowels are where spellings
-    // differ most (दीपक, dipak, Deepak), so only the first letter and the consonants count.
+    // Contacts whose words sound like each word of the name, when no spelling met it: a name in another script, or one speech
+    // to text wrote as an English word ("hero" for Hiro). Vowels are where spellings differ most (दीपक, dipak, Deepak), so only
+    // the first letter and the consonants count.
     private fun like(ctx: Context, w: String): Pick {
         val r = roman(w)
-        if (latin(w) || r == w) return Pick.None
+        if (!latin(r)) return Pick.None
         // A word of one or two letters sounds like too many names.
         val want = words(r).also { ws -> if (ws.any { it.length < MIN_SOUNDED }) return Pick.None }.map(::sound)
         if (want.isEmpty()) return Pick.None
@@ -107,7 +108,7 @@ object Contacts {
         return if (all.isEmpty()) Pick.None else Pick.Like(all.take(MAX_LISTED), all.size > MAX_LISTED)
     }
 
-    private fun sound(word: String): String {
+    fun sound(word: String): String {
         val w = word.lowercase().replace("w", "v").replace("ph", "f")
         if (w.isEmpty()) return ""
         return (w[0] + w.drop(1).filter { it !in "aeiouyh" }).fold("") { acc, c -> if (acc.lastOrNull() == c) acc else acc + c }

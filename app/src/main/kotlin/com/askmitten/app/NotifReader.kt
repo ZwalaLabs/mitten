@@ -266,6 +266,7 @@ class NotifReader : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName != packageName && !sbn.isOngoing) Agent.othersNotified(this)
         call(sbn, true)
         remember(sbn, fire = true)
     }

@@ -306,6 +306,9 @@ def number(name, contacts):
     """The number a case means by a roster name or first name; a roster name saved on the device under another number stops the case."""
     if name in UNSAVED:
         return contacts.get(name) or UNSAVED[name]
+    # A literal number, such as the eval AVD's own line (+15551234567) for texts to the user themself.
+    if re.fullmatch(r"\+\d{8,15}", name):
+        return name
     full = next((n for n in ROSTER if n == name or n.split()[0] == name), None)
     if not full:
         raise ValueError(f"{name!r} isn't on the roster")
@@ -475,6 +478,9 @@ def pills(png, scale=1.0, info=None):
                 long[-1][1] = b
             else:
                 long.append([a, b])
+        # A label wider than the gap above still sits inside one pill: its fill on both sides spans the pill begun above it.
+        if len(long) >= 2 and any(band["y1"] >= y - 2 and abs(band["x0"] - long[0][0]) <= px(40) and abs(band["x1"] - long[-1][1]) <= px(40) for band in bands):
+            long = [[long[0][0], long[-1][1]]]
         for a, b in long:
             if b - a < px(150):
                 continue

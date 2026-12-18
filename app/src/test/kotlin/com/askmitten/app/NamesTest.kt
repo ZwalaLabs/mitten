@@ -193,6 +193,15 @@ class NamesTest {
     }
 
     @Test
+    fun aNameHeardAsAnEnglishWordSoundsLikeTheContact() {
+        assertEquals(Contacts.sound("Hiro"), Contacts.sound("hero"))
+        assertEquals(Contacts.sound("Heero"), Contacts.sound("hero"))
+        assertEquals(Contacts.sound("Deepak"), Contacts.sound("dipak"))
+        assertFalse(Contacts.sound("Kenji") == Contacts.sound("hero"))
+        assertFalse(Contacts.sound("Arjun") == Contacts.sound("Amara"))
+    }
+
+    @Test
     fun aRememberedFactNamesSomeoneOnlyWordForWord() {
         assertTrue(Contacts.said("Arjun Mehta", listOf("My son is Arjun Mehta")))
         assertFalse(Contacts.said("Hiro", listOf("My son is Hero")))

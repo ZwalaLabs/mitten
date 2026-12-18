@@ -139,11 +139,11 @@ object Wording {
 
     // Mitten's own line under a reply when the agent saved a fact without asking; the memory page forgets it.
     fun remembered(text: String, old: String?, room: Boolean = false) = "Remembered: \u201c$text\u201d" +
-        (old?.let { if (room) ". Forgot \u201c$it\u201d to make room" else ", instead of \u201c$it\u201d" } ?: "") + "."
+        (old?.let { if (room) ". To make room, forgot \u201c$it\u201d, the one least likely to matter" else ", instead of \u201c$it\u201d" } ?: "") + "."
 
     // Said after the answer, which is clipped to its first sentences, so someone who can't read still hears that a fact was kept.
     fun rememberedAloud(count: Int, forgot: Boolean) = (if (count > 1) "i'll remember those." else "i'll remember that.") +
-        if (forgot) " i forgot an old one to make room." else ""
+        if (forgot) " to make room, i forgot the one least likely to matter." else ""
 
     // Mitten's own line under a run's answer, so a message it held back is never reported as sent.
     fun heldBack(chats: List<String>) = chats.distinct().let { c ->

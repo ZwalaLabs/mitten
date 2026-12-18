@@ -23,6 +23,9 @@ object Agent {
     private const val CHANNEL_RUN = "run"
     private const val CHANNEL_ASK = "ask"
     private const val CHANNEL_ANSWER = "answer"
+    private const val CHANNEL_WORKING = "working"
+    // A lone group child that alerts only through a summary never pops up over the app the run is working in.
+    private const val GROUP_WORKING = "working"
     private const val ID_RUN = 1
     private const val ID_ASK = 2
     private const val ID_RESULT = 3
@@ -30,6 +33,7 @@ object Agent {
     private const val ID_ANSWER_BASE = 8000
     private const val RISE_CHECK_MS = 1500L
     private const val HOLD_MS = 3 * 60_000L
+    private const val NOTICE_GAP_MS = 2000L
     // Android drops an app's new notifications past about 50, which would hide Stop and the questions.
     private const val MAX_ANSWERS = 5
     private const val ACTION_STOP = "com.askmitten.app.STOP"
@@ -1647,7 +1651,7 @@ object Agent {
         MittenService.watchCalls()
         WorkingTab.poke()
         onChange?.invoke()
-        post(ctx, ID_RUN, CHANNEL_RUN, "Mitten is on it", display, ongoing = true, actions = listOf("Stop" to broadcast(ctx, ACTION_STOP, null, 0)))
+        runNotice(ctx)
         beatAt = SystemClock.uptimeMillis()
         // The Termux engine never beats, so it still ends WATCHDOG_MS after the start.
         val quiet = if (loop) LOOP_QUIET_MS else WATCHDOG_MS
@@ -2356,6 +2360,10 @@ object Agent {
             m.createNotificationChannel(NotificationChannel(CHANNEL_RUN, "Tasks and results", NotificationManager.IMPORTANCE_DEFAULT))
             m.createNotificationChannel(NotificationChannel(CHANNEL_ASK, "Questions for you", NotificationManager.IMPORTANCE_HIGH))
             m.createNotificationChannel(NotificationChannel(CHANNEL_ANSWER, "Answers from things I do on my own", NotificationManager.IMPORTANCE_HIGH))
+            m.createNotificationChannel(NotificationChannel(CHANNEL_WORKING, "Task in progress", NotificationManager.IMPORTANCE_HIGH).apply {
+                setSound(null, null)
+                enableVibration(false)
+            })
             channels = true
         }
         return m
@@ -2476,6 +2484,21 @@ object Agent {
 
     fun hangUpIntent(ctx: Context): PendingIntent = broadcast(ctx, ACTION_HANG_UP, null, 60_000)
 
+    // On the Oppo a default-importance "Mitten is on it" sat under every app's high one, collapsed, with Stop hidden: on a high channel, and
+    // posted again whenever another app's notification arrives, it stays first in the shade, where Android shows it open.
+    private fun runNotice(ctx: Context) =
+        post(ctx, ID_RUN, CHANNEL_WORKING, "Mitten is on it", task, ongoing = true, actions = listOf("Stop" to broadcast(ctx, ACTION_STOP, null, 0)))
+
+    @Volatile
+    private var noticeAt = 0L
+
+    fun othersNotified(ctx: Context) {
+        val now = SystemClock.uptimeMillis()
+        if (!running || now - noticeAt < NOTICE_GAP_MS) return
+        noticeAt = now
+        runNotice(ctx)
+    }
+
     private fun post(
         ctx: Context, id: Int, channel: String, title: String, text: String,
         ongoing: Boolean, actions: List<Pair<String, PendingIntent>>, onSwipe: PendingIntent? = null, quiet: Boolean = false,
@@ -2501,6 +2524,7 @@ object Agent {
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing && (actions.isEmpty() || autoCancel))
             .setOnlyAlertOnce(id == ID_RUN || quiet)
+            .apply { if (id == ID_RUN) setGroup(GROUP_WORKING).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY).setWhen(System.currentTimeMillis()).setShowWhen(false) }
             .setContentIntent(
                 tap ?: PendingIntent.getActivity(
                     ctx, id, Intent(ctx, AskActivity::class.java).putExtra(AskActivity.EXTRA_RESULT, id == ID_RESULT),

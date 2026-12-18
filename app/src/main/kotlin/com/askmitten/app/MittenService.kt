@@ -159,6 +159,9 @@ class MittenService : AccessibilityService() {
         // Gate.chatKey never starts with a control character, so this prefix keeps app-wide marks apart from chat titles.
         private const val STRANGER_APP = "\u0001app:"
         private const val CHAT_SETTLE_MS = 5000L
+        // WhatsApp's and WhatsApp Business's call rows (vnd.com.whatsapp.w4b.voip.call on the Oppo, Dec 2026); other apps open the chat until a row of theirs is seen.
+        private val APP_VOICE_ROWS = setOf(".voip.call")
+        private val APP_VIDEO_ROWS = setOf(".video.call")
         private const val SHADE_CLOSE_MS = 1000L
         private const val HIDDEN_SCREEN = "screen unavailable: a protected system screen is showing (such as a permission prompt or default apps), and Android hides it from the agent; leave it for the user and tell them what it asks, or use phone back"
         private const val MAX_STEP_WAIT_S = 10
@@ -1608,7 +1611,7 @@ class MittenService : AccessibilityService() {
         is Contacts.Pick.Many -> "error: not opened: \"$who\" matches several contacts: ${listed(r, who)}. Run it again with the full name or the number " +
             "the user means; if you can't tell which, ask the user to pick with phone ask \"which ...?\" --pick and the names"
         is Contacts.Pick.Like -> "error: not opened: ${like(r.all, r.cut, who)}"
-        Contacts.Pick.None -> "error: no contact matches \"$who\". Check the name the user gave, or find them in $where"
+        Contacts.Pick.None -> "error: no contact matches \"$who\". Check the name the user gave, or find them in $where; if they aren't there, nothing was sent: end with phone fail, saying so"
         Contacts.Pick.NoAccess -> noContacts()
         else -> notNamed(who)
     }
@@ -1673,7 +1676,7 @@ class MittenService : AccessibilityService() {
         val people = when (r) {
             is Contacts.Pick.One -> listOf(r.n)
             is Contacts.Pick.Many -> r.all.also { Agent.noteListed(this, it, Agent.listedName(who) ?: who) }
-            Contacts.Pick.None -> return "no contact matches \"$who\": a number the user gives can still get a text or a phone call"
+            Contacts.Pick.None -> return "no contact matches \"$who\": a number the user gives can still get a text or a phone call. If the task is to message or call them and the user gave no number, it can't be done: end with phone fail, saying so"
             is Contacts.Pick.Like -> return like(r.all, r.cut, who)
             Contacts.Pick.NoAccess -> return noContacts()
             null -> return notNamed(who)
@@ -1806,7 +1809,7 @@ class MittenService : AccessibilityService() {
             when (v?.say) {
                 Changes.Say.BACK_OFF -> return "error: not called: the call check says to back off (${v.reason.ifBlank { "the task doesn't ask for a call" }}). " +
                     "Don't call another way. Go on with what the task asks, or finish, and say in your answer that you didn't call"
-                Changes.Say.GO -> if (!alone) return if (app != null) callIn(shown, link, app, call) else dial(c!!)
+                Changes.Say.GO -> if (!alone) return if (app != null) callIn(shown, link, app, call, c?.number, p["video"] == "1") else dial(c!!)
                 Changes.Say.ASK, null -> {}
             }
             if (alone) {
@@ -1828,7 +1831,7 @@ class MittenService : AccessibilityService() {
         val a = Agent.ask(this, if (app != null) "This will start ${Wording.aOr(app.second)} call to $shown. $where" else "This will place a phone call to $shown. $where", 180, run,
             title = "call ${c?.name?.ifBlank { null } ?: shown}?", kind = "call")
         if (Agent.halted()) return STOPPED
-        if (a == "approved") return if (app != null) callIn(shown, link, app, call) else dial(c!!)
+        if (a == "approved") return if (app != null) callIn(shown, link, app, call, c?.number, p["video"] == "1") else dial(c!!)
         Agent.declineCall(this, key, shown)
         return "${AgentLoop.DECLINE} the call ($a). Don't call $shown another way in this task"
     }
@@ -1887,8 +1890,22 @@ class MittenService : AccessibilityService() {
 
     // No app starts its own call from a link, so the yes covers one call tap in that app, made by the model on the person's chat.
     // checked: the call the check let go, judged again on the tap's screen; null after the user's own yes.
-    private fun callIn(shown: String, link: String?, app: Pair<String, String>, checked: Changes.Call?): String {
+    private fun callIn(shown: String, link: String?, app: Pair<String, String>, checked: Changes.Call?, number: String? = null, video: Boolean = false): String {
         val (pkg, label) = app
+        number?.let { appCallRow(pkg, it, video) }?.let { (id, mime) ->
+            Agent.approveCall(inApp = pkg, call = checked)
+            val row = Intent(Intent.ACTION_VIEW).setDataAndType(android.content.ContentUris.withAppendedId(android.provider.ContactsContract.Data.CONTENT_URI, id), mime)
+                .setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val out = (instance ?: this).start(row, label, pkg)
+            if (out.startsWith("opened")) {
+                Log.i("mitten", "opened $pkg's ${if (video) "video" else "voice"} call confirm from its contact row for an approved call")
+                // WhatsApp asks "Start voice call?" for a call from its row (Oppo, Dec 2026), so one tap is still left.
+                return "$label is asking to start the ${if (video) "video" else "voice"} call to $shown. This call is approved for one tap in $label within a minute: " +
+                    "tap the dialog's ${if (video) "video" else "voice"} call button, with no phone ask before it. Once the call screen shows, finish; don't wait for " +
+                    "it to connect. If the dialog names someone else, tap Cancel and tell the user\n" + out.substringAfter('\n', "")
+            }
+            Log.i("mitten", "$pkg didn't take its contact row's call; opening the chat")
+        }
         val i = Agent.chatIntent(this, pkg, link) ?: return "error: not called: $label can't be opened"
         val chat = i.data != null
         Agent.approveCall(inApp = pkg, call = checked)
@@ -1910,6 +1927,23 @@ class MittenService : AccessibilityService() {
             "Once a tap goes through and the call screen shows, finish; don't wait for the call to connect. " +
             "If the chat has no call button (a bot, a group or a channel), it can't be called there: say so, and tap nothing else\n" + screen
     }
+
+    // A messaging app's own call row in the contacts ("Voice call +44…", which WhatsApp adds for each contact on it) starts the call in one
+    // step, with no chat, menu or confirm to tap through. The row's own id (data1, "447700900123@s.whatsapp.net") must be the approved number in
+    // full international form, and only one row may match: a contact's other number, or a guess, opens the chat instead.
+    private fun appCallRow(pkg: String, number: String, video: Boolean): Pair<Long, String>? = runCatching {
+        val want = Contacts.international(number, Contacts.country(this))?.let { Contacts.digits(it).trimStart('+') } ?: return@runCatching null
+        val kinds = if (video) APP_VIDEO_ROWS else APP_VOICE_ROWS
+        val rows = mutableListOf<Pair<Long, String>>()
+        contentResolver.query(android.provider.ContactsContract.Data.CONTENT_URI, arrayOf("_id", "mimetype", "data1"), "mimetype LIKE ?", arrayOf("%vnd.$pkg.%"), null)?.use { c ->
+            while (c.moveToNext()) {
+                val mime = c.getString(1) ?: continue
+                if (mime.substringAfter("vnd.$pkg", "") !in kinds) continue
+                if (c.getString(2)?.substringBefore('@')?.filter { it.isDigit() } == want) rows += c.getLong(0) to mime
+            }
+        }
+        rows.singleOrNull()
+    }.getOrNull()
 
     // The app a username link opened, once it shows a message box and two reads agree; null if it never does, such as a chat list
     // left by a username that didn't resolve.
@@ -3410,7 +3444,7 @@ class MittenService : AccessibilityService() {
     private fun sameNames(who: String, titles: List<String>): Boolean {
         fun norm(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
             .lowercase().replace(Regex("\\s+"), " ").trim()
-        val names = who.split(',', '&', '/').map(::norm).filter { it.isNotEmpty() }.toSet()
+        val names = who.split(',', '&', '/').map(::norm).filter { it.isNotEmpty() && !Sends.self(it) }.toSet()
         return titles.all { norm(it) in names }
     }
 
