@@ -4,9 +4,11 @@
 
 An AI agent for your Android phone: say what you want, and Mitten uses your apps to do it.
 
-<!-- Demo GIF goes here. -->
-
-<img src="site/public/app-screenshot.png" alt="Mitten's sheet over the home screen, asking &quot;what should i do?&quot;, with suggestions like &quot;turn on wi-fi&quot; and &quot;read my notifications&quot;" width="300">
+<p align="center">
+  <img src=".github/assets/demo.gif" alt="Mitten on an Android phone: typed into its sheet, &quot;turn on dark mode, set the volume to half and set an alarm for 7am&quot; turns on the dark theme in Settings, sets the media volume to half and sets a 7:00 alarm, then answers &quot;done.&quot; with a summary" width="320">
+  <br>
+  <em>"turn on dark mode, set the volume to half and set an alarm for 7am"</em>
+</p>
 
 ## What it can do
 
