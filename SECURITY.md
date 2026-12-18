@@ -8,7 +8,7 @@ Please don't open a public issue, pull request or discussion for it. Say what yo
 
 ## Supported versions
 
-Only the latest release on [GitHub Releases](https://github.com/ZwalaLabs/mitten/releases) gets fixes. Builds you make from source are yours to keep current.
+Mitten is in a closed alpha, so only the newest build sent to invitees, and `main`, get fixes. Once official builds are published on [GitHub Releases](https://github.com/ZwalaLabs/mitten/releases), only the latest release will. Builds you make from source are yours to keep current.
 
 ## Threat model
 

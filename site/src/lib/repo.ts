@@ -1,6 +1,5 @@
 export const REPO = 'ZwalaLabs/mitten';
 export const GITHUB = `https://github.com/${REPO}`;
-export const LATEST_RELEASE = `${GITHUB}/releases/latest`;
 
 export const blobUrl = (path: string) => `${GITHUB}/blob/main/${path}`;
 export const treeUrl = (path: string) => `${GITHUB}/tree/main/${path}`;

@@ -20,22 +20,26 @@ An AI agent for your Android phone: say what you want, and Mitten uses your apps
 
 ## Install
 
-Mitten needs Android 14 or later.
+Mitten needs Android 14 or later, and it is in a closed alpha: the APK is invite-only for now. Two ways in:
 
-1. Download `mitten-<version>.apk` from the latest [GitHub Release](https://github.com/ZwalaLabs/mitten/releases/latest). Releases are the only place official builds are published.
-2. Check it is signed with Mitten's release key. With the Android SDK build tools:
+- **Get an invite.** Join the waitlist at [askmitten.com/download](https://askmitten.com/download). Invites go out in small batches, and each one has a download link for the APK. Official builds will be published on GitHub Releases once the alpha opens.
+- **Build it yourself.** [SETUP.md](SETUP.md) takes a fresh clone to a debug build on an emulator with one script.
 
-   ```sh
-   apksigner verify --print-certs mitten-<version>.apk | grep 'SHA-256'
-   ```
+### Check an official build
 
-   The digest must be (colons aside, also in [android/release-cert.sha256](android/release-cert.sha256)):
+Official builds are the release builds `scripts/release.sh` makes, which is what an invite links to. Before you install one, check it is signed with Mitten's release key. With the Android SDK build tools:
 
-   ```text
-   F9:CF:F2:45:27:DE:63:33:A4:84:26:5F:67:67:E9:02:5C:0B:F9:AE:02:3A:62:77:B9:5A:BC:BE:FD:16:D7:24
-   ```
+```sh
+apksigner verify --print-certs mitten-<version>.apk | grep 'SHA-256'
+```
 
-3. Open the APK on your phone and allow the install. Mitten's setup walks you through turning on screen access.
+The digest must be (colons aside, also in [android/release-cert.sha256](android/release-cert.sha256)):
+
+```text
+F9:CF:F2:45:27:DE:63:33:A4:84:26:5F:67:67:E9:02:5C:0B:F9:AE:02:3A:62:77:B9:5A:BC:BE:FD:16:D7:24
+```
+
+Then open the APK on your phone and allow the install. Mitten's setup walks you through turning on screen access.
 
 ## Privacy
 
