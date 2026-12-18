@@ -1,0 +1,8 @@
+# Secrets for local `cf dev` (proxy/README.md, "Run it locally"). Copy this file to .dev.vars, which is gitignored, and never commit real values.
+# Signs install tokens; any long random string works locally.
+TOKEN_SECRET=
+# The OpenRouter key the Worker calls models with; any placeholder works against scripts/fake-provider.js.
+OPENROUTER_KEY=
+# Optional Langfuse keys; with both set, task records are posted to LANGFUSE_HOST (cloudflare.config.ts).
+LANGFUSE_PUBLIC_KEY=
+LANGFUSE_SECRET_KEY=

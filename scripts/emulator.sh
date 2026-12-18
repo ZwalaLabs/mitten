@@ -1,20 +1,22 @@
 #!/bin/bash
 # Creates, starts, provisions and stops a stock Android 15 Pixel 7 emulator as a test target for Mitten.
-# Usage: scripts/emulator.sh create|start|provision|key|stop|status
+# Usage: scripts/emulator.sh create|start|provision|grant|key|stop|status
+#   grant: turns on Mitten Dev's screen access, notification access and assistant role, as provision does, without Termux.
 # The emulator has no window; to see it: adb -s emulator-5554 exec-out screencap -p > shot.png
 # Only ever talks to EMU_SERIAL (default emulator-5554); refuses any serial that is not an emulator.
 # Other scripts need ANDROID_SERIAL=emulator-5554, such as scripts/dev-key.sh for the in-app loop's key (key here is for pi in Termux).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+case "$(uname -s)" in Darwin) SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}" ;; *) SDK="${ANDROID_HOME:-$HOME/Android/Sdk}" ;; esac
+case "$(uname -m)" in arm64|aarch64) ABI=arm64-v8a ARCH=arm64 ;; *) ABI=x86_64 ARCH=x86_64 ;; esac
 AVD="${AVD:-pixel-35}"
 AVD_DIR="$HOME/.android/avd/$AVD.avd"
-IMAGE="system-images/android-35/google_apis_playstore/arm64-v8a"
+IMAGE="system-images/android-35/google_apis_playstore/$ABI"
 SERIAL="${EMU_SERIAL:-emulator-5554}"
 # The GitHub build is debuggable, so run-as com.termux works here as it does on the phone.
 TERMUX_TAG="v0.118.3"
-TERMUX_APK="termux-app_${TERMUX_TAG}+github-debug_arm64-v8a.apk"
+TERMUX_APK="termux-app_${TERMUX_TAG}+github-debug_$ABI.apk"
 TERMUX_SUMS="termux-app_${TERMUX_TAG}+github-debug_sha256sums"
 PI_VERSION="1.8.0"
 PKG=com.askmitten.app.dev
@@ -50,10 +52,10 @@ AvdId=$AVD
 avd.ini.displayname=Pixel 7 API 35
 avd.ini.encoding=UTF-8
 PlayStore.enabled=true
-abi.type=arm64-v8a
+abi.type=$ABI
 disk.dataPartition.size=8G
 hw.audioInput=yes
-hw.cpu.arch=arm64
+hw.cpu.arch=$ARCH
 hw.cpu.ncore=4
 hw.device.manufacturer=Google
 hw.device.name=pixel_7
@@ -190,5 +192,6 @@ status() {
 
 case "${1:-}" in
   create|start|provision|key|stop|status) "$1" ;;
-  *) echo "usage: scripts/emulator.sh create|start|provision|key|stop|status   (EMU_SERIAL=$SERIAL, AVD=$AVD)" >&2; exit 1 ;;
+  grant) need_up; grant_services; echo "granted Mitten Dev's services on $SERIAL" ;;
+  *) echo "usage: scripts/emulator.sh create|start|provision|grant|key|stop|status   (EMU_SERIAL=$SERIAL, AVD=$AVD)" >&2; exit 1 ;;
 esac
