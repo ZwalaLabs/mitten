@@ -106,8 +106,8 @@ object Replied {
     fun notified(ctx: Context, name: String, since: Long?, pkgs: Set<String>, app: String, watched: Long, front: Long, chat: String, mask: Boolean): String {
         if (!NotifReader.connected) return cantTell("notification access is off for Mitten", chat)
         val (heard, read) = NotifReader.heard(pkgs)
-        val want = Names.tokens(name)
-        val one = heard.filter { !it.group && (Names.tokens(it.chat) == want || Names.tokens(it.sender) == want) }
+        if (Names.tokens(name).isEmpty()) return cantTell("\"$name\" has no letters or digits to match a chat by", chat)
+        val one = heard.filter { !it.group && (Names.exactly(name, it.chat) || Names.exactly(name, it.sender)) }
         val theirs = one.filter { it.sender.isNotEmpty() }
         if (since == null) {
             // A notification still showing is unread; one swiped away counts only if Mitten watched since and the app stayed closed.
@@ -125,7 +125,7 @@ object Replied {
         return when {
             watched > since -> cantTell("Mitten has seen notifications only since ${at(watched, false)}, after ${at(since, false)}", chat)
             front >= since -> cantTell("$app was open at ${at(front, false)}, after ${at(since, false)}, and it posts no notification for messages that arrive while it's open", chat)
-            names.none { Names.tokens(it) == want } -> cantTell("$name's $app chat has never notified on this phone, so it may be muted", chat)
+            names.none { Names.exactly(name, it) } -> cantTell("$name's $app chat has never notified on this phone, so it may be muted", chat)
             else -> "no: no $app message from $name since ${at(since, false)}; Mitten has seen every notification since then, $app stayed closed, and this chat notifies.$FINAL"
         }
     }

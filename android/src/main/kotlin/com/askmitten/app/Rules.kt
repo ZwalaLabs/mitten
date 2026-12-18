@@ -766,6 +766,9 @@ object Names {
         return WORD.findAll(words).firstOrNull { it.value.lowercase() == first }?.value
     }
 
+    // Whether a chat title or sender is this contact's name, word for word; a name with no words (only emoji) is no one's.
+    fun exactly(name: String, other: String): Boolean = tokens(name).let { it.isNotEmpty() && it == tokens(other) }
+
     // Whether a reply to `to`, as the judge read it from the task, may go to the chat titled `title`. Stricter than `same`, for
     // sends only: a group's words must be exactly its name's; a one-to-one recipient has no more words than the title, the same
     // first word, and later words equal or a one-letter initial. So "kenji watanabe" never fits "Kenji", nor "mei li" "Mei Lin".

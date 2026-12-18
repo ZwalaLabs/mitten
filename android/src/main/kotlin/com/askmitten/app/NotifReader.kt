@@ -262,7 +262,7 @@ class NotifReader : NotificationListenerService() {
                     while (heard.size > HEARD) gap = maxOf(gap, heard.removeAt(0).time)
                 }
             }
-            val names = fresh.filter { !it.group && it.sender.isNotEmpty() }.map { it.pkg + "|" + Names.tokens(it.sender).joinToString(" ") }.toSet()
+            val names = fresh.filter { !it.group && Names.tokens(it.sender).isNotEmpty() }.map { it.pkg + "|" + Names.tokens(it.sender).joinToString(" ") }.toSet()
             val old = notified(ctx)
             if (!old.containsAll(names)) ctx.getSharedPreferences("mitten", android.content.Context.MODE_PRIVATE).edit().putStringSet(NOTIFIED, old + names).apply()
         }
@@ -364,7 +364,7 @@ class NotifReader : NotificationListenerService() {
         val chat = conversation.ifEmpty { title }
         val group = Gate.groupChat(n.extras.getBoolean(EXTRA_IS_GROUP), conversation, all.orEmpty().map { it.sender }.filter { it.isNotEmpty() })
         // Words Android hid stay behind the same gate as in `phone notifs`: codes masked, a keyed line not at all.
-        hear(this, if (gated || all == null) listOf(Heard(sbn.key, sbn.packageName, chat, group, title, if (hidden || keyed) HIDDEN_FOR_RULES else if (recovered) Memory.maskCodes(text) else text, at))
+        hear(this, if (gated || all == null) listOf(Heard(sbn.key, sbn.packageName, chat, group, title, if (hidden || keyed || recovered && Memory.keyword(Memory.clean(text))) HIDDEN_FOR_RULES else if (recovered) Memory.maskCodes(Memory.clean(text)) else text, at))
             else all.map { Heard(sbn.key, sbn.packageName, chat, group, it.sender, it.text, it.time.takeIf { t -> t > 0 } ?: at) })
         val msgs = if (gated) null else all
         // A gated post still counts as seen, so an unredacted repost of the same conversation can't hand its message to rules.
