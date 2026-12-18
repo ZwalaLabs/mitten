@@ -27,6 +27,8 @@ export function rewriteUrl(root: string, doc: Doc, url: string, kind: 'link' | '
 
   const target = posix.normalize(path.startsWith('/') ? path.slice(1) : path).replace(/\/$/, '');
   if (target.startsWith('..')) return url;
+  // Files the site itself serves load from askmitten.com, so they work before the repo is public and without GitHub.
+  if (kind === 'image' && target.startsWith('site/public/')) return `/${target.slice('site/public/'.length)}`;
   if (kind === 'image') return rawUrl(target);
   const linked = DOCS.find((d) => d.file === target);
   if (linked) return anchor(linked, fragment);
@@ -86,7 +88,7 @@ export function repoDocHast(root: string): HastPluginEntry {
           filter: ['pre'],
           visit(node, c) {
             const lang = String(node.properties?.dataLanguage ?? '').replace(/[^\w+#.-]/g, '');
-            const label = lang && lang !== 'plaintext' ? `<span class="code-lang">${lang}</span>` : '<span></span>';
+            const label = lang && !['plaintext', 'text', 'txt'].includes(lang) ? `<span class="code-lang">${lang}</span>` : '<span></span>';
             c.wrapNode(node, { raw: `<div class="code"><div class="code-bar">${label}<button type="button" class="code-copy" data-copy>copy</button></div></div>` });
           },
         },

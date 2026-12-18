@@ -13,4 +13,5 @@ export const DOCS = [
   { file: 'CONTRIBUTING.md', id: 'contributing', title: 'help build it.', nav: 'contributing' },
 ] as const;
 
-export const AGENT_PROMPT = `Clone ${GITHUB} and follow SETUP.md to build Mitten and install it on my Android phone.`;
+// Matches the prompt in SETUP.md, plus the clone step.
+export const AGENT_PROMPT = `Clone ${GITHUB} and follow its SETUP.md: run scripts/setup.sh and fix what it reports until it passes. Never use a physical phone, and hand any key steps it prints to me.`;

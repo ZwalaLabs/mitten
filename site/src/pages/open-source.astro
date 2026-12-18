@@ -34,7 +34,7 @@ const docs = await Promise.all(
   <main id="main">
     <section class="hero" aria-labelledby="oss-title">
       <Mitten mood="happy" size="var(--hero-face)" />
-      <h1 id="oss-title" class="hero-title"><strong>Mitten is open source.</strong> read how it works, build it yourself or help make it better.</h1>
+      <h1 id="oss-title" class="hero-title"><strong>Mitten is open source.</strong> read it, build it, make it better.</h1>
       <div class="actions">
         <a class="btn btn-ink" href={LATEST_RELEASE} data-cta="oss_download">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v9m0 0L4 7m4 4 4-4M3 14h10" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -50,7 +50,7 @@ const docs = await Promise.all(
       <div class="prompt">
         <p class="prompt-label" id="prompt-label">paste this into your coding agent</p>
         <p class="prompt-text" id="agent-prompt" aria-labelledby="prompt-label">{AGENT_PROMPT}</p>
-        <button type="button" class="btn btn-ink btn-sm prompt-copy" data-copy="#agent-prompt" data-cta="oss_copy_prompt">
+        <button type="button" class="btn btn-quiet prompt-copy" data-copy="#agent-prompt" data-cta="oss_copy_prompt">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M11 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
           <span class="copy-label">copy</span>
         </button>
@@ -75,8 +75,8 @@ const docs = await Promise.all(
 
       <div class="doc-body">
         {docs.map(({ id, file, title, Content }) => (
-          <section class="doc" id={id} aria-labelledby={`${id}-title`}>
-            <header class="doc-head">
+          <section class="doc" aria-labelledby={`${id}-title`}>
+            <header class="doc-head" id={id}>
               <h2 id={`${id}-title`} class="doc-title">{title}</h2>
               <a class="doc-file" href={blobUrl(file)} data-cta={`oss_source_${id}`}>{file} on GitHub</a>
             </header>
@@ -111,11 +111,11 @@ const docs = await Promise.all(
     text-align: center;
   }
   .hero-title {
-    max-width: 18ch; text-wrap: balance;
+    max-width: 20ch; text-wrap: balance;
     font-size: var(--text-60); line-height: var(--lh-display); letter-spacing: var(--track-display); font-weight: var(--w-strong);
     color: var(--ink-3);
   }
-  .hero-title strong { color: var(--ink); font-weight: inherit; }
+  .hero-title strong { display: block; color: var(--ink); font-weight: inherit; }
   .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s12); margin-top: var(--s8); }
   .hero-note { font-size: var(--text-14); color: var(--ink-2); margin-top: calc(-1 * var(--s8)); }
 
@@ -128,11 +128,11 @@ const docs = await Promise.all(
   }
   .prompt-label { grid-column: 1 / -1; font-size: var(--text-14); font-weight: var(--w-strong); color: var(--ink-2); }
   .prompt-text { font-size: var(--text-16); line-height: var(--lh-snug); color: var(--ink); overflow-wrap: anywhere; }
-  .prompt-copy { align-self: end; }
-  .btn[data-copied] { background: #2f6b3a; }
+  .prompt-copy { align-self: end; padding: 0 var(--s16); gap: var(--s8); font-size: var(--text-16); }
+  .btn[data-copied] { color: #2f6b3a; }
 
   /* docs */
-  .docs { display: grid; gap: var(--s32); padding: var(--section) 0 var(--s64); }
+  .docs { display: grid; gap: var(--s32); padding: var(--s96) 0 var(--s64); }
 
   .doc-nav { font-size: var(--text-16); }
   .doc-list { display: grid; gap: var(--s4); }
@@ -172,11 +172,13 @@ const docs = await Promise.all(
   .prose :global(strong) { color: var(--ink); font-weight: var(--w-strong); }
   .prose :global(a) { color: var(--ink); text-decoration-color: var(--tangerine); text-decoration-thickness: 2px; border-radius: var(--r8); }
   .prose :global(a:hover) { text-decoration-color: currentColor; }
-  .prose :global(ul), .prose :global(ol) { display: grid; gap: var(--s8); padding-left: var(--s24); }
+  .prose :global(ul), .prose :global(ol) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s8); padding-left: var(--s24); }
   .prose :global(ul) { list-style: disc; }
   .prose :global(ol) { list-style: decimal; }
   .prose :global(li::marker) { color: var(--ink-3); }
-  .prose :global(li > ul), .prose :global(li > ol), .prose :global(li > .code), .prose :global(li > p + p) { margin-top: var(--s8); }
+  .prose :global(.task-list-item) { position: relative; list-style: none; }
+  .prose :global(.task-list-item input) { position: absolute; left: calc(-1 * var(--s24)); top: 0.3em; width: var(--s16); height: var(--s16); margin: 0; accent-color: var(--ink); }
+  .prose :global(li > * + *) { margin-top: var(--s8); }
   .prose :global(blockquote) { margin: 0; padding: var(--s4) 0 var(--s4) var(--s16); border-left: 3px solid var(--tangerine); }
   .prose :global(hr) { width: 100%; border: 0; border-top: 1px solid var(--line); margin: var(--s16) 0; }
   .prose :global(img) { border-radius: var(--r16); height: auto; }

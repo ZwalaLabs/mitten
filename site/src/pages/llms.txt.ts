@@ -10,7 +10,7 @@ const page = (name: string) => {
 
 const docNotes: Record<string, string> = {
   'README.md': 'what Mitten is and what is in the repo',
-  'SETUP.md': 'build Mitten and install it on an emulator or an Android phone; start here if you are a coding agent',
+  'SETUP.md': 'one script that takes a fresh clone to a debug build on an emulator; start here if you are a coding agent',
   'CONTRIBUTING.md': 'how to propose and test a change',
   'AGENTS.md': 'how Mitten is built and the rules for anyone, human or agent, changing the code',
 };
@@ -19,9 +19,9 @@ const files = [...DOCS.map((d) => d.file), 'AGENTS.md'];
 
 const body = `# Mitten
 
-> Mitten is an open-source Android app that does the boring work on your phone. You say what you need, and it works through your apps for you by reading the screen and tapping and typing the way a person would. It runs on Android 14 and up.
+> Mitten is an open-source Android app that does the boring work on your phone. You say what you need, and it works through your apps for you by reading the screen and tapping and typing the way a person would. It runs on Android 14 and up, and its code is under AGPL-3.0-only.
 
-The code lives at ${GITHUB}. To build Mitten, clone the repo and follow SETUP.md.
+The code lives at ${GITHUB}. To build Mitten, clone the repo and follow SETUP.md: \`scripts/setup.sh\` takes a fresh clone to a debug build on an emulator with no keys.
 
 ## Open source
 
