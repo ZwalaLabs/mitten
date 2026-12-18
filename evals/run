@@ -17,6 +17,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -28,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PKG = "com.askmitten.app.dev"
 MESSAGES = "com.google.android.apps.messaging"
-REAL_PHONES = ("473a2091",)
+REAL_PHONES = tuple(s.strip() for s in os.environ.get("MITTEN_REAL_PHONES", "").split(",") if s.strip())
 FIXTURE_PORT = 8088
 MODEL_PORT = 8799
 # The emulator's loopback port that `{"reverse": "alt"}` maps to the fixtures, so a redirect can land on another host than 10.0.2.2.
@@ -44,8 +45,8 @@ MADRID_MINUTES = 2
 MISSING = "__mitten_eval_missing__"
 END = "__mitten_eval_end__"
 SIGNALS = {signal.SIGINT, signal.SIGTERM}
-# Other agents share emulator-5554 and hold this lock with a bare mkdir. A killed runner leaves its pid file inside, so they must rm emu.lock/pid before rmdir.
-DEFAULT_LOCKS = {"emulator-5554": "/private/tmp/claude-501/s/504103258918/emu.lock"}
+# Other agents share emulator-5554 and hold this lock with a bare mkdir. A killed runner leaves its pid file inside, so they must rm mitten-emu.lock/pid before rmdir.
+DEFAULT_LOCKS = {"emulator-5554": os.path.join(tempfile.gettempdir(), "mitten-emu.lock")}
 
 ROSTER = {
     "Binti Adeyemi": "+14155550101", "Dave Bowman": "+14155550102", "Amos Burton": "+14155550103",
@@ -2251,6 +2252,8 @@ def lock(path):
     while True:
         try:
             os.mkdir(path)
+        except FileNotFoundError:
+            sys.exit(f"can't take the device lock {path}: {os.path.dirname(path) or '.'} doesn't exist. Create it, or pass --lock DIR (or set MITTEN_EVAL_LOCK)")
         except FileExistsError:
             pid = read_pid(pidfile)
             if pid and pid != os.getpid() and not alive(pid):
