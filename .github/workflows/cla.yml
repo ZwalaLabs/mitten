@@ -11,8 +11,9 @@ permissions: {}
 jobs:
   cla:
     # Runs on pull requests and on a pull request comment that signs or asks for a recheck; it never checks out the pull request's code.
+    # Bot pull requests are skipped: Dependabot's runs get a read-only token, so the action fails on them even when allowlisted.
     if: >-
-      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'pull_request_target' && !endsWith(github.event.pull_request.user.login, '[bot]')) ||
       (github.event.issue.pull_request &&
         (github.event.comment.body == 'recheck' || github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'))
     runs-on: ubuntu-latest
