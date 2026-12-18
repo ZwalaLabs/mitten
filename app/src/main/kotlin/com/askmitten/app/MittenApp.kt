@@ -6,6 +6,14 @@ import android.app.Application
 class MittenApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        instance = this
         Analytics.start(this)
+        Shell.boot(this)
+    }
+
+    companion object {
+        @Volatile
+        var instance: MittenApp? = null
+            private set
     }
 }

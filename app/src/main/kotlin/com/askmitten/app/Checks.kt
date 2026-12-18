@@ -18,7 +18,7 @@ import android.service.voice.VoiceInteractionService
 
 // What Mitten needs on this phone, each read the moment it is asked. Settings lists them; Home and the sheet name the first one off.
 object Checks {
-    enum class Id { SCREEN, POWER, MIC, ENGINE, READ_NOTIFS, BACKGROUND, EXACT, NOTIFS, SHORTCUT }
+    enum class Id { SCREEN, POWER, MIC, ENGINE, READ_NOTIFS, BACKGROUND, EXACT, NOTIFS, SHORTCUT, QUICK }
     enum class State { ON, OFF, UNKNOWN }
 
     class Check(
@@ -43,14 +43,14 @@ object Checks {
 
     fun all(ctx: Context): List<Check> = listOfNotNull(
         screen(ctx), power(ctx), mic(ctx), engine(ctx),
-        readNotifs(ctx), background(ctx), exact(ctx), notifs(ctx), shortcut(ctx),
+        readNotifs(ctx), background(ctx), exact(ctx), notifs(ctx), shortcut(ctx), quick(ctx),
     )
 
     // The power button and the microphone are optional: the dock opens the sheet, and typing always works.
     // Exact timing is needed only for one-time tasks and routines, which can't be saved without it, so it is listed here.
     fun required(ctx: Context) = listOfNotNull(screen(ctx), engine(ctx), exact(ctx))
 
-    fun recommended(ctx: Context) = listOfNotNull(power(ctx), mic(ctx), readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx))
+    fun recommended(ctx: Context) = listOfNotNull(power(ctx), mic(ctx), readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx), quick(ctx))
 
     fun one(ctx: Context, id: Id): Check? = when (id) {
         Id.SCREEN -> screen(ctx)
@@ -62,6 +62,7 @@ object Checks {
         Id.EXACT -> exact(ctx)
         Id.NOTIFS -> notifs(ctx)
         Id.SHORTCUT -> shortcut(ctx)
+        Id.QUICK -> quick(ctx)
     }
 
     // The first required check that is surely off; a check that can't tell doesn't count.
@@ -294,6 +295,40 @@ object Checks {
             tag = "power shortcut is off",
             button = if (state == State.UNKNOWN) "check" else "turn on",
             fix = { open(it, Intent(COLOROS_GUIDE)) },
+        )
+    }
+
+    // One-step settings through Wireless debugging (Shell). Setup walks through Android's own screens by notification.
+    private fun quick(ctx: Context): Check? {
+        if (!Shell.supported()) return null
+        val st = Shell.state(ctx)
+        val line = when (st) {
+            Shell.State.ON -> "on"
+            Shell.State.STARTING -> "starting…"
+            Shell.State.OFF -> "so i switch Wi-Fi, dark theme and the like at once. setup takes about two minutes."
+            Shell.State.NO_WIFI -> "paused until you're on Wi-Fi."
+            Shell.State.DEV_OFF -> "off, because Developer options are off."
+            Shell.State.PAIR_AGAIN -> "Wireless debugging forgot me. set it up again."
+            Shell.State.FAILED -> "couldn't start. i try again when Wi-Fi reconnects."
+            Shell.State.UNSUPPORTED -> return null
+        }
+        return Check(
+            Id.QUICK, false, when (st) { Shell.State.ON -> State.ON; Shell.State.STARTING -> State.UNKNOWN; else -> State.OFF },
+            "switch settings in one step", line, R.drawable.ic_gear,
+            tag = "one-step settings are off",
+            button = when (st) {
+                Shell.State.OFF, Shell.State.DEV_OFF, Shell.State.PAIR_AGAIN -> "set up"
+                Shell.State.FAILED -> "try again"
+                else -> null
+            },
+            fix = { a ->
+                when {
+                    st == Shell.State.FAILED -> Shell.ensure(a, force = true)
+                    // The steps are notifications shown over Android's settings, so they need notifications on.
+                    !a.getSystemService(NotificationManager::class.java).areNotificationsEnabled() -> notifs(a).fix?.invoke(a)
+                    else -> Shell.Guide.begin(a)
+                }
+            },
         )
     }
 }

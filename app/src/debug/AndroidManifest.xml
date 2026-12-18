@@ -8,5 +8,6 @@
         <!-- Only the shell (adb) holds DUMP, so no app on the phone can fake a call through it. -->
         <receiver android:name=".CallProbe" android:exported="true" android:permission="android.permission.DUMP" />
         <receiver android:name=".CallProbe$End" android:exported="false" />
+        <receiver android:name=".ShellProbe" android:exported="true" android:permission="android.permission.DUMP" />
     </application>
 </manifest>

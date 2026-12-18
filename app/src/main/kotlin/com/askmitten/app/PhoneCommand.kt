@@ -20,7 +20,7 @@ object PhoneCommand {
     // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask link`, `phone ask send`, `phone ask change`.
     private val KIND_ASKS = setOf("call", "join", "delete", "link", "send", "change")
     private val VERBS = setOf(
-        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "type", "swipe", "back", "home", "recents",
+        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "setting", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
         "remember", "done", "fail", "wait", "help",
         // Old verbs, kept working but no longer taught.
@@ -121,6 +121,7 @@ object PhoneCommand {
             "tapxy" -> route("/tapxy", "x" to arg(2), "y" to arg(3))
             "set" -> route("/set", "sel" to arg(2), "to" to arg(3))
             "volume" -> if (n == 1) route("/volume") else route("/volume", "stream" to arg(2), "to" to arg(3))
+            "setting" -> if (n == 1) route("/setting") else route("/setting", "name" to arg(2), "to" to rest(3))
             "longpress" -> if (n >= 3) route("/longpress", "x" to arg(2), "y" to arg(3)) else route("/longpress", "sel" to arg(2))
             "type" -> if (n >= 3) route("/type", "sel" to arg(2), "text" to rest(3)) else route("/type", "text" to arg(2))
             "swipe" -> route("/swipe", "dir" to arg(2))
@@ -219,6 +220,11 @@ phone set T N           set slider T to N percent (0-100), such as phone set "Di
 phone volume [S N]      the volume levels; with S (media, ring, alarm, notification or call) and N (0-100, up or down)
                         it sets one at once from any screen, such as phone volume media 30; "the volume" while
                         something plays is media
+phone setting [NAME VALUE]   switch a system setting in one call from any screen, instead of tapping through Settings:
+                        wifi on|off, bluetooth on|off, data on|off, airplane on|off, dark on|off, brightness 0-100|auto,
+                        location on|off, rotation auto|portrait|landscape, dnd on|off,
+                        default browser|sms|phone|home|assistant APP; alone it lists them;
+                        if it says it can't, do it on screen the way it says
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,

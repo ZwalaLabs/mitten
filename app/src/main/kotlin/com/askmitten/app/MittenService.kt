@@ -219,7 +219,7 @@ class MittenService : AccessibilityService() {
         private const val ENDED = "error: this task has ended"
         const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
-        private val RUN_SCOPED = setOf("/ask", "/fail", "/intent", "/link", "/chat", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember")
+        private val RUN_SCOPED = setOf("/ask", "/fail", "/intent", "/link", "/chat", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/setting")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
         private const val OWN_SCREEN = "Mitten's own screen is showing; use phone home or phone open to continue."
@@ -322,6 +322,7 @@ class MittenService : AccessibilityService() {
             Agent.unlocked()
             Scheduler.unlocked(c)
             Rules.unlocked(c)
+            Shell.keepFresh(c)
         }
     }
 
@@ -827,6 +828,10 @@ class MittenService : AccessibilityService() {
             else if (p["to"].isNullOrBlank()) Volume.set(this, p["stream"].orEmpty(), "") {}
             else if (Agent.halted()) STOPPED
             else typingHold() ?: ringHold() ?: Volume.set(this, p["stream"].orEmpty(), p["to"].orEmpty()) { Agent.note(it) }
+        "/setting" -> if (p["name"].isNullOrBlank()) PhoneSetting.list(this)
+            else if (p["to"].isNullOrBlank()) PhoneSetting.set(this, p["name"].orEmpty(), "", false, {}) {}
+            else if (Agent.halted()) STOPPED
+            else typingHold() ?: ringHold() ?: laterHold(run) ?: PhoneSetting.set(this, p["name"].orEmpty(), p["to"].orEmpty(), Agent.running, Agent::afterRun) { Agent.note(it) }
         "/ping" -> "ok"
         "/brief" -> runCatching { Skills.brief(this, inApp = run >= 0 && Agent.inApp) }.getOrElse { "error: could not build the brief: ${it.message}" }
         "/skill" -> runCatching { Skills.card(this, p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }

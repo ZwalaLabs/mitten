@@ -10,6 +10,7 @@ case "${1:-}" in
   tap) call tap --data-urlencode "sel=${2:-}" ;;
   set) call set --data-urlencode "sel=${2:-}" --data-urlencode "to=${3:-}" ;;
   volume) call volume --data-urlencode "stream=${2:-}" --data-urlencode "to=${3:-}" ;;
+  setting) call setting --data-urlencode "name=${2:-}" --data-urlencode "to=${*:3}" ;;
   tapxy) call tapxy --data-urlencode "x=${2:-}" --data-urlencode "y=${3:-}" ;;
   longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "sel=${2:-}"; fi ;;
   type) if [ $# -ge 3 ]; then call type --data-urlencode "sel=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
@@ -51,6 +52,11 @@ phone set T N           set slider T to N percent (0-100), such as phone set "Di
 phone volume [S N]      the volume levels; with S (media, ring, alarm, notification or call) and N (0-100, up or down)
                         it sets one at once from any screen, such as phone volume media 30; "the volume" while
                         something plays is media
+phone setting [NAME VALUE]   switch a system setting in one call from any screen, instead of tapping through Settings:
+                        wifi on|off, bluetooth on|off, data on|off, airplane on|off, dark on|off, brightness 0-100|auto,
+                        location on|off, rotation auto|portrait|landscape, dnd on|off,
+                        default browser|sms|phone|home|assistant APP; alone it lists them;
+                        if it says it can't, do it on screen the way it says
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,

@@ -890,6 +890,15 @@ object Agent {
         }
     }
     private val main = Handler(Looper.getMainLooper())
+
+    // Changes that would take the phone off the network the run talks to the model over (Wi-Fi off, airplane mode on) wait
+    // for the run's end; outside a run they apply at once.
+    private val afterRun = java.util.concurrent.ConcurrentLinkedQueue<() -> Unit>()
+    private const val AFTER_RUN_MS = 1500L
+
+    fun afterRun(block: () -> Unit) {
+        if (running) afterRun += block else kotlin.concurrent.thread(name = "mitten-after-run") { block() }
+    }
     private data class Waiting(val prompt: String, val display: String, val origin: String?, val watched: Boolean = false, val at: Long = SystemClock.elapsedRealtime(), val confirmed: Boolean = false)
 
     // A run started by hand that waited longer than this in the queue may start with nobody left to answer.
@@ -1276,6 +1285,10 @@ object Agent {
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
         main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, result) }
         main.post { Rules.ended(ctx, from) }
+        // After the answer is out: these would have cut the run off from the model.
+        generateSequence { afterRun.poll() }.toList().takeIf { it.isNotEmpty() }?.let { later ->
+            main.postDelayed({ kotlin.concurrent.thread(name = "mitten-after-run") { later.forEach { runCatching(it).onFailure { e -> Log.w("mitten", "after run", e) } } } }, AFTER_RUN_MS)
+        }
         origin = null
         MittenService.keepAwake(false)
         interactive = false

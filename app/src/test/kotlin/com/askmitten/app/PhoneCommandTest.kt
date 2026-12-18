@@ -136,6 +136,11 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/longpress", listOf("sel" to "3")), route("phone longpress 3"))
         assertEquals(Call.Route("/longpress", listOf("x" to "100", "y" to "200")), route("phone longpress 100 200"))
         assertEquals(Call.Route("/set", listOf("sel" to "Media volume", "to" to "40")), route("phone set \"Media volume\" 40"))
+        assertEquals(Call.Route("/setting", emptyList()), route("phone setting"))
+        assertEquals(Call.Route("/setting", listOf("name" to "dark", "to" to "on")), route("phone setting dark on"))
+        assertEquals(Call.Route("/setting", listOf("name" to "wifi", "to" to "")), route("phone setting wifi"))
+        assertEquals(Call.Route("/setting", listOf("name" to "default", "to" to "browser Firefox Focus")), route("phone setting default browser \"Firefox Focus\""))
+        assertEquals("/setting", route("setting brightness 40").path)
     }
 
     @Test
