@@ -26,6 +26,10 @@ class NotifReader : NotificationListenerService() {
         @Volatile
         var connected = false
 
+        // When the listener last connected: what was posted and taken down before then was never seen.
+        @Volatile
+        var since = 0L
+
         // Calls ringing or going on, any app's, so the answer of a task nobody watched never covers one; this sees silent and internet calls too.
         private val calls = HashMap<String, StatusBarNotification>()
 
@@ -234,6 +238,32 @@ class NotifReader : NotificationListenerService() {
             return runCatching { c.action.actionIntent.send(r, 0, fill) }.onFailure { android.util.Log.w("mitten", "notification reply failed: ${it.javaClass.simpleName}") }.isSuccess
         }
 
+        // Chat messages seen in notifications, kept after the notification goes, for `phone replied`. sender "" is the user (an
+        // inline reply); a message Android hid keeps its time with HIDDEN_FOR_RULES for its words.
+        class Heard(val key: String, val pkg: String, val chat: String, val group: Boolean, val sender: String, val text: String, val time: Long)
+        private val heard = ArrayList<Heard>()
+        // When each notification was last read: tapped, or taken down by its app, as a chat app does once the chat is opened.
+        private val read = HashMap<String, Long>()
+        private const val HEARD = 300
+        private const val NOTIFIED = "notified_chats"
+
+        fun heard(pkgs: Set<String>): Pair<List<Heard>, Map<String, Long>> = synchronized(heard) { heard.filter { it.pkg in pkgs } to HashMap(read) }
+
+        // Senders whose one-to-one chats have notified on this phone, by app, kept for good: a chat that never has may be muted.
+        fun notified(ctx: android.content.Context): Set<String> = ctx.getSharedPreferences("mitten", android.content.Context.MODE_PRIVATE).getStringSet(NOTIFIED, null).orEmpty()
+
+        private fun hear(ctx: android.content.Context, all: List<Heard>) {
+            val fresh = synchronized(heard) {
+                all.filter { h -> heard.none { it.key == h.key && it.sender == h.sender && it.time == h.time && it.text == h.text } }.also {
+                    heard += it
+                    while (heard.size > HEARD) heard.removeAt(0)
+                }
+            }
+            val names = fresh.filter { !it.group && it.sender.isNotEmpty() }.map { it.pkg + "|" + Names.tokens(it.sender).joinToString(" ") }.toSet()
+            val old = notified(ctx)
+            if (!old.containsAll(names)) ctx.getSharedPreferences("mitten", android.content.Context.MODE_PRIVATE).edit().putStringSet(NOTIFIED, old + names).apply()
+        }
+
         // The newest message time handed to rules, by notification key; kept past a dismissal, since an app can post the
         // conversation again under the same key with its older messages still in it.
         private val handed = LinkedHashMap<String, Long>()
@@ -253,6 +283,7 @@ class NotifReader : NotificationListenerService() {
 
     override fun onListenerConnected() {
         connected = true
+        since = System.currentTimeMillis()
         reader = this
         synchronized(calls) { calls.clear() }
         runCatching { activeNotifications }.getOrNull()?.sortedBy { it.postTime }?.forEach { call(it, true); remember(it) }
@@ -275,6 +306,7 @@ class NotifReader : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap, reason: Int) {
         super.onNotificationRemoved(sbn, rankingMap, reason)
         if (sbn.packageName == packageName && reason in setOf(REASON_CLICK, REASON_CANCEL, REASON_CANCEL_ALL)) Agent.forget(this, sbn.id)
+        if (reason in setOf(REASON_CLICK, REASON_APP_CANCEL, REASON_APP_CANCEL_ALL)) synchronized(heard) { read[sbn.key] = System.currentTimeMillis() }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -325,6 +357,11 @@ class NotifReader : NotificationListenerService() {
         // so every message of a notification Android judged sensitive stays behind the same gate as its text.
         val gated = recovered || hidden || keyed
         val all = messages(n)
+        val conversation = n.extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.let(::flat).orEmpty()
+        val chat = conversation.ifEmpty { title }
+        val group = Gate.groupChat(n.extras.getBoolean(EXTRA_IS_GROUP), conversation, all.orEmpty().map { it.sender }.filter { it.isNotEmpty() })
+        hear(this, if (gated || all == null) listOf(Heard(sbn.key, sbn.packageName, chat, group, title, if (hidden || keyed) HIDDEN_FOR_RULES else text, at))
+            else all.map { Heard(sbn.key, sbn.packageName, chat, group, it.sender, it.text, it.time.takeIf { t -> t > 0 } ?: at) })
         val msgs = if (gated) null else all
         // A gated post still counts as seen, so an unredacted repost of the same conversation can't hand its message to rules.
         val new = all?.let { fresh(sbn, it) }.orEmpty().takeUnless { gated }.orEmpty()

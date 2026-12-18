@@ -52,6 +52,12 @@ class MittenService : AccessibilityService() {
 
         fun service(): MittenService? = instance
 
+        // When each app last left the screen, and since when this service has watched, for `phone replied`: a chat app posts no
+        // notification for messages that arrive while it is open.
+        private val leftAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        @Volatile
+        private var watchedSince = 0L
+
         // Nobody touches the phone during a scheduled run, so without this the screen would time out and lock mid-task.
         // The in-app loop's way in: the same run-key gate and router as a localhost request from phone, without the HTTP hop.
         fun call(path: String, pairs: List<Pair<String, String>>, runKey: String): String {
@@ -303,7 +309,7 @@ class MittenService : AccessibilityService() {
         private const val ENDED = "error: this task has ended"
         const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
-        private val RUN_SCOPED = setOf("/ask", "/turn", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/screenshot")
+        private val RUN_SCOPED = setOf("/ask", "/turn", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/replied", "/screenshot")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
         private const val SHOT_SETTLE_MS = 500L
@@ -435,6 +441,10 @@ class MittenService : AccessibilityService() {
 
     @Volatile
     private var lastApp: String? = null
+        set(v) {
+            field?.takeIf { it != v }?.let { leftAt[it] = System.currentTimeMillis() }
+            field = v
+        }
 
     @Volatile
     private var leftTermuxAt = 0L
@@ -544,6 +554,7 @@ class MittenService : AccessibilityService() {
     private val screenOff = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context, i: android.content.Intent) {
             Agent.screenOff()
+            service()?.lastApp?.let { leftAt[it] = System.currentTimeMillis() }
             if (Agent.unattended()) Agent.stop(c)
         }
     }
@@ -552,6 +563,7 @@ class MittenService : AccessibilityService() {
         // A connection to this same instance again must not add a second server or second receivers.
         if (instance === this) return
         instance = this
+        watchedSince = System.currentTimeMillis()
         // The old instance's onDestroy let the screen sleep; a scheduled run still needs it awake.
         if (Agent.unattended()) awake(true)
         registerReceiver(screenOff, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
@@ -1038,6 +1050,7 @@ class MittenService : AccessibilityService() {
         "/when" -> if (!Agent.running) NO_RUN else addRule(p, run)
         "/remember" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else remember(p["text"].orEmpty(), p["replace"], run)
         "/who" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else who(p["who"].orEmpty())
+        "/replied" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else replied(p).also { Agent.readThirdParty() }
         "/search" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else search(p["q"].orEmpty().trim(), run)
         "/look" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING
             else typingHold() ?: look(p["q"].orEmpty().trim(), run).also { endHandBack(run) }
@@ -1617,6 +1630,39 @@ class MittenService : AccessibilityService() {
             else -> ""
         }
         return lines.joinToString("\n") + note + "\nan app that doesn't share its contacts with the phone isn't listed, even if they are on it"
+    }
+
+    // Whether someone wrote after the user's last message, without opening the chat; "can't tell" sends the agent to phone chat.
+    private fun replied(p: Map<String, String>): String {
+        val app = p["app"].orEmpty().trim().lowercase()
+        val who = chatCallee(p)
+        val sms = app == "sms"
+        if (who.isEmpty() || !sms && app.replace(" ", "") !in WHATSAPP_NAMES) return "error: phone replied sms \"NAME\" or phone replied whatsapp \"NAME\", " +
+            "with --since HH:MM, the time of the user's message, when known; for another app, open the chat and read it"
+        val since = p["since"]?.trim()?.takeIf { it.isNotEmpty() }?.let { Replied.since(it) ?: return "error: --since takes the time of the user's message as HH:MM (24-hour), such as --since 14:05" }
+        val chat = "phone chat ${if (sms) "sms" else "whatsapp"} \"$who\""
+        val name = when (val r = lookUp(who)) {
+            is Contacts.Pick.One -> r.n
+            is Contacts.Pick.Many -> return "error: \"$who\" matches several contacts: ${listed(r, who)}. Run it again with the full name the user means"
+            is Contacts.Pick.Like -> return "error: ${like(r.all, r.cut, who)}"
+            Contacts.Pick.None -> if (sms) return "error: no contact matches \"$who\"; give the number, or $chat" else null
+            Contacts.Pick.NoAccess -> if (sms) return noContacts() else null
+            null -> return notNamed(who)
+        }
+        if (sms) {
+            val c = name!!
+            val perm = android.Manifest.permission.READ_SMS
+            val declared = runCatching { packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty().contains(perm) }.getOrDefault(false)
+            if (!declared || Permissions.get(this, perm, "to see whether ${c.name.ifBlank { c.number }} replied i need your text messages.") != Permissions.Answer.YES) {
+                return Replied.cantTell("Mitten can't read text messages on this phone", chat)
+            }
+            return Replied.sms(this, c.name.ifBlank { c.number }, c.number, since, chat, !Agent.interactive)
+        }
+        val pkgs = setOf(Gate.WHATSAPP, Gate.WHATSAPP_BUSINESS)
+        val svc = instance ?: this
+        val front = if (svc.lastApp in pkgs && getSystemService(android.os.PowerManager::class.java).isInteractive) System.currentTimeMillis()
+            else pkgs.maxOf { leftAt[it] ?: 0L }
+        return Replied.notified(this, name?.name?.takeIf { it.isNotBlank() } ?: who, since, pkgs, "WhatsApp", maxOf(NotifReader.since, watchedSince), front, chat, !Agent.interactive)
     }
 
     private fun notNamed(who: String) = "error: not looked up: \"$who\" isn't a name in the user's words. Use the name as the user gave it, or a number " +
