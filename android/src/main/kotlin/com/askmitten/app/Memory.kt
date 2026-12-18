@@ -189,7 +189,7 @@ object Memory {
     }
 
     private val plusPhone = Regex("\\+\\d[\\d ()-]{5,}\\d")
-    // Indian toll-free and bank helplines: "1800 266 1234", "1860-500-1290".
+    // Indian toll-free and bank helplines: "1800 000 1234", "1860-000-5678".
     private val helpline = Regex("(?<!\\d)18[06]0[ -]?\\d{2,4}[ -]?\\d{3,4}(?!\\d)")
     private val cardTail = Regex("(?<!\\p{L})(?:ending(?:\\s+(?:in|with))?|xx|card|a/c(?:\\s+no\\.?)?)\\s*[:#-]?\\s*$", RegexOption.IGNORE_CASE)
     // Chinese and Japanese put a code right after a word with no space, which number's letter lookbehind refuses.

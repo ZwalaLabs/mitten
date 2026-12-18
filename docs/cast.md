@@ -7,7 +7,7 @@ Fictional characters to name test contacts, bots and demo people after, used alo
 - Mix eras and countries in every set of examples.
 - Fictional characters only, never real people.
 - HAL 9000, Murderbot, Arthur Dent and Marvin are for easter eggs; the others can be contacts.
-- Pictures are our own drawings that nod to a character (`docs/cast-avatars/draw.py`), never stills, posters, book covers or fan art.
+- Pictures are our own drawings that nod to a character, never stills, posters, book covers or fan art.
 - Bots and demo accounts are labelled as test accounts. Captions on shared clips say which app they show.
 
 ## Characters
