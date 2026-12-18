@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes Mitten's release signing key, once, for the owner to run in their own terminal.
+# Makes Mitten's release signing key, once, for a maintainer to run in their own terminal.
 # keytool asks for the password itself; this script reads it again only hidden, hands it to keytool through an
 # environment variable (never a command line), and writes it nowhere except release.properties (mode 600), and only if you say yes.
 # Usage: scripts/make-keystore.sh

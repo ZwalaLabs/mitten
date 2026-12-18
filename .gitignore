@@ -15,5 +15,5 @@ content/
 dist/
 __pycache__/
 
-# Telegram test-bot tokens for evals; the owner fills it in
+# Telegram test-bot tokens for evals; each developer fills in their own
 evals/tg-bots.local

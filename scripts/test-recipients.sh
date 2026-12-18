@@ -1,5 +1,5 @@
 #!/bin/bash
-# Holds Mitten Dev to a list of test recipients, so a test can't message anyone else. Turn it off afterwards: the owner uses Mitten Dev by hand too.
+# Holds Mitten Dev to a list of test recipients, so a test can't message anyone else. Turn it off afterwards, so Mitten Dev can message anyone again when used by hand.
 # Usage: ANDROID_SERIAL=… scripts/test-recipients.sh on RECIPIENT... | off | status
 #   RECIPIENT: a Telegram bot as "NAME, bot" (its exact name), a WhatsApp chat as "whatsapp: TITLE" (its header's exact title),
 #   an SMS number as its chat's title shows it, or an email address.
