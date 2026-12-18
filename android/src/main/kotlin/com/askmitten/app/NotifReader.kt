@@ -245,6 +245,9 @@ class NotifReader : NotificationListenerService() {
         // When each notification was last read: tapped, or taken down by its app, as a chat app does once the chat is opened.
         private val read = HashMap<String, Long>()
         private const val HEARD = 300
+        // The newest message dropped to keep within HEARD: no answer may rest on the record before it.
+        @Volatile
+        var gap = 0L
         private const val NOTIFIED = "notified_chats"
 
         fun heard(pkgs: Set<String>): Pair<List<Heard>, Map<String, Long>> = synchronized(heard) { heard.filter { it.pkg in pkgs } to HashMap(read) }
@@ -256,7 +259,7 @@ class NotifReader : NotificationListenerService() {
             val fresh = synchronized(heard) {
                 all.filter { h -> heard.none { it.key == h.key && it.sender == h.sender && it.time == h.time && it.text == h.text } }.also {
                     heard += it
-                    while (heard.size > HEARD) heard.removeAt(0)
+                    while (heard.size > HEARD) gap = maxOf(gap, heard.removeAt(0).time)
                 }
             }
             val names = fresh.filter { !it.group && it.sender.isNotEmpty() }.map { it.pkg + "|" + Names.tokens(it.sender).joinToString(" ") }.toSet()
@@ -360,7 +363,8 @@ class NotifReader : NotificationListenerService() {
         val conversation = n.extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.let(::flat).orEmpty()
         val chat = conversation.ifEmpty { title }
         val group = Gate.groupChat(n.extras.getBoolean(EXTRA_IS_GROUP), conversation, all.orEmpty().map { it.sender }.filter { it.isNotEmpty() })
-        hear(this, if (gated || all == null) listOf(Heard(sbn.key, sbn.packageName, chat, group, title, if (hidden || keyed) HIDDEN_FOR_RULES else text, at))
+        // Words Android hid stay behind the same gate as in `phone notifs`: codes masked, a keyed line not at all.
+        hear(this, if (gated || all == null) listOf(Heard(sbn.key, sbn.packageName, chat, group, title, if (hidden || keyed) HIDDEN_FOR_RULES else if (recovered) Memory.maskCodes(text) else text, at))
             else all.map { Heard(sbn.key, sbn.packageName, chat, group, it.sender, it.text, it.time.takeIf { t -> t > 0 } ?: at) })
         val msgs = if (gated) null else all
         // A gated post still counts as seen, so an unredacted repost of the same conversation can't hand its message to rules.

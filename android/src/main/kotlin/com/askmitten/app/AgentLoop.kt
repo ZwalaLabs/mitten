@@ -56,7 +56,7 @@ object AgentLoop {
     // Per-call limits, as android/device/phone gives curl: commands that may wait on the user get 200 s (chat and who for Android's
     // contacts question), a hand-off to the user (its 5 minutes and a screen read) and a call (its question, then Android's) 330 s, a rule (its question, then notification
     // access) 400 s, a batch 60 s, the rest 30 s.
-    private val SLOW = setOf("/ask", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/search", "/look", "/chat", "/who")
+    private val SLOW = setOf("/ask", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/search", "/look", "/chat", "/who", "/replied")
     private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply"
     // What every asking command except phone ask prints when the user says no or doesn't answer.
     const val DECLINE = "error: the user did not approve"

@@ -994,7 +994,7 @@ class MittenService : AccessibilityService() {
             // An ended run's agent can outlive it by a moment, and outside a run the run-scoped guards are off.
             path in ACTIONS && keyed && runKey != "none" && run < 0 -> ENDED
             path !in RUN_SCOPED || run >= 0 -> route(path, params, pairs, run).also {
-                if (run >= 0 && (path == "/notifs" || path == "/screen" || path == "/look" || path == "/turn" || path in ACTIONS)) Agent.sawCodes(it, notifs = path == "/notifs")
+                if (run >= 0 && (path == "/notifs" || path == "/replied" || path == "/screen" || path == "/look" || path == "/turn" || path in ACTIONS)) Agent.sawCodes(it, notifs = path == "/notifs" || path == "/replied")
             }
             !Agent.running -> NO_RUN
             // The phone script always sends this header, "none" outside a run; one that sends nothing predates run keys.
@@ -1643,17 +1643,17 @@ class MittenService : AccessibilityService() {
         if (who.isEmpty() || !sms && app.replace(" ", "") !in WHATSAPP_NAMES) return "error: phone replied sms \"NAME\" or phone replied whatsapp \"NAME\", " +
             "with --since HH:MM, the time of the user's message, when known; for another app, open the chat and read it"
         val since = p["since"]?.trim()?.takeIf { it.isNotEmpty() }?.let { Replied.since(it) ?: return "error: --since takes the time of the user's message as HH:MM (24-hour), such as --since 14:05" }
-        val chat = "phone chat ${if (sms) "sms" else "whatsapp"} \"$who\""
-        val name = when (val r = lookUp(who)) {
+        val business = "business" in app
+        val chat = "phone chat ${if (sms) "sms" else if (business) "\"whatsapp business\"" else "whatsapp"} \"$who\""
+        val c = when (val r = lookUp(who)) {
             is Contacts.Pick.One -> r.n
             is Contacts.Pick.Many -> return "error: \"$who\" matches several contacts: ${listed(r, who)}. Run it again with the full name the user means"
             is Contacts.Pick.Like -> return "error: ${like(r.all, r.cut, who)}"
-            Contacts.Pick.None -> if (sms) return "error: no contact matches \"$who\"; give the number, or $chat" else null
-            Contacts.Pick.NoAccess -> if (sms) return noContacts() else null
+            Contacts.Pick.None -> return "error: no contact matches \"$who\"; give the number, or $chat"
+            Contacts.Pick.NoAccess -> return noContacts()
             null -> return notNamed(who)
         }
         if (sms) {
-            val c = name!!
             val perm = android.Manifest.permission.READ_SMS
             val declared = runCatching { packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty().contains(perm) }.getOrDefault(false)
             if (!declared || Permissions.get(this, perm, "to see whether ${c.name.ifBlank { c.number }} replied i need your text messages.") != Permissions.Answer.YES) {
@@ -1661,11 +1661,14 @@ class MittenService : AccessibilityService() {
             }
             return Replied.sms(this, c.name.ifBlank { c.number }, c.number, since, chat, !Agent.interactive)
         }
-        val pkgs = setOf(Gate.WHATSAPP, Gate.WHATSAPP_BUSINESS)
+        // The same account `phone chat` would open, so a reply in the other one never answers for it.
+        val pkg = (if (business) listOf(Gate.WHATSAPP_BUSINESS, Gate.WHATSAPP) else listOf(Gate.WHATSAPP, Gate.WHATSAPP_BUSINESS))
+            .firstOrNull { packageManager.getLaunchIntentForPackage(it) != null } ?: return "error: WhatsApp isn't installed on this phone"
         val svc = instance ?: this
-        val front = if (svc.lastApp in pkgs && getSystemService(android.os.PowerManager::class.java).isInteractive) System.currentTimeMillis()
-            else pkgs.maxOf { leftAt[it] ?: 0L }
-        return Replied.notified(this, name?.name?.takeIf { it.isNotBlank() } ?: who, since, pkgs, "WhatsApp", maxOf(NotifReader.since, watchedSince), front, chat, !Agent.interactive)
+        // Nothing seen in front yet counts as WhatsApp open: no window change since Mitten started says otherwise.
+        val front = if ((svc.lastApp == null || svc.lastApp == pkg) && getSystemService(android.os.PowerManager::class.java).isInteractive) System.currentTimeMillis()
+            else leftAt[pkg] ?: 0L
+        return Replied.notified(this, c.name.ifBlank { who }, since, setOf(pkg), appName(pkg), maxOf(NotifReader.since, watchedSince, NotifReader.gap), front, chat, !Agent.interactive)
     }
 
     private fun notNamed(who: String) = "error: not looked up: \"$who\" isn't a name in the user's words. Use the name as the user gave it, or a number " +

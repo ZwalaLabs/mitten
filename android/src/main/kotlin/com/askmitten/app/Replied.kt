@@ -17,7 +17,8 @@ object Replied {
     private const val MAX_ROWS = 5000
     private val MINE = setOf(Telephony.Sms.MESSAGE_TYPE_SENT, Telephony.Sms.MESSAGE_TYPE_OUTBOX, Telephony.Sms.MESSAGE_TYPE_QUEUED)
 
-    // "14:05" as the latest such minute that isn't ahead of now, so a time just before midnight means yesterday's.
+    // "14:05" as today's minute unless it is more than a minute ahead of now (then yesterday's): the user's clock may already show
+    // the next minute. So just before midnight, yesterday's 23:59 reads as today's.
     fun since(hhmm: String, now: Long = System.currentTimeMillis()): Long? {
         val m = Regex("([01]?\\d|2[0-3])[:.]([0-5]\\d)").matchEntire(hhmm.trim()) ?: return null
         val c = Calendar.getInstance().apply {
@@ -47,20 +48,23 @@ object Replied {
 
     private class Row(val type: Int, val date: Long, val body: String, val thread: Long)
 
-    // The user's newest text to the number (from a minute before --since, as the minute they gave may be the clock's next one) and
-    // every text from it after that; Messages prints its thread newest first, which made a same-minute tie a guess.
+    // The user's newest text to the number (at or after --since) and every text from it after that; Messages prints its thread
+    // newest first, which made a same-minute tie a guess. A text from them at the very same millisecond is still one.
     fun sms(ctx: Context, name: String, number: String, since: Long?, chat: String, mask: Boolean): String {
         val rows = ArrayList<Row>()
-        val floor = since?.minus(MINUTE) ?: 0L
+        var tie = false
+        val floor = since ?: 0L
         val cols = arrayOf(Telephony.Sms.TYPE, Telephony.Sms.DATE, Telephony.Sms.BODY, Telephony.Sms.ADDRESS, Telephony.Sms.THREAD_ID)
         ctx.contentResolver.query(Telephony.Sms.CONTENT_URI, cols, "${Telephony.Sms.DATE} >= ?", arrayOf("$floor"), "${Telephony.Sms.DATE} DESC")?.use { c ->
             var n = 0
+            var mine: Row? = null
             while (n++ < MAX_ROWS && c.moveToNext()) {
+                if (mine != null && c.getLong(1) != mine.date) break
                 if (!PhoneNumberUtils.compare(ctx, c.getString(3) ?: continue, number)) continue
                 val r = Row(c.getInt(0), c.getLong(1), c.getString(2).orEmpty(), c.getLong(4))
                 if (r.type != Telephony.Sms.MESSAGE_TYPE_INBOX && r.type !in MINE) continue
-                rows += r
-                if (r.type in MINE) break
+                if (mine != null) tie = tie || r.type == Telephony.Sms.MESSAGE_TYPE_INBOX else rows += r
+                if (r.type in MINE && mine == null) mine = r
             }
         } ?: return cantTell("the phone's text messages can't be read", chat)
         val mine = rows.lastOrNull()?.takeIf { it.type in MINE }
@@ -74,17 +78,19 @@ object Replied {
                 else -> cantTell("the user's text at ${at(since, false)} isn't in the phone's text messages; it may have gone as a chat (RCS) message", chat)
             }
         }
+        if (tie || theirs.any { it.date == mine.date }) return cantTell("$name texted at the same moment as the user's text at ${at(mine.date, true)}", chat)
         // A picture or group message (MMS) after the user's text keeps only whole seconds and sits elsewhere.
-        if (mms(ctx, rows.map { it.thread }.toSet(), mine.date)) return cantTell("a picture or group message is in the thread after the user's text at ${at(mine.date, true)}", chat)
+        if (mms(ctx, rows.map { it.thread }.toSet(), mine.date) != false) return cantTell("a picture or group message is in the thread after the user's text at ${at(mine.date, true)}", chat)
         return if (theirs.isEmpty()) "no: nothing from $name since the user's text at ${at(mine.date, true)}, by the exact times in the phone's text messages.$FINAL"
         else yes(name, theirs, "after the user's text at ${at(mine.date, true)}", true, mask)
     }
 
-    private fun mms(ctx: Context, threads: Set<Long>, from: Long): Boolean = runCatching {
+    // Null when the MMS store can't be read, which proves nothing.
+    private fun mms(ctx: Context, threads: Set<Long>, from: Long): Boolean? = runCatching {
         ctx.contentResolver.query(
             Uri.parse("content://mms"), arrayOf("_id"), "thread_id IN (${threads.joinToString(",")}) AND date >= ?", arrayOf("${from / 1000}"), null,
-        )?.use { it.count > 0 } ?: false
-    }.getOrDefault(false)
+        )?.use { it.count > 0 }
+    }.getOrNull()
 
     private fun yes(name: String, theirs: List<Row>, after: String, seconds: Boolean, mask: Boolean): String {
         val first = theirs.minBy { it.date }
@@ -94,15 +100,21 @@ object Replied {
     }
 
     // From the notifications Mitten saw: an app posts none for a chat that is muted or open on screen, so a no needs Mitten to
-    // have watched since --since, the app to have stayed off screen, and this chat to have notified before. Without --since only
-    // messages still unread count: an app takes its notification down once the chat is opened, and the user writes only there.
+    // have watched since --since, the app to have stayed off screen, and this chat to have notified before (Android shows no app
+    // whether a chat is muted now). Without --since only messages still unread count: an app takes its notification down once the
+    // chat is opened, and the user writes only there.
     fun notified(ctx: Context, name: String, since: Long?, pkgs: Set<String>, app: String, watched: Long, front: Long, chat: String, mask: Boolean): String {
         if (!NotifReader.connected) return cantTell("notification access is off for Mitten", chat)
         val (heard, read) = NotifReader.heard(pkgs)
-        val one = heard.filter { !it.group && (Names.fitsTo(name, it.chat, false) || Names.fitsTo(name, it.sender, false)) }
+        val want = Names.tokens(name)
+        val one = heard.filter { !it.group && (Names.tokens(it.chat) == want || Names.tokens(it.sender) == want) }
         val theirs = one.filter { it.sender.isNotEmpty() }
         if (since == null) {
-            val unread = theirs.filter { h -> h.time > maxOf(read[h.key] ?: 0L, one.filter { it.key == h.key && it.sender.isEmpty() }.maxOfOrNull { it.time } ?: 0L) }
+            // A notification still showing is unread; one swiped away counts only if Mitten watched since and the app stayed closed.
+            val unread = theirs.filter { h ->
+                h.time > maxOf(read[h.key] ?: 0L, one.filter { it.key == h.key && it.sender.isEmpty() }.maxOfOrNull { it.time } ?: 0L) &&
+                    (NotifReader.live(h.key) || h.time >= watched && h.time > front)
+            }
             return if (unread.isNotEmpty()) yes(name, unread.map { Row(0, it.time, it.text, 0) }, "unread since the user last had the chat open, so after their last message", false, mask)
             else cantTell("no unread $app message from $name; without --since, a reply the user already read can't be told apart", chat)
         }
@@ -113,7 +125,7 @@ object Replied {
         return when {
             watched > since -> cantTell("Mitten has seen notifications only since ${at(watched, false)}, after ${at(since, false)}", chat)
             front >= since -> cantTell("$app was open at ${at(front, false)}, after ${at(since, false)}, and it posts no notification for messages that arrive while it's open", chat)
-            names.none { Names.fitsTo(name, it, false) } -> cantTell("$name's $app chat has never notified on this phone, so it may be muted", chat)
+            names.none { Names.tokens(it) == want } -> cantTell("$name's $app chat has never notified on this phone, so it may be muted", chat)
             else -> "no: no $app message from $name since ${at(since, false)}; Mitten has seen every notification since then, $app stayed closed, and this chat notifies.$FINAL"
         }
     }
