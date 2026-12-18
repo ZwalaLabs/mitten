@@ -12,7 +12,7 @@ const docs = await Promise.all(
   DOCS.map(async (doc) => {
     const entry = await getEntry('repo', doc.file);
     if (!entry) {
-      throw new Error(`/open-source renders ${doc.file} from the repo root, but ../${doc.file} is missing. Add the file, or drop it from DOCS in site/src/lib/repo.ts.`);
+      throw new Error(`/oss renders ${doc.file} from the repo root, but ../${doc.file} is missing. Add the file, or drop it from DOCS in site/src/lib/repo.ts.`);
     }
     const { Content, headings } = await render(entry);
     return { ...doc, Content, sections: headings.filter((h) => h.depth === 3) };
@@ -23,6 +23,7 @@ const docs = await Promise.all(
 <Base
   title="Mitten: open source"
   description="Mitten is open source. Read the code on GitHub, build it yourself, join the closed alpha for the Android app or help make it better."
+  image={{ src: '/og-oss.png', alt: 'mitten is open source. github.com/ZwalaLabs/mitten, AGPL-3.0.' }}
 >
   <Top sticky={false}>
     <a class="btn btn-quiet btn-sm" href={GITHUB} data-cta="oss_header_github">
@@ -49,12 +50,11 @@ const docs = await Promise.all(
       <p class="hero-note">the app is for Android 14 and up. the alpha is invite-only for now.</p>
 
       <div class="prompt">
-        <p class="prompt-label" id="prompt-label">paste this into your coding agent</p>
-        <p class="prompt-text" id="agent-prompt" aria-labelledby="prompt-label">{AGENT_PROMPT}</p>
-        <button type="button" class="btn btn-quiet prompt-copy" data-copy="#agent-prompt" data-cta="oss_copy_prompt">
+        <button type="button" class="prompt-copy" data-copy-text={AGENT_PROMPT} aria-describedby="prompt-hint" data-cta="oss_copy_prompt">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M11 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
-          <span class="copy-label">copy</span>
+          <span class="copy-label">copy the setup prompt</span>
         </button>
+        <p class="prompt-hint" id="prompt-hint">paste it into Claude Code, Codex or any coding agent. it clones the repo and builds Mitten on an emulator.</p>
       </div>
     </section>
 
@@ -120,17 +120,20 @@ const docs = await Promise.all(
   .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s12); margin-top: var(--s8); }
   .hero-note { font-size: var(--text-14); color: var(--ink-2); margin-top: calc(-1 * var(--s8)); }
 
-  .prompt {
-    width: min(640px, 100%); margin-top: var(--s24);
-    display: grid; grid-template-columns: 1fr auto; align-items: center; gap: var(--s8) var(--s16);
-    padding: var(--s16) var(--s16) var(--s16) var(--s24); border-radius: var(--r24);
-    background: #fff; box-shadow: var(--shadow-2);
-    text-align: left;
+  .prompt { display: flex; flex-direction: column; align-items: center; gap: var(--s12); margin-top: var(--s16); }
+  .prompt-copy {
+    display: inline-flex; align-items: center; justify-content: center; gap: var(--s12);
+    min-height: var(--s48); padding: var(--s12) var(--s24);
+    border: 0; border-radius: var(--r-pill); background: #fff; box-shadow: var(--shadow-2);
+    font: inherit; font-size: var(--text-16); font-weight: var(--w-strong); line-height: var(--lh-snug); color: var(--ink);
+    cursor: pointer;
+    transition: transform var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out), color var(--fast);
   }
-  .prompt-label { grid-column: 1 / -1; font-size: var(--text-14); font-weight: var(--w-strong); color: var(--ink-2); }
-  .prompt-text { font-size: var(--text-16); line-height: var(--lh-snug); color: var(--ink); overflow-wrap: anywhere; }
-  .prompt-copy { align-self: end; padding: 0 var(--s16); gap: var(--s8); font-size: var(--text-16); }
-  .btn[data-copied] { color: #2f6b3a; }
+  .prompt-copy svg { width: var(--s16); height: var(--s16); flex: none; }
+  .prompt-copy:hover { transform: translateY(-1px); box-shadow: var(--shadow-3); }
+  .prompt-copy:active { transform: scale(0.97); }
+  .prompt-copy[data-copied] { color: #2f6b3a; }
+  .prompt-hint { max-width: 40ch; font-size: var(--text-14); line-height: var(--lh-snug); color: var(--ink-2); text-wrap: balance; }
 
   /* docs */
   .docs { display: grid; gap: var(--s32); padding: var(--s96) 0 var(--s64); }
@@ -245,8 +248,8 @@ const docs = await Promise.all(
     .actions { flex-direction: column; align-self: stretch; }
     .actions .btn { justify-content: center; }
     .hero-note { margin-top: 0; }
-    .prompt { grid-template-columns: 1fr; padding: var(--s16); margin-top: var(--s16); }
-    .prompt-copy { justify-self: start; }
+    .prompt { align-self: stretch; margin-top: var(--s8); }
+    .prompt-copy { width: 100%; }
     .doc-body { gap: var(--s64); }
     .doc + .doc { padding-top: var(--s64); }
     .doc-title { font-size: var(--text-36); }

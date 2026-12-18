@@ -5,7 +5,7 @@ export const blobUrl = (path: string) => `${GITHUB}/blob/main/${path}`;
 export const treeUrl = (path: string) => `${GITHUB}/tree/main/${path}`;
 export const rawUrl = (path: string) => `https://raw.githubusercontent.com/${REPO}/main/${path}`;
 
-// Rendered on /open-source from the repo root at build time; `id` prefixes each doc's heading ids so they can't collide.
+// Rendered on /oss from the repo root at build time; `id` prefixes each doc's heading ids so they can't collide.
 export const DOCS = [
   { file: 'README.md', id: 'readme', title: 'about Mitten.', nav: 'readme' },
   { file: 'SETUP.md', id: 'setup', title: 'set it up.', nav: 'setup' },

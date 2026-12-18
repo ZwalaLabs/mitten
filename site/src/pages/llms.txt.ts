@@ -2,7 +2,7 @@ import type { APIRoute } from 'astro';
 import { DOCS, GITHUB, rawUrl } from '../lib/repo';
 
 // Fails the build if a page this file links to is renamed or removed.
-const pages = import.meta.glob('./{open-source,download,privacy,terms}.astro');
+const pages = import.meta.glob('./{oss,download,privacy,terms}.astro');
 const page = (name: string) => {
   if (!pages[`./${name}.astro`]) throw new Error(`llms.txt links to /${name}, but src/pages/${name}.astro is missing.`);
   return `https://askmitten.com/${name}/`;
@@ -25,7 +25,7 @@ The code lives at ${GITHUB}. To build Mitten, clone the repo and follow SETUP.md
 
 ## Open source
 
-- [Mitten open source](${page('open-source')}): the README, setup guide and contributing guide on one page
+- [Mitten open source](${page('oss')}): the README, setup guide and contributing guide on one page
 - [GitHub repo](${GITHUB}): source code, issues and pull requests
 - [Join the alpha](${page('download')}): the app is in a closed alpha, so ask for an invite here to get the APK
 

@@ -39,6 +39,13 @@ const verdicts = [
   <main id="main">
     <section class="hero" id="hero" aria-labelledby="hero-title">
       <div class="intro">
+        <a class="oss" href="/oss/" data-cta="hero_open_source">
+          <span class="oss-pill">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4 2 8l3.5 4M10.5 4 14 8l-3.5 4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            Mitten is open source.
+            <span class="oss-go">read the code<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" /></svg></span>
+          </span>
+        </a>
         <h1 id="hero-title" class="hero-title">
           automate all <span class="mark">boring work<svg viewBox="0 0 300 20" preserveAspectRatio="none" aria-hidden="true"><path d="M3 14C60 6 150 4 297 9"></path></svg></span> <br />on your <span class="pair"><span class="gloss"><Mitten size="100%" /></span> phone.</span>
         </h1>
@@ -283,6 +290,18 @@ const verdicts = [
   .gloss :global(.mitten) { position: relative; }
   .gloss :global(.m-body) { fill: transparent; }
 
+  .oss { display: inline-flex; align-items: center; min-height: var(--s48); margin-bottom: calc(-1 * var(--s16)); border-radius: var(--r-pill); text-decoration: none; }
+  .oss-pill {
+    display: inline-flex; align-items: center; gap: var(--s8);
+    padding: var(--s8) var(--s16); border-radius: var(--r-pill);
+    background: rgb(255 255 255 / 0.7); box-shadow: var(--shadow-1), inset 0 0 0 1px rgb(30 28 25 / 0.06);
+    font-size: var(--text-14); font-weight: var(--w-strong); line-height: var(--lh-snug); color: var(--ink);
+    transition: background-color var(--fast), box-shadow var(--fast) var(--ease-out);
+  }
+  .oss-pill svg { width: var(--s16); height: var(--s16); flex: none; }
+  .oss-go { display: inline-flex; align-items: center; gap: var(--s4); color: var(--ink-2); font-weight: var(--w-text); }
+  .oss:hover .oss-pill { background: #fff; box-shadow: var(--shadow-2), inset 0 0 0 1px rgb(30 28 25 / 0.06); }
+  .oss:hover .oss-go { color: var(--ink); }
   .hero :global(.hero-join) { margin: 0 auto; }
   .hero :global(.hero-join .wl-label) {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
@@ -310,7 +329,7 @@ const verdicts = [
   }
   .hero :global(.hero-join .wl-submit:active) { transform: scale(0.97); }
   @media (prefers-reduced-motion: no-preference) {
-    .hero-title, .hero :global(.hero-join), .hero-demo { animation: rise var(--spring-time) var(--spring) both; }
+    .oss, .hero-title, .hero :global(.hero-join), .hero-demo { animation: rise var(--spring-time) var(--spring) both; }
     .hero :global(.hero-join) { animation-delay: 80ms; }
     .hero-demo { animation-name: rise-far; animation-delay: 160ms; }
     .mark path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw var(--spring-time) var(--slow) var(--ease-out) forwards; }
