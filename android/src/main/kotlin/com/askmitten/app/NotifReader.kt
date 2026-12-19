@@ -233,7 +233,8 @@ class NotifReader : NotificationListenerService() {
         fun shows(key: String, time: Long): Boolean {
             val sbn = reader?.let { r -> runCatching { r.activeNotifications }.getOrNull()?.firstOrNull { it.key == key } } ?: return false
             val n = sbn.notification
-            return time == (if (n.`when` > 0) minOf(n.`when`, sbn.postTime) else sbn.postTime) || messages(n)?.any { it.time == time } == true
+            val at = if (n.`when` > 0) minOf(n.`when`, sbn.postTime) else sbn.postTime
+            return messages(n)?.any { (it.time.takeIf { t -> t > 0 } ?: at) == time } ?: (time == at)
         }
 
         // Fills the reply action's box with text and fires it, as tapping the shade's reply would.
