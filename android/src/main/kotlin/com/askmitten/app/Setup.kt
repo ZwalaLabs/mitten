@@ -23,7 +23,7 @@ object Setup {
 
     val STEPS = listOfNotNull(
         Step(Checks.Id.SCREEN, false, "let me see and tap the screen.", "that's how i use your apps for you.",
-            "open ${Wording.APP} in the list and turn it on. android warns that i get full control: that's how i tap for you. then i set up the rest myself."),
+            "open ${Wording.APP} in the list and turn it on. android warns that i get full control, which i need to tap for you. then i set up the rest myself."),
         Step(Checks.Id.POWER, true, "open me with the power button.", "make me your assistant app, then hold the power button whenever you want to ask.",
             "tap the row for the assistant app, then pick ${Wording.APP}."),
         Step(Checks.Id.MIC, true, "let me hear you.", "turn on the microphone so you can talk to me instead of typing."),
@@ -351,7 +351,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
 
     private fun guide() = c.card().apply {
         setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
-        addView(c.unlockSteps(::redraw))
+        addView(c.unlockSteps(inSetup = true, ::redraw))
     }
 
     // The likeliest fixes on this phone, most likely first.
