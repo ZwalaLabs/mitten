@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
+import android.widget.Toast
 
 fun MittenActivity.lead(icon: Int, fill: Int, tint: Int) = FrameLayout(this).apply {
     background = box(fill, Radius.pill(Size.round))
@@ -38,24 +39,60 @@ private fun MittenActivity.facts(rows: List<Pair<String, String>>) = card().appl
 }
 
 // Android 13+ greys out the screen-access switch for an app installed from a file; these steps lift that. Settings and setup both show them.
-// App info shows ⋮ › "allow restricted settings" only after Android's "denied access" message has been seen once.
-// "allow restricted settings" only shows in App info after Android's message was seen; setup can't be sure it was.
-fun MittenActivity.restrictedSteps(seen: Boolean = false) = column {
-    listOf(
-        if (seen) "if android didn't say so yet, tap “turn on”, then the grey ${Wording.APP} once and “ok”." else "tap “turn on”, then tap the greyed-out ${Wording.APP} once and tap “ok” on android's message.",
-        "tap “open app info” below, then ⋮ at the top right, then “allow restricted settings”.",
-        "come back here and tap “turn on” again.",
-    ).forEachIndexed { i, s ->
+// The order matters: App info has no ⋮ until the grey row was tapped once, and Android tells apps neither that nor whether ⋮ was used,
+// so each step follows from opening the one before it, with a way back to the first.
+fun MittenActivity.unlockSteps(redraw: () -> Unit) = column {
+    val c = this@unlockSteps
+    val at = Setup.unlockAt(c)
+    val app = Wording.APP
+    val again = "go back to step 1"
+    fun openList() {
+        Setup.leaving(Checks.Id.SCREEN)
+        Checks.one(c, Checks.Id.SCREEN)?.fix?.invoke(c)
+    }
+    // Said over Android's own page, where the steps can't be seen.
+    fun say(s: String) = Toast.makeText(c, s, Toast.LENGTH_LONG).show()
+    class Step(val title: String, val line: String, val button: String, val go: () -> Unit)
+    val steps = listOf(
+        Step("tap the grey $app.", "${Setup.where()} android will say no, and that's fine: close its message and come back here. not grey? just turn it on.", "open the list") {
+            say("tap the grey $app, then close android's message.")
+            openList()
+        },
+        Step("allow it in app info.", "tap ⋮ at the top right, then “Allow restricted settings”. no ⋮ there? $again: it only shows once android has said no.", "open app info") {
+            say("tap ⋮ at the top right, then “Allow restricted settings”. no ⋮? redo step 1.")
+            Checks.openAppInfo(c)
+        },
+        Step("turn me on.", "tap $app in the list again and turn it on. android will warn that i get full control: tap “Allow”, it's what lets me tap for you. still grey? $again.", "turn on", ::openList),
+    )
+    addView(text(Type.text14, "android locks this switch for apps from outside the Play Store. three steps unlock it.", Look.ink, Weight.strong), lp { bottomMargin = dp(Space.s12) })
+    steps.forEachIndexed { i, s ->
         addView(row {
             gravity = Gravity.TOP
             addView(FrameLayout(context).apply {
-                background = box(Look.well, Radius.pill(Space.s24))
-                addView(text(Type.text12, "${i + 1}", Look.ink, Weight.strong), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+                background = box(if (i == at) Look.ink else Look.well, Radius.pill(Space.s24))
+                // Earlier steps get no tick: Android doesn't say whether they were done.
+                addView(text(Type.text12, "${i + 1}", if (i == at) Look.paper else Look.soft, Weight.strong), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
             }, lp(dp(Space.s24), dp(Space.s24)) { marginEnd = dp(Space.s12) })
-            addView(text(Type.text14, s), lp(0, WRAP_CONTENT, 1f))
+            addView(column {
+                addView(text(Type.text16, s.title, if (i == at) Look.ink else Look.soft, if (i == at) Weight.strong else Weight.text))
+                if (i != at) return@column
+                addView(text(Type.text14, s.line, Look.soft))
+                addView(row {
+                    addView(button(s.button, Btn.PRIMARY, small = true) {
+                        Analytics.Funnel.unlock(i + 1)
+                        // Saved before leaving: the app may not live through the trip to Android's settings.
+                        Setup.unlock(c, minOf(i + 1, steps.lastIndex))
+                        s.go()
+                    }, lp(WRAP_CONTENT, WRAP_CONTENT))
+                    if (i > 0) addView(button(again, Btn.QUIET, small = true) {
+                        Analytics.Funnel.unlock(0)
+                        Setup.unlock(c, 0)
+                        redraw()
+                    }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(Space.s8) })
+                }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = dp(Space.s4) })
+            }, lp(0, WRAP_CONTENT, 1f))
         }, lp { bottomMargin = dp(Space.s8) })
     }
-    addView(button("open app info", Btn.PRIMARY, small = true) { Analytics.Funnel.openedAppInfo(); Checks.openAppInfo(this@restrictedSteps) }, lp(WRAP_CONTENT, WRAP_CONTENT) { bottomMargin = -dp((Size.touch - Size.buttonSmall) / 2f) })
 }
 
 class SettingsScreen(app: MittenActivity) : PageScreen(app) {
@@ -64,8 +101,8 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
     private val fix = c.column()
     private val rows = c.column()
     private var drawn = ""
-    // The Android 13+ guide under the first row, opened by "show me how".
-    private var guide = false
+    // The Android 13+ guide under the first row: open from the start where the switch is surely locked, else by "show me how".
+    private var guide = Checks.fromFile(c)
     // What "fix it for me" turned on and left, said while this page stays open.
     private var report: Pair<Int, Int>? = null
     // The switches as the run left them; the report goes once any of them changes.
@@ -102,7 +139,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         }
         if (states != reportFor) report = null
         val defaults = Defaults.summary(c)
-        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|" + problems.joinToString { it.id.name } + "|$fixable|$report" + "|$defaults"
+        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|${Setup.unlockAt(c)}|" + problems.joinToString { it.id.name } + "|$fixable|$report" + "|$defaults"
         if (key == drawn) return
         drawn = key
 
@@ -217,16 +254,17 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             val label = k.button
             if (label != null && k.state != Checks.State.ON) {
                 val kind = if (k.state == Checks.State.OFF) Btn.PRIMARY else Btn.QUIET
-                addView(c.row {
+                // The guide has its own button for each step.
+                if (!(restricted && guide)) addView(c.row {
                     addView(c.button(label, kind, small = true) { k.fix?.invoke(app) }, lp(WRAP_CONTENT, WRAP_CONTENT))
                     // Beside "turn on", not instead of it: the app can't always tell whether the restriction is already lifted.
                     if (restricted) addView(c.button("show me how", Btn.QUIET, small = true) {
-                        guide = !guide
+                        guide = true
                         refresh()
                     }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s8) })
                 }, lp(WRAP_CONTENT, WRAP_CONTENT) { bottomMargin = -c.dp((Size.touch - Size.buttonSmall) / 2f) })
             }
-            if (restricted && guide) addView(c.restrictedSteps(), lp { topMargin = c.dp(Space.s16) })
+            if (restricted && guide) addView(c.unlockSteps(::refresh), lp { topMargin = c.dp(Space.s16) })
         }, lp(0, WRAP_CONTENT, 1f))
         if (k.id == Checks.Id.ENGINE) {
             addView(c.chevron(), lp(c.dp(Size.icon), c.dp(Size.icon)) { marginStart = c.dp(Space.s8); topMargin = c.dp((Size.round - Size.icon) / 2f) })

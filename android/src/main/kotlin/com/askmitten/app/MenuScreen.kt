@@ -25,7 +25,10 @@ class MenuScreen(app: MittenActivity) : PageScreen(app) {
         drawn = key
         rows.removeAllViews()
         problem?.let { k ->
-            val fix = k.button?.let { b -> c.button(b, Btn.PRIMARY, small = true) { k.fix?.invoke(app) } }
+            val fix = k.button?.let { b -> c.button(b, Btn.PRIMARY, small = true) {
+                // A locked switch can't just be turned on; settings has the steps.
+                if (k.id == Checks.Id.SCREEN && Checks.restrictable(c)) app.push(MittenActivity.Page.SETTINGS) else k.fix?.invoke(app)
+            } }
             rows.addView(c.banner("${k.tag}.", fix), lp { bottomMargin = c.dp(Space.s16) })
         }
         rows.addView(c.group(listOf(
@@ -53,4 +56,4 @@ class MenuScreen(app: MittenActivity) : PageScreen(app) {
         }
 }
 
-private const val HELP = "hi@askmitten.com"
+const val HELP = "hi@askmitten.com"

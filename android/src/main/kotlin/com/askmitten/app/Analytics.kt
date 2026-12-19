@@ -380,6 +380,8 @@ object Analytics {
         private var tries = 0
         // The step's button opened Settings or a permission prompt, and the user hasn't come back from it yet.
         private var away = false
+        // What that button was: "turn_on", or a step of the guide for a locked switch ("unlock_1" to "unlock_3").
+        private var doing = "turn_on"
         private var restricted = false
         private var closed = false
         private var done = false
@@ -420,7 +422,7 @@ object Analytics {
             }
             if (away) {
                 away = false
-                send("failed", "turn_on")
+                send("failed", doing)
                 flush()
             }
             if (r && !restricted) {
@@ -430,9 +432,10 @@ object Analytics {
             }
         }
 
-        fun tried() {
+        fun tried(what: String = "turn_on") {
             tries++
             away = true
+            doing = what
         }
 
         fun skipped() {
@@ -442,10 +445,11 @@ object Analytics {
             flush()
         }
 
-        fun openedAppInfo() {
+        // The guide's step the user opened, 1 to 3, or 0 for going back to the first.
+        fun unlock(n: Int) {
             if (!on) return
-            away = true
-            capture("restricted_help", "action" to "open_app_info")
+            if (n > 0) tried("unlock_$n")
+            capture("restricted_help", "action" to if (n > 0) "unlock_$n" else "start_again")
         }
 
         // why: back or background. A step whose button just opened Settings hasn't been left.

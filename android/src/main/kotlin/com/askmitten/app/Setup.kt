@@ -19,9 +19,7 @@ object Setup {
 
     val STEPS = listOfNotNull(
         Step(Checks.Id.SCREEN, false, "let me see and tap the screen.", "i read what's on screen and tap for you, so i can use your apps the way you do.",
-            "during a task, what i read on screen and in notifications goes to Mitten's server and the AI model, and we keep a masked task record of it for up to 90 days. " +
-                "open ${Wording.APP} in the list and turn it on. android will warn that i get full control: that's what lets me tap for you. " +
-                "then i set up the rest myself: the power button, the microphone and running in the background. i only change my own settings."),
+            "open ${Wording.APP} in the list and turn it on. android will warn that i get full control: that's what lets me tap for you."),
         Step(Checks.Id.POWER, true, "open me with the power button.", "make me your assistant app, then hold the power button whenever you want to ask.",
             "tap the row for the assistant app, then pick ${Wording.APP}."),
         Step(Checks.Id.MIC, true, "let me hear you.", "turn on the microphone so you can talk to me instead of typing."),
@@ -36,6 +34,8 @@ object Setup {
 
     private const val DONE = "setup_done"
     private const val AT = "setup_at"
+    // The step reached in unlockSteps. Never cleared: once Android allowed it, the last step is the only one left.
+    private const val UNLOCK = "setup_unlock"
     // How the steps after screen access go: "self" once Mitten started on them, "hand" from older installs that chose to.
     private const val WAY = "setup_way"
     const val SELF = "self"
@@ -81,6 +81,10 @@ object Setup {
 
     fun choose(ctx: Context, way: String) = prefs(ctx).edit().putString(WAY, way).apply()
 
+    fun unlockAt(ctx: Context) = prefs(ctx).getInt(UNLOCK, 0)
+
+    fun unlock(ctx: Context, i: Int) = prefs(ctx).edit().putInt(UNLOCK, i).apply()
+
     fun state(ctx: Context, s: Step) = Checks.one(ctx, s.id)?.state ?: Checks.State.UNKNOWN
 
     // Where each maker lists Mitten on the screen-access page.
@@ -116,6 +120,9 @@ object Setup {
         runCatching { ctx.startActivity(Intent(ctx, MittenActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 }
+
+private const val PRIVACY = "during a task, what i read on screen and in notifications goes to Mitten's server and the AI model, and we keep a masked task record " +
+    "of it for up to 90 days. once i'm on, i set up the rest myself: the power button, the microphone and running in the background. i only change my own settings."
 
 class SetupScreen(app: MittenActivity) : PageScreen(app) {
     private var at = Setup.at(c)
@@ -165,8 +172,9 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         if (back != null && back == step?.id && state == Checks.State.OFF) blocked = back
         if (state == Checks.State.ON) blocked = null
         val lockable = step?.id == Checks.Id.SCREEN
-        val restricted = lockable && blocked == step?.id && Checks.restrictable(c)
-        val key = "$at|$state|$restricted|$stuck"
+        // Known from the install, or likely once the user came back with the switch still off.
+        val restricted = lockable && Checks.restrictable(c) && (Checks.fromFile(c) || blocked == step?.id || Setup.unlockAt(c) > 0)
+        val key = "$at|$state|$restricted|${Setup.unlockAt(c)}|$stuck"
         if (key == drawn) return
         val first = drawn.isEmpty()
         drawn = key
@@ -300,11 +308,16 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
                     addView(c.text(Type.text16, "it's on.", Look.ink, Weight.strong))
                 }, lp { topMargin = c.dp(Space.s24); marginStart = c.dp(Space.s4) })
             } else {
-                step.hint?.let { addView(c.note(it)) }
-                if (step.id == Checks.Id.SCREEN) usage()?.let { addView(c.note(it)) }
+                if (!restricted) step.hint?.let { addView(c.note(it)) }
+                // Read before the first trip to Android's settings; after it, the step to do next stays in view instead.
+                if (step.id == Checks.Id.SCREEN && !(restricted && Setup.unlockAt(c) > 0)) {
+                    addView(c.note(PRIVACY))
+                    usage()?.let { addView(c.note(it)) }
+                }
                 if (restricted) addView(guide(), lp { topMargin = c.dp(Space.s24) })
             }
-            addView(c.column {
+            // The guide has the one button that works at each of its steps.
+            if (on || !restricted) addView(c.column {
                 if (on) addView(c.button("next", Btn.PRIMARY) { go(at + 1) })
                 else check?.button?.let { label -> addView(c.button(label, Btn.PRIMARY) {
                     Analytics.Funnel.tried()
@@ -317,8 +330,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
             if (!on && step.id == Checks.Id.SCREEN) {
                 addView(c.button("stuck?", Btn.QUIET, small = true) {
                     stuck = !stuck
-                    drawn = ""
-                    refresh()
+                    redraw()
                 }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s16) })
                 if (stuck) addView(help(step.id, restricted), lp { topMargin = c.dp(Space.s12) })
             }
@@ -336,23 +348,29 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         }
     }
 
-    // Shown once the user came back with the switch still off: by then Android has shown its "restricted setting"
-    // message, which is what makes "allow restricted settings" appear in App info.
     private fun guide() = c.card().apply {
         setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
-        addView(c.text(Type.text14, "did android say it's a restricted setting? it does that for apps from outside the Play Store.", Look.ink, Weight.strong), lp { bottomMargin = c.dp(Space.s12) })
-        addView(c.restrictedSteps(seen = true))
+        addView(c.unlockSteps(::redraw))
     }
 
     // The likeliest fixes on this phone, most likely first.
     private fun help(id: Checks.Id, guideShown: Boolean) = c.column {
         val tips = listOfNotNull(
-            if (!guideShown && Checks.restrictable(c)) "is the switch grey? tap it once so android explains, then open app info, tap ⋮ at the top right and “allow restricted settings”." else null,
-            if (id == Checks.Id.SCREEN) Setup.where() else null,
+            if (id == Checks.Id.SCREEN && !guideShown) Setup.where() else null,
             "if it already says on, turn ${Wording.APP} off and on again.",
+            "nothing works? write to $HELP and we'll help.",
+            if (!guideShown && Checks.restrictable(c)) "is the switch grey? android locks it for apps from outside the Play Store." else null,
         )
         tips.forEach { addView(c.text(Type.text14, it, Look.soft), lp { bottomMargin = c.dp(Space.s8); marginStart = c.dp(Space.s4) }) }
-        if (!guideShown && Checks.restrictable(c)) addView(c.button("open app info", Btn.QUIET, small = true) { Checks.openAppInfo(app) }, lp(WRAP_CONTENT, WRAP_CONTENT))
+        if (!guideShown && Checks.restrictable(c)) addView(c.button("show me how", Btn.QUIET, small = true) {
+            blocked = id
+            redraw()
+        }, lp(WRAP_CONTENT, WRAP_CONTENT))
+    }
+
+    private fun redraw() {
+        drawn = ""
+        refresh()
     }
 
     private fun done(): View {
