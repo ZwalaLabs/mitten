@@ -23,9 +23,9 @@ import kotlin.concurrent.thread
 // Mitten turns on its own setup by tapping through Android's pages for it, as the screen-access step tells the user: it taps only in the page it opened.
 object SelfSetup {
     // The microphone's prompt shows over Mitten itself, so it goes first; running in the background usually turns on exact
-    // timing too, so that comes after it. Notification access waits for the user's own tap, so it goes last. Android shows
-    // no toast over its own pages from an app with notifications off, so those come before the steps that tell the user what to tap.
-    private val STEPS = listOf(Checks.Id.MIC, Checks.Id.NOTIFS, Checks.Id.POWER, Checks.Id.BACKGROUND, Checks.Id.EXACT, Checks.Id.READ_NOTIFS)
+    // timing too, so that comes after it. The pages where the user taps go last, so leaving one opens no more pages over
+    // where they went, and after notifications, as Android drops a toast from an app whose notifications are off.
+    private val STEPS = listOf(Checks.Id.MIC, Checks.Id.NOTIFS, Checks.Id.BACKGROUND, Checks.Id.EXACT, Checks.Id.POWER, Checks.Id.READ_NOTIFS)
 
     // First-run setup leaves out notification access: only rules need it, and it costs the user two taps and a warning.
     val FIRST_RUN = STEPS - Checks.Id.READ_NOTIFS
@@ -219,8 +219,9 @@ object SelfSetup {
 
     private fun page(svc: MittenService, id: Checks.Id, intent: Intent, act: (String, AccessibilityNodeInfo) -> Boolean): Boolean {
         val pkg = open(svc, intent) ?: return false
-        val root = mine(svc, pkg) ?: return false.also { Log.i(TAG, "$id: page not on top") }
-        return act(pkg, root) && turnedOn(svc, id)
+        // The window has its title before its rows, so a switch not found yet is looked for again.
+        waitFor(NAME_MS) { mine(svc, pkg)?.let { act(pkg, it) } } ?: return false
+        return turnedOn(svc, id)
     }
 
     // Settings' pages for one app head with the app's name on its own; Android's dialogs name it in their title or message.
