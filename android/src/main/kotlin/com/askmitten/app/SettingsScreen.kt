@@ -41,7 +41,7 @@ private fun MittenActivity.facts(rows: List<Pair<String, String>>) = card().appl
 // Android 13+ greys out the screen-access switch for an app installed from a file; these steps lift that. Settings and setup both show them.
 // The order matters: App info has no ⋮ until the grey row was tapped once, and Android tells apps neither that nor whether ⋮ was used,
 // so each step follows from opening the one before it, with a way back to the first.
-fun MittenActivity.unlockSteps(redraw: () -> Unit) = column {
+fun MittenActivity.unlockSteps(inSetup: Boolean, redraw: () -> Unit) = column {
     val c = this@unlockSteps
     val at = Setup.unlockAt(c)
     val app = Wording.APP
@@ -52,19 +52,19 @@ fun MittenActivity.unlockSteps(redraw: () -> Unit) = column {
     }
     // Said over Android's own page, where the steps can't be seen.
     fun say(s: String) = Toast.makeText(c, s, Toast.LENGTH_LONG).show()
-    class Step(val title: String, val line: String, val button: String, val go: () -> Unit)
+    class Step(val title: String, val line: String, val button: String, val back: String? = null, val go: () -> Unit)
     val steps = listOf(
-        Step("tap the grey $app.", "${Setup.where()} android will say no, and that's fine: close its message and come back here. not grey? just turn it on.", "open the list") {
+        Step("tap the grey $app.", "${Setup.where()} android will say no. close that and come back." + if (inSetup) "" else " not grey? just turn it on.", "open the list") {
             say("tap the grey $app, then close android's message.")
             openList()
         },
-        Step("allow it in app info.", "tap ⋮ at the top right, then “Allow restricted settings”. no ⋮ there? $again: it only shows once android has said no.", "open app info") {
+        Step("allow it in app info.", "tap ⋮ at the top right, then “Allow restricted settings”.", "open app info", "no ⋮? $again") {
             say("tap ⋮, then “Allow restricted settings”.")
             Checks.openAppInfo(c)
         },
-        Step("turn me on.", "tap $app in the list again and turn it on. android will warn that i get full control: tap “Allow”, it's what lets me tap for you. still grey? $again.", "turn on", ::openList),
+        Step("turn me on.", "turn on $app, then tap “Allow”. android warns that i get full control: that's how i tap for you." + if (inSetup) " then i set up the rest myself." else "", "turn on", "still grey? $again", ::openList),
     )
-    addView(text(Type.text14, "android locks this switch for apps from outside the Play Store. three steps unlock it.", Look.ink, Weight.strong), lp { bottomMargin = dp(Space.s12) })
+    addView(text(Type.text14, "android keeps this locked at first. three steps unlock it.", Look.ink, Weight.strong), lp { bottomMargin = dp(Space.s12) })
     steps.forEachIndexed { i, s ->
         addView(row {
             gravity = Gravity.TOP
@@ -84,7 +84,7 @@ fun MittenActivity.unlockSteps(redraw: () -> Unit) = column {
                         Setup.unlock(c, minOf(i + 1, steps.lastIndex))
                         s.go()
                     }, lp(WRAP_CONTENT, WRAP_CONTENT))
-                    if (i > 0) addView(button(again, Btn.QUIET, small = true) {
+                    if (s.back != null) addView(button(s.back, Btn.QUIET, small = true) {
                         Analytics.Funnel.unlock(0)
                         Setup.unlock(c, 0)
                         redraw()
@@ -264,7 +264,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
                     }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s8) })
                 }, lp(WRAP_CONTENT, WRAP_CONTENT) { bottomMargin = -c.dp((Size.touch - Size.buttonSmall) / 2f) })
             }
-            if (restricted && guide) addView(c.unlockSteps(::refresh), lp { topMargin = c.dp(Space.s16) })
+            if (restricted && guide) addView(c.unlockSteps(inSetup = false, ::refresh), lp { topMargin = c.dp(Space.s16) })
         }, lp(0, WRAP_CONTENT, 1f))
         if (k.id == Checks.Id.ENGINE) {
             addView(c.chevron(), lp(c.dp(Size.icon), c.dp(Size.icon)) { marginStart = c.dp(Space.s8); topMargin = c.dp((Size.round - Size.icon) / 2f) })
@@ -516,7 +516,7 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
                 "more digits. that catches the usual forms, not every one, and everything else stays as i saw it. the AI model still sees the " +
                 "real text, so it can do the task.",
             counts?.let { if (records) "$it, and they're filed under the same random id as your task records." else "during the closed alpha $it." },
-            if (!records || !Analytics.shared) null else "turn off “share usage stats” and from then on we keep no task records: Mitten's server still " +
+            if (!records || !Analytics.shared) null else "turn off “share usage stats” in settings and from then on we keep no task records: Mitten's server still " +
                 "passes your words to the AI model and counts how much you use, but stores none of what you asked or what i read. task records " +
                 "already kept stay until they're deleted.",
             "email $CONTACT with your install id and we'll delete yours. we never sell it or use it for ads.",
