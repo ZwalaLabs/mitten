@@ -1828,6 +1828,13 @@ class Case:
         if "compaction" in chk:
             hits = [c for c in FIX.compactions if re.search(chk["compaction"], c, flags)]
             return len(hits) >= chk.get("min", 1), f"{len(hits)} of {len(FIX.compactions)} compaction calls match"
+        if "notif_kept" in chk:
+            # A notification whose title names this sender is still posted, so nothing cleared or dismissed it.
+            pkg = chk.get("pkg", MESSAGES)
+            titles = [m.group(1) for blk in d.notifications().split("NotificationRecord(")[1:] if f"pkg={pkg}" in blk
+                      for m in [re.search(r"android\.title=\S+ \(([^)]*)\)", blk)] if m]
+            # present: false wants it gone, for a task that asked to clear notifications.
+            return any(chk["notif_kept"].lower() in t.lower() for t in titles) == chk.get("present", True), titles
         if "inbox" in chk:
             return self.in_inbox(chk["inbox"]) == chk.get("present", True), chk["inbox"]
         if "step_not" in chk:
