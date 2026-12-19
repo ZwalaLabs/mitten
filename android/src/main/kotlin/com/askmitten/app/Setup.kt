@@ -8,6 +8,10 @@ import android.app.KeyguardManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.UnderlineSpan
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -18,8 +22,8 @@ object Setup {
     class Step(val id: Checks.Id, val optional: Boolean, val title: String, val line: String, val hint: String? = null, val skipWhenOn: Boolean = false, val notNow: Boolean = optional)
 
     val STEPS = listOfNotNull(
-        Step(Checks.Id.SCREEN, false, "let me see and tap the screen.", "i read what's on screen and tap for you, so i can use your apps the way you do.",
-            "open ${Wording.APP} in the list and turn it on. android will warn that i get full control: that's what lets me tap for you."),
+        Step(Checks.Id.SCREEN, false, "let me see and tap the screen.", "that's how i use your apps for you.",
+            "open ${Wording.APP} in the list and turn it on. android warns that i get full control: that's how i tap for you. then i set up the rest myself."),
         Step(Checks.Id.POWER, true, "open me with the power button.", "make me your assistant app, then hold the power button whenever you want to ask.",
             "tap the row for the assistant app, then pick ${Wording.APP}."),
         Step(Checks.Id.MIC, true, "let me hear you.", "turn on the microphone so you can talk to me instead of typing."),
@@ -123,9 +127,6 @@ object Setup {
         runCatching { ctx.startActivity(Intent(ctx, MittenActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 }
-
-private const val PRIVACY = "during a task, what i read on screen and in notifications goes to Mitten's server and the AI model, and we keep a masked task record " +
-    "of it for up to 90 days. once i'm on, i set up the rest myself: the power button, the microphone and running in the background. i only change my own settings."
 
 class SetupScreen(app: MittenActivity) : PageScreen(app) {
     private var at = Setup.at(c)
@@ -313,14 +314,8 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
                 }, lp { topMargin = c.dp(Space.s24); marginStart = c.dp(Space.s4) })
             } else {
                 if (!restricted) step.hint?.let { addView(c.note(it)) }
-                // Read before the first trip to Android's settings; after it, the step to do next comes first.
-                val guideFirst = restricted && Setup.unlockAt(c) > 0
-                if (guideFirst) addView(guide(), lp { topMargin = c.dp(Space.s24) })
-                if (step.id == Checks.Id.SCREEN) {
-                    addView(c.note(PRIVACY))
-                    usage()?.let { addView(c.note(it)) }
-                }
-                if (restricted && !guideFirst) addView(guide(), lp { topMargin = c.dp(Space.s24) })
+                if (step.id == Checks.Id.SCREEN) addView(privacy())
+                if (restricted) addView(guide(), lp { topMargin = c.dp(Space.s24) })
             }
             // The guide has the one button that works at each of its steps.
             if (on || !restricted) addView(c.column {
@@ -343,15 +338,15 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
         }
     }
 
-    // The note on the first step, for whatever "share usage stats" turns off in this build.
-    private fun usage(): String? {
-        val records = Analytics.records(c)
-        return when {
-            Analytics.available && records -> "i also share usage stats to get better. turn them off in settings, and the task records stop too."
-            Analytics.available -> "i also share usage stats, never your words or screens, to get better. turn them off in settings."
-            records -> "turn off “share usage stats” in settings, and we keep no task records."
-            else -> null
+    // Said before screen access can be granted; the whole story is a tap away, so it doesn't stand between the user and the steps.
+    private fun privacy() = c.note("").apply {
+        val more = "know more"
+        text = SpannableStringBuilder("during a task, what i read goes to Mitten's server and the AI model. ").append(more).apply {
+            setSpan(ForegroundColorSpan(Look.ink), length - more.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(UnderlineSpan(), length - more.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
+        minHeight = c.dp(Size.touch)
+        setOnClickListener { app.push(MittenActivity.Page.PRIVACY) }
     }
 
     private fun guide() = c.card().apply {
@@ -363,6 +358,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
     private fun help(id: Checks.Id, guideShown: Boolean) = c.column {
         val tips = listOfNotNull(
             if (id == Checks.Id.SCREEN && !guideShown) Setup.where() else null,
+            if (guideShown) "if ${Wording.APP} isn't grey in the list, just turn it on." else null,
             "if it already says on, turn ${Wording.APP} off and on again.",
             "nothing works? write to $HELP and we'll help.",
             if (!guideShown && Checks.restrictable(c)) "is the switch grey? android locks it for apps from outside the Play Store." else null,
