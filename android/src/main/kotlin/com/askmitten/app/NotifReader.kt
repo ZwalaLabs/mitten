@@ -229,6 +229,13 @@ class NotifReader : NotificationListenerService() {
 
         fun live(key: String) = reader?.let { r -> runCatching { r.activeNotifications }.getOrNull()?.any { it.key == key } } ?: false
 
+        // Whether the notification showing now still holds this message: an app can post again under the same key without the older ones.
+        fun shows(key: String, time: Long): Boolean {
+            val sbn = reader?.let { r -> runCatching { r.activeNotifications }.getOrNull()?.firstOrNull { it.key == key } } ?: return false
+            val n = sbn.notification
+            return time == (if (n.`when` > 0) minOf(n.`when`, sbn.postTime) else sbn.postTime) || messages(n)?.any { it.time == time } == true
+        }
+
         // Fills the reply action's box with text and fires it, as tapping the shade's reply would.
         fun reply(c: Chat, text: String): Boolean {
             val r = reader ?: return false

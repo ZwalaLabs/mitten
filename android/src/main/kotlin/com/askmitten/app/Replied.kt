@@ -113,7 +113,7 @@ object Replied {
             // A notification still showing is unread; one swiped away counts only if Mitten watched since and the app stayed closed.
             val unread = theirs.filter { h ->
                 h.time > maxOf(read[h.key] ?: 0L, one.filter { it.key == h.key && it.sender.isEmpty() }.maxOfOrNull { it.time } ?: 0L) &&
-                    (NotifReader.live(h.key) || h.time >= watched && h.time > front)
+                    (NotifReader.shows(h.key, h.time) || h.time >= watched && h.time > front)
             }
             return if (unread.isNotEmpty()) yes(name, unread.map { Row(0, it.time, it.text, 0) }, "unread since the user last had the chat open, so after their last message", false, mask)
             else cantTell("no unread $app message from $name; without --since, a reply the user already read can't be told apart", chat)
@@ -123,7 +123,7 @@ object Replied {
         theirs.lastOrNull { it.time >= since }?.let { return cantTell("$name wrote at ${at(it.time, true)}, in the same minute as the user's message", chat) }
         val names = NotifReader.notified(ctx).filter { e -> pkgs.any { e.startsWith("$it|") } }.map { it.substringAfter('|') }
         return when {
-            watched > since -> cantTell("Mitten has seen notifications only since ${at(watched, false)}, after ${at(since, false)}", chat)
+            watched >= since -> cantTell("Mitten has seen notifications only since ${at(watched, false)}, after ${at(since, false)}", chat)
             front >= since -> cantTell("$app was open at ${at(front, false)}, after ${at(since, false)}, and it posts no notification for messages that arrive while it's open", chat)
             names.none { Names.exactly(name, it) } -> cantTell("$name's $app chat has never notified on this phone, so it may be muted", chat)
             else -> "no: no $app message from $name since ${at(since, false)}; Mitten has seen every notification since then, $app stayed closed, and this chat notifies.$FINAL"
