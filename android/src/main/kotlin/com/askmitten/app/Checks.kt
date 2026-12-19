@@ -145,13 +145,19 @@ object Checks {
             AppOpsManager.MODE_ALLOWED -> return false
             AppOpsManager.MODE_ERRORED, AppOpsManager.MODE_IGNORED -> return true
         }
-        // Android marks installs from a file or a download. Play and adb never are; another store is treated as "may be",
-        // a rare false alarm that setup only shows after a switch came back still off.
-        val src = runCatching { ctx.packageManager.getInstallSourceInfo(ctx.packageName) }.getOrNull() ?: return false
-        if (src.packageSource == PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE || src.packageSource == PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE) return true
-        val installer = src.installingPackageName
+        if (fromFile(ctx)) return true
+        // Play and adb installs are never locked; another store is treated as "may be", a rare false alarm that setup only
+        // shows after a switch came back still off.
+        val installer = source(ctx)?.installingPackageName
         return installer != null && installer != PLAY && installer != "com.android.shell"
     }
+
+    // Android marks installs from a file or a download, and locks the switch for these from the start.
+    fun fromFile(ctx: Context) = Build.VERSION.SDK_INT >= 33 &&
+        source(ctx)?.packageSource.let { it == PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE || it == PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE }
+
+    private fun source(ctx: Context) =
+        if (Build.VERSION.SDK_INT >= 30) runCatching { ctx.packageManager.getInstallSourceInfo(ctx.packageName) }.getOrNull() else null
 
     fun openAppInfo(a: MittenActivity) = open(a, appInfo(a))
 

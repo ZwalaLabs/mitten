@@ -99,7 +99,7 @@ steps="Install on your Android phone (Android 14 and up):
 1. Download mitten-$VERSION.apk. If your browser says the file might be harmful, tap **Download anyway**.
 2. Open the file. If Android asks, let your browser install apps.
 3. If Play Protect says it hasn't seen the app before, tap **Scan app**, then **Install**.
-4. Open Mitten and follow its setup. If a switch is grey, tap it once, then open App info, tap ⋮ and **Allow restricted settings**."
+4. Open Mitten and follow its setup, one step at a time. Android locks one switch for apps from a file, and Mitten shows you how to unlock it."
 # Test installs so far are debug-signed, and Android won't update across signing keys; only later releases update in place.
 if [ "$first" = 1 ]; then
   install_note="$steps
