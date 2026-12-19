@@ -23,8 +23,9 @@ import kotlin.concurrent.thread
 // Mitten turns on its own setup by tapping through Android's pages for it, as the screen-access step tells the user: it taps only in the page it opened.
 object SelfSetup {
     // The microphone's prompt shows over Mitten itself, so it goes first; running in the background usually turns on exact
-    // timing too, so that comes after it. Notification access waits for the user's own tap, so it goes last.
-    private val STEPS = listOf(Checks.Id.MIC, Checks.Id.POWER, Checks.Id.NOTIFS, Checks.Id.BACKGROUND, Checks.Id.EXACT, Checks.Id.READ_NOTIFS)
+    // timing too, so that comes after it. The pages where the user taps go last, so leaving one opens no more pages over
+    // where they went, and after notifications, as Android drops a toast from an app whose notifications are off.
+    private val STEPS = listOf(Checks.Id.MIC, Checks.Id.NOTIFS, Checks.Id.BACKGROUND, Checks.Id.EXACT, Checks.Id.POWER, Checks.Id.READ_NOTIFS)
 
     // First-run setup leaves out notification access: only rules need it, and it costs the user two taps and a warning.
     val FIRST_RUN = STEPS - Checks.Id.READ_NOTIFS
@@ -41,6 +42,8 @@ object SelfSetup {
     // Backstop for a prompt left up; the run ends rather than open anything over it.
     private const val MIC_MS = 60_000L
     private const val AWAY_MS = 1500L
+    // A window has no content for a moment while it opens; one still empty after this is hidden from Mitten.
+    private const val HIDDEN_MS = 1500L
 
     @Volatile
     var running = false
@@ -148,9 +151,16 @@ object SelfSetup {
             ?: return false.also { Log.i(TAG, "no assistant row") }
         if (!click(row)) return false
         val label = label(svc)
+        var emptySince = 0L
+        var hidden = false
         val mine = waitFor(PAGE_MS) {
-            root(picker)?.let { r -> all(r) { n -> n.isVisibleToUser && n.text?.toString()?.trim() == label }.singleOrNull() }
+            val now = SystemClock.elapsedRealtime()
+            emptySince = if (top(svc)?.let { it.root == null } != true) 0L else if (emptySince == 0L) now else emptySince
+            hidden = emptySince > 0L && now - emptySince > HIDDEN_MS
+            if (hidden) page else root(picker)?.let { r -> all(r) { n -> n.isVisibleToUser && n.text?.toString()?.trim() == label }.singleOrNull() }
         } ?: return false.also { Log.i(TAG, "picker doesn't list Mitten once") }
+        // Android (14 and 16 seen) gives accessibility services nothing of the picker, so the user taps there.
+        if (hidden) return yourTurn(svc, Checks.Id.POWER, picker, "tap ${Wording.APP}, then “OK”.")
         if (root(picker) == null || !click(mine)) return false
         waitFor(2500) { root(picker)?.let { r -> find(r) { it.viewIdResourceName == "android:id/button1" && it.isEnabled && it.isVisibleToUser } } }?.let {
             Log.i(TAG, "confirming assistant")
@@ -175,18 +185,22 @@ object SelfSetup {
         val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
             .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(svc, NotifReader::class.java).flattenToString())
         val pkg = open(svc, intent) ?: return false
-        waiting = Checks.Id.READ_NOTIFS
-        Log.i(TAG, "notification access page up, waiting for the user")
-        Handler(Looper.getMainLooper()).post { Toast.makeText(svc, "turn on the switch for ${Wording.APP}, then tap “Allow”.", Toast.LENGTH_LONG).show() }
+        return yourTurn(svc, Checks.Id.READ_NOTIFS, pkg, "turn on the switch for ${Wording.APP}, then tap “Allow”.")
+    }
+
+    private fun yourTurn(svc: MittenService, id: Checks.Id, pkg: String, say: String): Boolean {
+        waiting = id
+        Log.i(TAG, "$id page up, waiting for the user")
+        Handler(Looper.getMainLooper()).post { Toast.makeText(svc, say, Toast.LENGTH_LONG).show() }
         // Done once it's on, or once the user has left the page. Settings hands the page between its own windows as it
         // opens, so another app counts only once it stays on top.
         var awaySince = 0L
         waitFor(USER_MS) {
             val other = top(svc)?.root?.packageName?.toString()?.let { it != pkg } == true
             awaySince = if (!other) 0L else if (awaySince == 0L) SystemClock.elapsedRealtime() else awaySince
-            Checks.one(svc, Checks.Id.READ_NOTIFS)?.state == Checks.State.ON || awaySince > 0L && SystemClock.elapsedRealtime() - awaySince > AWAY_MS
+            Checks.one(svc, id)?.state == Checks.State.ON || awaySince > 0L && SystemClock.elapsedRealtime() - awaySince > AWAY_MS
         }
-        return turnedOn(svc, Checks.Id.READ_NOTIFS, 0)
+        return turnedOn(svc, id, 0)
     }
 
     // Opens Android's page for Mitten and returns the package it belongs to once that page is on top and names Mitten.
@@ -205,8 +219,9 @@ object SelfSetup {
 
     private fun page(svc: MittenService, id: Checks.Id, intent: Intent, act: (String, AccessibilityNodeInfo) -> Boolean): Boolean {
         val pkg = open(svc, intent) ?: return false
-        val root = mine(svc, pkg) ?: return false.also { Log.i(TAG, "$id: page not on top") }
-        return act(pkg, root) && turnedOn(svc, id)
+        // The window has its title before its rows, so a switch not found yet is looked for again.
+        waitFor(NAME_MS) { mine(svc, pkg)?.let { act(pkg, it) } } ?: return false
+        return turnedOn(svc, id)
     }
 
     // Settings' pages for one app head with the app's name on its own; Android's dialogs name it in their title or message.
@@ -242,8 +257,10 @@ object SelfSetup {
     }
 
     // The page Mitten opened, fetched afresh: only while it is still the active window on top and names Mitten.
-    private fun mine(svc: MittenService, pkg: String): AccessibilityNodeInfo? =
-        top(svc)?.root?.takeIf { it.packageName?.toString() == pkg && pkg != svc.packageName && names(svc, it) }
+    // Android 16 reports the name in the page's own heading as not visible, but still titles the window with it.
+    private fun mine(svc: MittenService, pkg: String): AccessibilityNodeInfo? = top(svc)?.let { w ->
+        w.root?.takeIf { it.packageName?.toString() == pkg && pkg != svc.packageName && (w.title?.toString() == label(svc) || names(svc, it)) }
+    }
 
     private fun find(n: AccessibilityNodeInfo, depth: Int = 0, test: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
         if (depth > 40) return null
