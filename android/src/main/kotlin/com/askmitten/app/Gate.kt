@@ -374,13 +374,6 @@ object Gate {
         return shown.any { CHANGE.containsMatchIn(it) } || ids.mapNotNull(::viewName).any { CHANGE_ID.containsMatchIn(it) }
     }
 
-    // The notification shade's own clear and dismiss buttons, by SystemUI's view ids (dismiss_text on Pixel), so the check
-    // runs on them in any language.
-    private val SHADE_CLEAR_ID = Regex("(?:^|_)(?:clear|dismiss)(?:_|$)", RegexOption.IGNORE_CASE)
-
-    fun shadeClears(pkg: String?, ids: List<String?>) =
-        pkg == "com.android.systemui" && ids.mapNotNull(::viewName).any { SHADE_CLEAR_ID.containsMatchIn(it) }
-
     // The final step of an order or a payment. "Add to cart", "Checkout", "Payment methods", "Pay bills", "Order history",
     // "Reorder", "Order now" and "Order" only lead there, and the step they lead to trips this.
     private val ORDER_TAP = Regex(
