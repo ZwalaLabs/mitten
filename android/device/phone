@@ -28,6 +28,8 @@ case "${1:-}" in
   call) a=(); k=; p=(); v=(); for x in "${@:2}"; do if [ "$k" = --app ]; then p=(--data-urlencode "app=$x"); k=; elif [ "$x" = --app ]; then k=$x; p=(--data-urlencode "app="); elif [ "$x" = --video ]; then v=(--data-urlencode "video=1"); else a+=("$x"); fi; done
     WAIT=330 call call --data-urlencode "who=${a[*]}" "${p[@]}" "${v[@]}" ;;
   wait) if [ $# -ge 2 ] && [[ "$2" =~ [[:alpha:]] && ! "$2" =~ ^[[:space:]]*[0-9.+-] ]]; then WAIT=330 call turn --data-urlencode "text=${*:2}"; elif [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
+  replied) a=(); k=; s=(); for x in "${@:2}"; do if [ "$k" = --since ]; then s=(--data-urlencode "since=$x"); k=; elif [ "$x" = --since ]; then k=$x; s=(--data-urlencode "since="); else a+=("$x"); fi; done
+    WAIT=200 call replied --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[*]:1}" "${s[@]}" ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
   ask) if [ $# -eq 2 ] && { [ "$2" = send ] || [ "$2" = change ] || [ "$2" = link ]; }; then WAIT=200 call ask --data-urlencode "kind=$2"; elif [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ] || [ "$2" = delete ] || [ "$2" = link ] || [ "$2" = send ] || [ "$2" = change ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else q=(); o=(); k=; for x in "${@:2}"; do if [ -n "$k" ]; then o+=(--data-urlencode "pick=$x"); elif [ "$x" = --pick ]; then k=1; else q+=("$x"); fi; done; if [ -n "$k" ] && [ ${#o[@]} -eq 0 ]; then o=(--data-urlencode "pick="); fi; WAIT=200 call ask --data-urlencode "q=${q[*]}" "${o[@]}"; fi ;;
   when) a=(); k=; f=; c=; s=; for x in "${@:2}"; do if [ "$k" = --from ]; then f=$x; k=; elif [ "$k" = --if ]; then c=$x; k=; elif [ "$x" = --from ] || [ "$x" = --if ]; then k=$x; elif [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done
@@ -105,6 +107,10 @@ phone chat telegram "@username" ["text"] [--name "NAME"]
                         without sending; --name only with the person's name as the user wrote it
 phone chat sms "NAME" ["text"]   open the text-message chat with a contact, by the name the user gave, or a number,
                         and type the text without sending; if several contacts match, it lists them
+phone replied sms|whatsapp "NAME" [--since HH:MM]   whether NAME wrote after the user's last message, without opening
+                        the chat: yes with their words and time, no, or can't tell; --since is the time of the user's message
+                        when known; texts by exact time from the phone's own store, WhatsApp from the notifications Mitten saw;
+                        on can't tell, open the chat with phone chat and read it
 phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; Mitten checks the
                         call or asks the user itself, so run no phone ask first
 phone who "NAME"        the contact a name the user gave matches, with their numbers and the chat apps they're on

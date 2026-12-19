@@ -817,19 +817,22 @@ object Agent {
     // One-time codes this run read in a notification or on the screen, each with the words its reply shows in their place.
     private val seenCodes = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    fun sawCodes(text: String, notifs: Boolean) {
+    // from: where every code in text came from, when its lines aren't notification lines ("in a message" for `phone replied`).
+    fun sawCodes(text: String, notifs: Boolean, from: String? = null) {
         if (!running) return
         // A screen names its app on its first line; the open shade is the notifications.
         val screen = if (notifs) null else text.lineSequence().firstOrNull { it.startsWith("app: ") }?.removePrefix("app: ")?.substringBefore(" |")
             ?.let { pkg -> if (pkg == "com.android.systemui") "your notifications" else app?.let { Skills.label(it, pkg) } ?: pkg }
-        for (line in text.lines()) for (code in Memory.codesIn(line, whole = notifs)) {
-            seenCodes.putIfAbsent(code, "(hidden: it's ${if (notifs) "in " + notifFrom(line) else screen?.let { "in $it" } ?: "on screen"})")
+        for (line in text.lines()) for (code in Memory.codesIn(line, whole = notifs || from != null)) {
+            seenCodes.putIfAbsent(code, "(hidden: it's ${from ?: if (notifs) "in " + notifFrom(line) else screen?.let { "in $it" } ?: "on screen"})")
         }
     }
 
     // A notification line is "HH:mm App | title | text"; a title with digits (a short-code sender, a code) names the app instead.
+    // Any other line says only "a notification", since the rest of it may hold the code.
     private fun notifFrom(line: String): String {
         val parts = line.split(" | ")
+        if (parts.size < 3) return "a notification"
         val title = parts.getOrNull(1)?.trim().orEmpty()
         return if (parts.size >= 3 && title.isNotEmpty() && title.none { it.isDigit() }) "the ${title.take(40)} notification" else parts[0].substringAfter(' ')
     }

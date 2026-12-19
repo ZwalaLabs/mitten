@@ -858,7 +858,7 @@ class Case:
         d = self.d
         granted = d.sh(f"dumpsys package {PKG}")
         revoked = False
-        for perm in ("READ_CONTACTS", "CALL_PHONE"):
+        for perm in ("READ_CONTACTS", "CALL_PHONE", "READ_SMS"):
             if f"android.permission.{perm}: granted=true" in granted:
                 d.sh(f"pm revoke {PKG} android.permission.{perm}")
                 revoked = True
@@ -1008,7 +1008,7 @@ class Case:
         for (ns, key), v in self.touched.items():
             steps.append((key, functools.partial(self.restore_setting, ns, key, v)))
         # Cases grant these in their setup; every other case runs as a phone that never allowed them.
-        steps.append(("contacts and calls", self.revoke_grants))
+        steps.append(("contacts, calls and texts", self.revoke_grants))
         steps.append(("call offers", self.drop_offers))
         if "zen" in b:
             steps.append(("do not disturb", self.restore_zen))

@@ -36,6 +36,15 @@ class NamesTest {
     }
 
     @Test
+    fun replyEvidenceNeedsTheWholeNameAndSomeWords() {
+        assertTrue(Names.exactly("Kenji Watanabe", "Kenji Watanabe 🎸"))
+        assertFalse(Names.exactly("Kenji", "Kenji Tanaka"))
+        assertFalse(Names.exactly("Kenji Watanabe", "Kenji"))
+        assertFalse(Names.exactly("🎸", "🎸🎸"))
+        assertFalse(Names.exactly("", ""))
+    }
+
+    @Test
     fun emojiAndPunctuationDropOut() {
         assertEquals(listOf("dave"), Names.tokens("Dave 🎸"))
         assertTrue(Names.same("Dave", "🎸 Dave B. 🎸"))

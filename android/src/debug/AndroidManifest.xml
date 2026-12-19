@@ -3,6 +3,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Debug only for now: phone replied reads texts by exact time. Play restricts READ_SMS, so release builds fall back to reading the chat. -->
+    <uses-permission android:name="android.permission.READ_SMS" />
     <application android:networkSecurityConfig="@xml/network_security_config">
         <!-- Debug only: stands in for a VoIP app's outgoing call, for testing the call watch from adb. -->
         <!-- Only the shell (adb) holds DUMP, so no app on the phone can fake a call through it. -->

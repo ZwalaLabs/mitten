@@ -124,6 +124,13 @@ class PhoneCommandTest {
     }
 
     @Test
+    fun repliedTakesTheAppNameAndSince() {
+        assertEquals(Call.Route("/replied", listOf("app" to "sms", "who" to "Kenji Watanabe", "since" to "14:05")), route("phone replied sms \"Kenji Watanabe\" --since 14:05"))
+        assertEquals(Call.Route("/replied", listOf("app" to "whatsapp", "who" to "Amara Okafor")), route("phone replied whatsapp \"Amara Okafor\""))
+        assertEquals(Call.Route("/replied", listOf("app" to "WhatsApp Business", "who" to "Mei Lin", "since" to "09:30")), route("phone replied --since 09:30 \"WhatsApp Business\" \"Mei Lin\""))
+    }
+
+    @Test
     fun callTakesTheWholeNameOrNumber() {
         assertEquals(Call.Route("/call", listOf("who" to "Kenji Watanabe")), route("phone call \"Kenji Watanabe\""))
         assertEquals(Call.Route("/who", listOf("who" to "Amara Okafor")), route("phone who \"Amara Okafor\""))

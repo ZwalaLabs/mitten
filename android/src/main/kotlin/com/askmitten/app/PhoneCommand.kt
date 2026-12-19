@@ -29,7 +29,7 @@ object PhoneCommand {
     private val KIND_ASKS = setOf("call", "join", "delete", "send", "change")
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "back", "home", "recents",
-        "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
+        "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "replied", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
         "remember", "search", "look", "done", "fail", "wait", "help", "plan",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
@@ -147,6 +147,10 @@ object PhoneCommand {
                 val i = a.indexOf("--app")
                 if (i < 0) Call.Route("/call", listOf("who" to a.drop(1).joinToString(" ")) + video)
                 else Call.Route("/call", listOf("who" to (a.subList(1, i) + a.drop(i + 2)).joinToString(" "), "app" to a.getOrNull(i + 1).orEmpty()) + video)
+            }
+            "replied" -> args.indexOf("--since").let { i ->
+                val a = if (i < 0) args else args.take(i) + args.drop(i + 2)
+                Call.Route("/replied", listOf("app" to a.getOrElse(1) { "" }, "who" to a.drop(2).joinToString(" ")) + if (i < 0) emptyList() else listOf("since" to args.getOrNull(i + 1).orEmpty()))
             }
             "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
             "reply" -> route("/reply", "to" to arg(2), "text" to rest(3))
@@ -317,6 +321,10 @@ phone chat sms "NAME" ["text"]   open the text-message chat with a contact, by t
 phone chat whatsapp "NAME" ["text"]   the same in WhatsApp: the contact's or number's WhatsApp chat, opened by its link
                         without searching; phone chat "whatsapp business" "NAME" puts WhatsApp Business first; for a group or the user's own chat,
                         open WhatsApp as its skill card says
+phone replied sms|whatsapp "NAME" [--since HH:MM]   whether NAME wrote after the user's last message, without opening
+                        the chat: yes with their words and time, no, or can't tell; --since is the time of the user's message
+                        when known; texts by exact time from the phone's own store, WhatsApp from the notifications Mitten saw;
+                        on can't tell, open the chat with phone chat and read it
 phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; the contact the user named
                         is called at once, and anyone else (a number from a screen, a name that only sounds like theirs) is checked
                         or asked about by Mitten itself, so run no phone ask first; if several contacts match, it lists them:
