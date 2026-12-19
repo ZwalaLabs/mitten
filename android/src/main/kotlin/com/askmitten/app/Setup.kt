@@ -224,6 +224,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
     private fun working(waiting: Checks.Id?): Pair<String, View> {
         val (title, line) = when (waiting) {
             Checks.Id.MIC -> "let me hear you." to "tap “While using the app” on android's prompt."
+            Checks.Id.POWER -> "open me with the power button." to "tap ${Wording.APP} on android's page, then “OK”. i'll come back here after."
             Checks.Id.READ_NOTIFS -> "let me read notifications." to "turn on the switch on android's page, then tap “Allow”. i'll come back here after."
             else -> "setting things up." to "i'm turning things on in android's settings. i'll come back here when i'm done."
         }
