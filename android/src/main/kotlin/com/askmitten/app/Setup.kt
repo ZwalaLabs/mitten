@@ -34,7 +34,7 @@ object Setup {
 
     private const val DONE = "setup_done"
     private const val AT = "setup_at"
-    // The step reached in unlockSteps. Never cleared: once Android allowed it, the last step is the only one left.
+    // The step reached in unlockSteps.
     private const val UNLOCK = "setup_unlock"
     // How the steps after screen access go: "self" once Mitten started on them, "hand" from older installs that chose to.
     private const val WAY = "setup_way"
@@ -75,7 +75,7 @@ object Setup {
 
     fun finish(ctx: Context) = prefs(ctx).edit().putBoolean(DONE, true).remove(AT).apply()
 
-    fun reset(ctx: Context) = prefs(ctx).edit().putBoolean(DONE, false).remove(AT).remove(WAY).apply()
+    fun reset(ctx: Context) = prefs(ctx).edit().putBoolean(DONE, false).remove(AT).remove(WAY).remove(UNLOCK).apply()
 
     fun way(ctx: Context): String? = prefs(ctx).getString(WAY, null)
 
@@ -84,6 +84,9 @@ object Setup {
     fun unlockAt(ctx: Context) = prefs(ctx).getInt(UNLOCK, 0)
 
     fun unlock(ctx: Context, i: Int) = prefs(ctx).edit().putInt(UNLOCK, i).apply()
+
+    // Screen access came on, so Android's lock is off for good: if it goes off again, only the last step is left.
+    fun unlocked(ctx: Context) = unlock(ctx, 2)
 
     fun state(ctx: Context, s: Step) = Checks.one(ctx, s.id)?.state ?: Checks.State.UNKNOWN
 
@@ -309,12 +312,14 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
                 }, lp { topMargin = c.dp(Space.s24); marginStart = c.dp(Space.s4) })
             } else {
                 if (!restricted) step.hint?.let { addView(c.note(it)) }
-                // Read before the first trip to Android's settings; after it, the step to do next stays in view instead.
-                if (step.id == Checks.Id.SCREEN && !(restricted && Setup.unlockAt(c) > 0)) {
+                // Read before the first trip to Android's settings; after it, the step to do next comes first.
+                val guideFirst = restricted && Setup.unlockAt(c) > 0
+                if (guideFirst) addView(guide(), lp { topMargin = c.dp(Space.s24) })
+                if (step.id == Checks.Id.SCREEN) {
                     addView(c.note(PRIVACY))
                     usage()?.let { addView(c.note(it)) }
                 }
-                if (restricted) addView(guide(), lp { topMargin = c.dp(Space.s24) })
+                if (restricted && !guideFirst) addView(guide(), lp { topMargin = c.dp(Space.s24) })
             }
             // The guide has the one button that works at each of its steps.
             if (on || !restricted) addView(c.column {

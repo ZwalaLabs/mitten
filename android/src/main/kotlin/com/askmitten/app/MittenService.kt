@@ -564,6 +564,7 @@ class MittenService : AccessibilityService() {
         if (instance === this) return
         instance = this
         watchedSince = System.currentTimeMillis()
+        Setup.unlocked(this)
         // The old instance's onDestroy let the screen sleep; a scheduled run still needs it awake.
         if (Agent.unattended()) awake(true)
         registerReceiver(screenOff, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))

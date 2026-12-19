@@ -59,7 +59,7 @@ fun MittenActivity.unlockSteps(redraw: () -> Unit) = column {
             openList()
         },
         Step("allow it in app info.", "tap ⋮ at the top right, then “Allow restricted settings”. no ⋮ there? $again: it only shows once android has said no.", "open app info") {
-            say("tap ⋮ at the top right, then “Allow restricted settings”. no ⋮? redo step 1.")
+            say("tap ⋮, then “Allow restricted settings”.")
             Checks.openAppInfo(c)
         },
         Step("turn me on.", "tap $app in the list again and turn it on. android will warn that i get full control: tap “Allow”, it's what lets me tap for you. still grey? $again.", "turn on", ::openList),
@@ -77,7 +77,7 @@ fun MittenActivity.unlockSteps(redraw: () -> Unit) = column {
                 addView(text(Type.text16, s.title, if (i == at) Look.ink else Look.soft, if (i == at) Weight.strong else Weight.text))
                 if (i != at) return@column
                 addView(text(Type.text14, s.line, Look.soft))
-                addView(row {
+                addView(column {
                     addView(button(s.button, Btn.PRIMARY, small = true) {
                         Analytics.Funnel.unlock(i + 1)
                         // Saved before leaving: the app may not live through the trip to Android's settings.
@@ -88,7 +88,7 @@ fun MittenActivity.unlockSteps(redraw: () -> Unit) = column {
                         Analytics.Funnel.unlock(0)
                         Setup.unlock(c, 0)
                         redraw()
-                    }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(Space.s8) })
+                    }, lp(WRAP_CONTENT, WRAP_CONTENT))
                 }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = dp(Space.s4) })
             }, lp(0, WRAP_CONTENT, 1f))
         }, lp { bottomMargin = dp(Space.s8) })
