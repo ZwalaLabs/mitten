@@ -1,8 +1,8 @@
 import java.util.Properties
 
 plugins {
-    id("com.android.application") version "8.7.3"
-    id("org.jetbrains.kotlin.android") version "2.1.0"
+    id("com.android.application") version "9.5.3"
+    id("org.jetbrains.kotlin.android") version "2.5.0"
 }
 
 // The release key lives outside the repo: ~/.config/mitten/release.properties (scripts/make-keystore.sh writes it) or
@@ -124,10 +124,10 @@ if (releaseSigning == null && gradle.startParameter.taskNames.any { it.contains(
 }
 
 dependencies {
-    implementation("com.posthog:posthog-android:4.3.0")
+    implementation("com.posthog:posthog-android:4.4.0")
     testImplementation("junit:junit:4.13.2")
     // Android's org.json is a stub in local unit tests; the app itself uses the platform's copy.
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20261213")
 }
 
 
