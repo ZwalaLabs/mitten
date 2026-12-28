@@ -511,12 +511,12 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             "server still passes your words to the AI model and counts how much you use.") + " with it on, we keep what's below."
         val kept = if (!records && counts == null) "nothing: no task records, and no counts of how you use me." else listOfNotNull(
             state,
-            if (!records) null else "during the closed alpha, when you use Mitten's built-in AI, we keep a task record of each task or rule check: what you " +
+            if (!records) null else "during the alpha, when you use Mitten's built-in AI, we keep a task record of each task or rule check: what you " +
                 "asked, the screen and notification text i read, the things you asked me to remember, and what i did. it's stored with Langfuse " +
                 "in the EU and deleted within 90 days. before storing it we hide one-time codes, passwords, card numbers and any number of 4 or " +
                 "more digits. that catches the usual forms, not every one, and everything else stays as i saw it. the AI model still sees the " +
                 "real text, so it can do the task.",
-            counts?.let { if (records) "$it, and they're filed under the same random id as your task records." else "during the closed alpha $it." },
+            counts?.let { if (records) "$it, and they're filed under the same random id as your task records." else "during the alpha $it." },
             if (!records || !Analytics.shared) null else "turn off “share usage stats” in settings and from then on we keep no task records: Mitten's server still " +
                 "passes your words to the AI model and counts how much you use, but stores none of what you asked or what i read. task records " +
                 "already kept stay until they're deleted.",

@@ -33,6 +33,8 @@ jobs:
           # The MIT-licensed cache, not the default proprietary one.
           cache-provider: basic
       - run: ./gradlew --console=plain assembleDebug testDebugUnitTest
+      # Unsigned, as there is no release key here; only this build shrinks and lints what people get.
+      - run: ./gradlew --console=plain assembleRelease
 
   proxy:
     runs-on: ubuntu-latest

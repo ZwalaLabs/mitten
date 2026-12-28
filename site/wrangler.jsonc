@@ -11,13 +11,13 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "404-page",
-    "run_worker_first": ["/api/*", "/dl/*", "/ev/*", "/email"]
+    "run_worker_first": ["/api/*", "/dl/*", "/ev/*", "/email", "/hn/*", "/reddit/*", "/x/*", "/ef/*", "/hn", "/reddit", "/x", "/ef"]
   },
   // Local dev uses a SQLite file under .wrangler/state (pnpm db:migrate:local, pnpm db:signups).
   "d1_databases": [
     { "binding": "DB", "database_name": "askmitten-waitlist", "database_id": "9da38d70-3f61-45a8-a01b-ebe09a560b5f", "migrations_dir": "./migrations" }
   ],
-  // The HN download: APK_KEY names the object in the private bucket; upload a new release, then bump both values.
+  // The early-access download until a release is out on GitHub. APK_KEY names the object in the private bucket.
   "r2_buckets": [{ "binding": "APK", "bucket_name": "askmitten-apk" }],
   "vars": { "APK_KEY": "mitten-0.0.1.apk", "APK_VERSION": "0.0.1" },
   "ratelimits": [

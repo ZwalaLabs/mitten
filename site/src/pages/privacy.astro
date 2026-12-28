@@ -3,7 +3,7 @@ import Base from '../layouts/Base.astro';
 import Mitten from '../components/Mitten.astro';
 ---
 
-<Base title="Mitten: privacy" description="What Mitten keeps about you in the app and on the waitlist, and who sees it.">
+<Base title="Mitten: privacy" description="What Mitten sends and keeps when you share a chat, make a call or ask for a task, who sees it, and how to delete it.">
   <main id="main" class="privacy">
     <article class="card">
       <header class="head">
@@ -21,7 +21,7 @@ import Mitten from '../components/Mitten.astro';
 
         <section>
           <h2>recorded calls.</h2>
-          <p>in app versions that have it, Mitten can write out calls that your phone’s own dialer recorded. if you allow it to find them, it picks up the recording by itself when a call with someone you’ve marked as a client ends. it never opens calls with anyone else, unless you share one with it. the sound goes through our server and OpenRouter to the company that hosts the speech model, which writes out what was said. if the recording is named after a person, that name goes too, so it’s spelled right. we’ve set OpenRouter to use only a host that doesn’t keep the sound or the words, or train on them. once Mitten knows which client it was, the words and that client’s name go the same way to an AI model that lists what’s pending. our server doesn’t keep any of it.</p>
+          <p>from version 0.0.2 on, Mitten can write out calls that your phone’s own dialer recorded. if you allow it to find them, it picks up the recording by itself when a call with someone who has a client page ends. it never opens calls with anyone else, unless you share one with it. the sound goes through our server and OpenRouter to the company that hosts the speech model, which writes out what was said. if the recording is named after a person, that name goes too, so it’s spelled right. we’ve set OpenRouter to use only a host that doesn’t keep the sound or the words, or train on them. once Mitten knows which client it was, the words and that client’s name go the same way to an AI model that lists what’s pending. our server keeps none of it, whether “share usage stats” is on or off.</p>
           <p>Mitten keeps the words on your phone, not the sound. it looks for recorded calls only in your dialer’s recordings folder and never changes them.</p>
         </section>
 
@@ -38,20 +38,28 @@ import Mitten from '../components/Mitten.astro';
 
         <section>
           <h2>chats you share with Mitten.</h2>
-          <p>in app versions that have it, you can share a WhatsApp chat with Mitten. it keeps the whole chat on your phone, without its photos and files, even if you later clear it in WhatsApp. to find what’s pending, its latest messages go through our server and OpenRouter to the company that hosts the AI model when you share the chat, and again when you ask Mitten to look again. they see the real text. we’ve set OpenRouter to use only hosts that don’t store the text or train on it. Mitten asks our server to keep no record of these messages, whether “share usage stats” is on or off.</p>
+          <p>from version 0.0.2 on, you can share a WhatsApp chat with Mitten to make a page for that client. it keeps the whole chat on your phone, without its photos and files, even if you later clear it in WhatsApp. it isn’t backed up or copied to a new phone. to find what’s pending, its latest messages, up to 600, go through our server and OpenRouter to the company that hosts the AI model when you share the chat, when you share it again, and when you ask Mitten to look again. they see the real text. we’ve set OpenRouter to use only hosts that don’t store the text or train on it. our server keeps none of these messages, whether “share usage stats” is on or off.</p>
+          <p>the morning notification about what’s pending is made on your phone, from the pages already there.</p>
         </section>
 
         <section>
           <h2>what we keep.</h2>
-          <p>in app versions from the first public release on, for tasks and rule checks that use Mitten’s built-in AI, we keep a task record with the text of each step: what you asked, the screen and notification text Mitten read, the things you told it to remember, the names of your apps when it looked them up, and what it did. it’s stored with Langfuse in the EU and deleted within 90 days.</p>
+          <p>for tasks and rule checks that use Mitten’s built-in AI, we keep a task record with the text of each step: what you asked, the screen and notification text Mitten read, the things you told it to remember, the names of your apps when it looked them up, and what it did. it’s stored with Langfuse in the EU and deleted within 90 days.</p>
           <p>before storing it we hide one-time codes, passwords, card numbers and any number of 4 or more digits. that catches the usual forms, not every one: a code written out in words, or a password with no label next to it, can get through. everything else stays as Mitten saw it, including names, messages, addresses and emails.</p>
+          <p>chats you share and the words of your calls are never in a task record. but if you ask for a task that opens a chat, the text on that screen is part of that task’s record.</p>
           <p>we also count things like setup steps, tasks run, approvals and crashes, with PostHog in the EU, along with details about your phone, like its model, Android version, language, time zone, screen size and mobile carrier. the counts never include the words of your tasks, messages or screen, and they’re filed under the same random id as your task records.</p>
-          <p>in app versions that have it, you can turn off “share usage stats” in Mitten’s settings. from then on we keep no task records and your phone sends no counts. our server still passes your words to the AI model, and counts how much you use. task records already kept stay until they’re deleted within 90 days.</p>
+          <p>you can turn off “share usage stats” in Mitten’s settings. from then on we keep no task records and your phone sends no counts. our server still passes your words to the AI model, and counts how much you use. task records already kept stay until they’re deleted within 90 days.</p>
+        </section>
+
+        <section>
+          <h2>deleting things.</h2>
+          <p>on a client’s page, “remove” takes away one thing that’s pending or to follow up. to delete the words of a call, tap “not their call” on it, then open it from the people page and tap “forget this call”. there’s no button yet that deletes a whole client’s page. to delete every page, chat and call from your phone, clear Mitten’s storage in your phone’s settings or uninstall it.</p>
+          <p>to have your task records deleted sooner, email <a href="mailto:hi@askmitten.com">hi@askmitten.com</a> with the install id from Mitten’s settings.</p>
         </section>
 
         <section>
           <h2>the waitlist.</h2>
-          <p>we keep your email, and anything you add (what you’d use Mitten for, your phone model, and a social link), plus the country your request came from. we use it only to send your invite, pick who goes first, and help you set up during the alpha. it’s stored with Cloudflare, and nobody else gets it.</p>
+          <p>you don’t need it any more to get Mitten. if you signed up, we keep your email, and anything you add (what you’d use Mitten for, your phone model, and a social link), plus the country your request came from. we use it only to send your invite, pick who goes first, and help you set up during the alpha. it’s stored with Cloudflare, and nobody else gets it.</p>
           <p>want off the waitlist, or want your waitlist details deleted? email <a href="mailto:hi@askmitten.com">hi@askmitten.com</a> or use the link in any email from us. we delete the list 12 months after the alpha ends.</p>
           <p>grievances about Mitten or your data go to <a href="mailto:hi@askmitten.com">hi@askmitten.com</a>. we acknowledge within 12 hours and reply within 24 hours.</p>
         </section>
@@ -59,6 +67,7 @@ import Mitten from '../components/Mitten.astro';
         <section>
           <h2>this site.</h2>
           <p>we use PostHog in the EU, without cookies and without knowing who you are. it sees things like visits, pages, where visits come from, the country you visit from (never your IP address), basic device and browser info, which buttons and links get clicked, and whether the sign-up forms worked. it never gets what you type into a form.</p>
+          <p>the app’s file comes from GitHub, so GitHub sees your IP address when you download it, under its own privacy terms.</p>
         </section>
       </div>
     </article>

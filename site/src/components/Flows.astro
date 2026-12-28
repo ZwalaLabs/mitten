@@ -2,7 +2,7 @@
 import Mitten from './Mitten.astro';
 
 type Flow = {
-  key: 'hands' | 'morning' | 'late' | 'forgot';
+  key: 'client' | 'hands' | 'late' | 'forgot';
   label: string;
   name: string;
   role: string;
@@ -17,6 +17,23 @@ type Flow = {
 };
 
 const flows: Flow[] = [
+  {
+    key: 'client',
+    label: 'Amara’s page',
+    name: 'Priya',
+    role: 'interior designer, Pune',
+    kind: 'a chat shared from WhatsApp',
+    ask: 'open Amara’s chat, tap “Export chat” and pick Mitten',
+    time: '14:05',
+    steps: ['reading your chat', 'looking for what’s pending'],
+    result: 'Amara’s page is ready. pending: send the quote by friday.',
+    apps: 'on Amara’s page',
+    got: [
+      { t: '1 pending', d: 'send the quote by friday', k: 's2' },
+      { t: '1 to follow up', d: 'her room measurements', k: 'end' },
+    ],
+    start: 'in WhatsApp, Priya opens her chat with Amara, a client, taps Export chat and picks Mitten.',
+  },
   {
     key: 'hands',
     label: 'timer + text Mei',
@@ -35,32 +52,18 @@ const flows: Flow[] = [
     start: 'Aisha holds the power button. Mitten is listening. she says: “set a 40 minute timer and text Mei her cake is ready at 4”.',
   },
   {
-    key: 'morning',
-    label: 'focus mix at 8',
-    name: 'Wei Ling',
-    role: 'product lead, Singapore',
-    kind: 'routine · every weekday, 8:00',
-    ask: '“play my focus mix on spotify”',
-    time: '8:00',
-    steps: ['opening Spotify', 'tapping “Search”', 'typing', 'tapping “focus mix”', 'tapping “Play”'],
-    result: 'your focus mix is playing.',
-    apps: 'in Spotify',
-    got: [{ t: 'focus mix playing', d: 'at 8:00', k: 'end' }],
-    start: 'a routine, every weekday · 8:00: “play my focus mix on spotify”. a notice says: Starting your routine in 10 s, with Skip and Start now.',
-  },
-  {
     key: 'late',
-    label: 'reply to Kenji',
+    label: 'pass on a quote',
     name: 'Tomás',
     role: 'sales, Mexico City',
     kind: 'rule',
-    ask: '“when Kenji asks where i am on telegram, reply ‘on my way’”',
+    ask: '“when Kenji asks for a quote on telegram, tell Zanele”',
     time: '7:02',
-    steps: ['opening Telegram', 'tapping “Kenji”', 'typing', 'tapping “Send”'],
-    result: "told Kenji you’re on your way.",
+    steps: ['opening Telegram', 'tapping “Zanele”', 'typing', 'tapping “Send”'],
+    result: 'told Zanele that Kenji wants a quote.',
     apps: 'in Telegram',
-    got: [{ t: 'Kenji told', d: '“on my way”', k: 'end' }],
-    start: 'a Telegram notification from Kenji, his client: “here! where are you?”, tagged from Kenji · asking where you are. the rule: when Kenji asks where i am on telegram, reply “on my way”.',
+    got: [{ t: 'Zanele told', d: '“Kenji wants a quote today”', k: 'end' }],
+    start: 'a Telegram notification from Kenji, his client: “can i get a quote today?”, tagged from Kenji · asking for a quote. the rule: when Kenji asks for a quote on telegram, tell Zanele, who works with Tomás.',
   },
   {
     key: 'forgot',
@@ -138,7 +141,7 @@ const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8"
       ))}
 
       <div class="fl-stage">
-        <div class="fl-phone" aria-hidden="true" data-flow="hands" data-phase="done">
+        <div class="fl-phone" aria-hidden="true" data-flow={flows[0].key} data-phase="done">
           <span class="fl-power"></span>
           <span class="fl-vol"></span>
           <div class="fl-screen">
@@ -167,18 +170,13 @@ const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8"
                   </div>
                 )}
 
-                {f.key === 'morning' && (
-                  <>
-                    <div class="fl-card fl-echo" data-k="a">
-                      <p class="fl-when"><Fragment set:html={clock} />every weekday · 8:00</p>
-                      <p class="fl-quote">“play my focus mix on spotify”</p>
-                    </div>
-                    <div class="fl-card fl-note" data-k="b">
-                      <p class="fl-nh"><Mitten mood="idle" size="1.35em" />Mitten · now</p>
-                      <p class="fl-nt">Starting your routine in 10 s</p>
-                      <p class="fl-acts"><span>Skip</span><span>Start now</span></p>
-                    </div>
-                  </>
+                {f.key === 'client' && (
+                  <div class="fl-card fl-note fl-ctx" data-k="a">
+                    <p class="fl-nh">WhatsApp · Amara</p>
+                    <p class="fl-nb">you: i’ll send the quote by friday</p>
+                    <p class="fl-nb">Amara: great, i’ll measure the room</p>
+                    <span class="fl-tag" data-k="b">Export chat · Mitten</span>
+                  </div>
                 )}
 
                 {f.key === 'late' && (
@@ -186,12 +184,12 @@ const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8"
                     <div class="fl-card fl-note fl-ctx" data-k="a">
                       <p class="fl-nh"><span class="fl-tg"><svg viewBox="0 0 24 24"><path d="M5 11.6 18.2 6.5c.6-.2 1.1.1.9.9l-2.2 10.5c-.2.7-.6.9-1.2.6l-3.3-2.5-1.6 1.6c-.2.2-.4.3-.7.3l.2-3.4 6.2-5.6c.3-.2-.1-.4-.4-.2l-7.7 4.8-3.3-1c-.7-.2-.7-.7.1-1Z"></path></svg></span>Telegram · now</p>
                       <p class="fl-nt">Kenji</p>
-                      <p class="fl-nb">here! where are you?</p>
-                      <span class="fl-tag" data-k="b">from Kenji · asking where you are</span>
+                      <p class="fl-nb">can i get a quote today?</p>
+                      <span class="fl-tag" data-k="b">from Kenji · asking for a quote</span>
                     </div>
                     <p class="fl-rule fl-echo" data-k="c">
                       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5v5A2.5 2.5 0 0 0 5.5 10H13m-3-3 3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
-                      <span>when Kenji asks where i am on telegram, reply “on my way”</span>
+                      <span>when Kenji asks for a quote on telegram, tell Zanele</span>
                     </p>
                   </>
                 )}
@@ -468,8 +466,6 @@ const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8"
   .fp-lines { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; opacity: 0.85; }
 
   [data-k] { transition: opacity var(--base), transform var(--slow) var(--ease-out); }
-  .fl-run[data-flow='morning'] .fl-note { max-height: 8em; transition: max-height var(--slow) var(--ease-out), margin var(--slow) var(--ease-out), padding var(--slow) var(--ease-out), opacity var(--base), transform var(--slow) var(--ease-out); }
-  .fl-phone:not([data-phase='start']) .fl-run[data-flow='morning'] .fl-note[data-on] { max-height: 0; margin-top: -0.6em; padding-block: 0; opacity: 0; overflow: hidden; }
   .fl-phone[data-anim] [data-k]:not([data-on], .fp-fill, .fl-ripple) { opacity: 0; transform: translateY(0.5em); }
   .fl-phone[data-anim] .fp-fill:not([data-on]) { stroke-dashoffset: 100; }
   @media (prefers-reduced-motion: no-preference) {
@@ -599,8 +595,8 @@ const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8"
   const IN = 800;
   const OUT = 400;
   const plans: Record<string, [number, string][]> = {
+    client: [[200, 'a'], [1100, 'b'], [1200, 'in'], [2300, 'work']],
     hands: [[150, 'a'], [500, 'in'], [650, 'b'], [2100, 'work']],
-    morning: [[150, 'a'], [300, 'b'], [500, 'in'], [2100, 'work']],
     late: [[200, 'a'], [1000, 'b'], [1100, 'in'], [1500, 'c'], [2500, 'work']],
     forgot: [[300, 'a'], [1500, 'tap'], [1600, 'in'], [1750, 'u'], [1950, 'fp'], [3100, 'work']],
   };
