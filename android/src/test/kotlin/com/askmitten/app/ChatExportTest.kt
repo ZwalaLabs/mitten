@@ -125,6 +125,49 @@ class ChatExportTest {
     }
 
     @Test
+    fun namesThatLookAlikeNeverSwapTheSides() {
+        val two = "1/12/26, 10:00 - Mohammed: price?\n1/12/26, 10:01 - Mohammed 🏠: 5000"
+        val title = "WhatsApp Chat with Mohammed.txt"
+        listOf(null, "Mohammed 🏠", "Kenji").forEach { assertEquals(listOf("them", "me"), sides(chat(two, title, india, me = it))) }
+        assertEquals(listOf("me", "them"), sides(chat(two, "WhatsApp Chat with MOHAMMED.txt", india, me = "Mohammed")))
+        assertEquals(ChatExport.Read.Unsure, read(two, "WhatsApp Chat with MOHAMMED.txt", india))
+        assertEquals(ChatExport.Read.Unsure, read("1/12/26, 10:00 - Mohammed: price?\n1/12/26, 10:01 - Mohammed: 5000", title, india, me = "Mohammed"))
+        val khans = "1/12/26, 10:00 - Aisha Khan: hi\n1/12/26, 10:01 - Khan: hello"
+        assertEquals(listOf("them", "me"), sides(chat(khans, "Chat de WhatsApp con Aisha Khan.txt", india)))
+        assertEquals(ChatExport.Read.Unsure, read("1/12/26, 10:00 - Aisha: hi\n1/12/26, 10:01 - Kenji: hello", "Aisha y Kenji.txt", india))
+    }
+
+    @Test
+    fun sharingAgainLosesAndDoublesNothing() {
+        fun l(minute: Int, text: String, mark: ChatMark? = null) = ChatLine(minute * 60_000L, false, text, mark)
+        val (a, b, c, d) = listOf(l(1, "a"), l(2, "b"), l(2, "c"), l(3, "d"))
+        val kept = listOf(a, b, c, d)
+        fun same(shared: List<ChatLine>, all: List<ChatLine>) = assertEquals(all, ChatExport.merge(kept, shared).also { assertEquals(it, ChatExport.merge(it, shared)) })
+        same(kept + l(4, "e"), kept + l(4, "e"))
+        same(listOf(l(9, "e")), kept + l(9, "e"))
+        same(listOf(a, b), kept)
+        same(listOf(l(0, "z"), a), listOf(l(0, "z")) + kept)
+        same(listOf(c, d), kept)
+        same(listOf(a, l(9, "e")), kept + l(9, "e"))
+        same(listOf(l(2, "c2", ChatMark.EDITED), d), listOf(a, b, l(2, "c2", ChatMark.EDITED), d))
+        same(listOf(a, l(2, "", ChatMark.DELETED), c, d), listOf(a, l(2, "", ChatMark.DELETED), c, d))
+        same(listOf(l(3, "d2", ChatMark.EDITED), l(3, "e")), listOf(a, b, c, l(3, "d2", ChatMark.EDITED), l(3, "e")))
+        same(listOf(l(3, "e"), l(4, "f")), kept + l(3, "e") + l(4, "f"))
+        val redated = kept.map { it.copy(at = it.at + 86_400_000L * 30) }
+        same(redated, redated)
+    }
+
+    @Test
+    fun onlyTheClientsOwnWordsTellWhoseChatItIs() {
+        val offer = ChatLine(0, true, "20% off today")
+        val hers = ChatLine(60_000, false, "is it new?")
+        val another = ChatLine(120_000, false, "do you deliver?")
+        assertEquals(false, ChatExport.shares(listOf(offer, hers), listOf(offer, another)))
+        assertEquals(true, ChatExport.shares(listOf(offer, hers), listOf(hers, another)))
+        assertEquals(true, ChatExport.shares(listOf(offer), listOf(offer, hers)))
+    }
+
+    @Test
     fun aFileNamedInAnotherLanguageKeepsItsTitleOnceTheClientAnswers() {
         val title = "Chat de WhatsApp con Lucía Fernández.txt"
         val mine = "1/12/26, 10:00 - Tomás: hola, le mando el precio"

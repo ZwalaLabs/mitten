@@ -36,28 +36,36 @@ object ChatExport {
     // Direction marks WhatsApp puts around names, dates and placeholders; they hide a match and show nothing.
     private val MARKS = Regex("[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\ufeff]")
     // \p{Nd}, not \d: Arabic phones write ٢٩/١٢/٢٠٢٦, and \d means different things on Android and in unit tests. Android also reads "[:" as a named class.
-    private val HEADER = Regex("""(\p{Nd}{1,4})([./-]) ?(\p{Nd}{1,2})\2 ?(\p{Nd}{1,4})([^\p{Nd}]{1,16})(\p{Nd}{1,2})[.:](\p{Nd}{2})([^\p{Nd}:\-–]{0,16}) [-–] (.*)""")
+    // Dots match everything: text pasted from a note or a PDF can hold U+2028, which isn't a new line here.
+    private val HEADER = Regex("""(\p{Nd}{1,4})([./-]) ?(\p{Nd}{1,2})\2 ?(\p{Nd}{1,4})([^\p{Nd}]{1,16})(\p{Nd}{1,2})[.:](\p{Nd}{2})([^\p{Nd}:\-–]{0,16}) [-–] (.*)""", RegexOption.DOT_MATCHES_ALL)
     private val TITLE = Regex("WhatsApp Chat (?:with|-) (.+)", RegexOption.IGNORE_CASE)
     private val FILE = Regex("""(.+\.\w{2,5}) \(file attached\)""")
     private val FILLER = Regex("""[\p{Z}\p{P}\p{C}]""")
     // WhatsApp's language can differ from the phone's. Read only when the phone's own words don't fit: it takes 3 to 4 seconds on an old phone.
     private val CLOCKS by lazy { Locale.getISOLanguages().flatMap { clock(Locale(it)).toList() }.toMap() }
+    private const val HOUR_MS = 3_600_000L
     private const val EDITED = "<This message was edited>"
     private val DELETED = setOf("This message was deleted", "You deleted this message")
 
     // titles: every name the file came with, best first. me: the user's name in an earlier chat.
     fun read(text: String, titles: List<String>, me: String?, locale: Locale, zone: ZoneId = ZoneId.systemDefault()): Read {
         val raw = split(text, locale)
-        val named = titles.map { it.replace(MARKS, "").replace(Regex("(?i)\\.(txt|zip)$"), "").replace(Regex(" ?\\(\\d+\\)$"), "").trim() }.filter { it.isNotEmpty() }
-        val name = named.firstNotNullOfOrNull { TITLE.matchEntire(it)?.groupValues?.get(1) }
-        val titled = name ?: named.firstOrNull().orEmpty()
+        // "(2)" is a second download, or the end of the name the contact is saved under, so the whole name goes first.
+        val named = titles.map { it.replace(MARKS, "").replace(Regex("(?i)\\.(txt|zip)$"), "").trim() }.flatMap { listOf(it, uncopied(it)) }.filter { it.isNotEmpty() }.distinct()
+        val given = named.mapNotNull { TITLE.matchEntire(it)?.groupValues?.get(1) }
+        val titled = uncopied(given.firstOrNull() ?: named.firstOrNull().orEmpty())
         val people = raw.mapNotNull { it.who }.distinct()
         if (people.isEmpty()) return Read.NotAChat
         // "Arjun created group “Site visit”", in any language: only a group's own lines put its name in quotes.
         val made = Regex("[\"“”„«「]" + Regex.escape(titled) + "[\"“”»」]")
         if (people.size > 2 || raw.any { it.who == null && made.containsMatchIn(it.text) }) return Read.Group
-        val them = people.filter { if (name != null) same(it, name) else named.any { n -> Contacts.fits(it, n) } }.maxByOrNull { it.length }
-        if (them == null && (me == null || people.singleOrNull() != me || titled.isEmpty())) return Read.Unsure
+        val name = given.firstOrNull { n -> people.any { same(it, n) } } ?: given.firstOrNull()
+        val fit = people.filter { if (name != null) same(it, name) else named.any { n -> Contacts.fits(it, n) } }
+        val left = fit - setOfNotNull(me)
+        val exact = left.filter { if (name != null) it == name else named.any { n -> it in n } }
+        // "Khan" is in "Chat con Aisha Khan" too, but only Aisha Khan can be who it names.
+        val them = exact.firstOrNull { e -> exact.all { it in e } } ?: left.singleOrNull()
+        if (them == null && (fit.isNotEmpty() || me == null || people.singleOrNull() != me || titled.isEmpty())) return Read.Unsure
         val monthFirst = monthFirst(raw.map { it.stamp }, locale)
         val lines = raw.mapNotNull { r ->
             val who = r.who ?: return@mapNotNull null
@@ -69,6 +77,34 @@ object ChatExport {
 
     // A file name can't hold every character a contact's name can, so punctuation doesn't count.
     private fun same(a: String, b: String) = a == b || a.filter { it.isLetterOrDigit() }.let { it.isNotEmpty() && it.equals(b.filter { c -> c.isLetterOrDigit() }, ignoreCase = true) }
+
+    private fun uncopied(name: String) = name.replace(Regex(" ?\\(\\d+\\)$"), "").trim()
+
+    // Everything kept, brought up to date by the file: a cleared chat, disappearing messages or WhatsApp's export limit leave gaps in it.
+    fun merge(kept: List<ChatLine>, shared: List<ChatLine>): List<ChatLine> {
+        // The same messages at other dates: with no day above 12 yet, the first file may have been read month first.
+        if (shared.size >= kept.size && kept.indices.all { i -> kept[i].copy(at = shared[i].at) == shared[i] && (kept[i].at - shared[i].at) % HOUR_MS == 0L }) return shared
+        // The one that ends later knows of edits and deletions the other doesn't.
+        val (old, new) = if (shared.last().at < kept.last().at) shared to kept else kept to shared
+        val there = new.groupBy { it.at }
+        val missing = old.groupBy { it.at }.flatMap { (at, those) ->
+            val now = there[at] ?: return@flatMap those
+            // Times are whole minutes. An edited message is new under the same minute, and a file cut inside a minute lacks its first ones.
+            val gone = those.toMutableList().apply { now.forEach { remove(it) } }
+            val changed = now.toMutableList().apply { those.forEach { remove(it) } }
+            // Where one ends and the other starts, a message may also be new.
+            if (at == old.last().at && at == new.first().at) changed.removeAll { it.mark == null }
+            gone.take((gone.size - changed.size).coerceAtLeast(0))
+        }
+        return if (missing.isEmpty()) new else (missing + new).sortedBy { it.at }
+    }
+
+    // One offer goes out to many clients in the same minute, so once a client has written, only their own messages tell whose chat it is.
+    fun shares(kept: List<ChatLine>, shared: List<ChatLine>): Boolean {
+        val silent = kept.all { it.mine } || shared.all { it.mine }
+        val seen = kept.toSet()
+        return shared.any { (silent || !it.mine) && it in seen }
+    }
 
     private fun split(text: String, locale: Locale): List<Raw> {
         val clock = clock(locale)

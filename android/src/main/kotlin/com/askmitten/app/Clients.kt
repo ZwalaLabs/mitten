@@ -65,7 +65,7 @@ object Clients {
                 when (r) {
                     is ChatExport.Read.Chat -> put(ctx, r)
                     ChatExport.Read.Group -> Agent.pageNotice(ctx, null, "That's a group chat", "I only make pages for one person at a time. Export your chat with that person instead.")
-                    ChatExport.Read.Unsure -> Agent.pageNotice(ctx, null, "I couldn't tell who wrote what", "It may be a group, a renamed file, or a chat only one of you has written in. Export a chat with one person where you've both written.")
+                    ChatExport.Read.Unsure -> Agent.pageNotice(ctx, null, "I couldn't tell who wrote what", "It may be a group, a renamed file, or a chat only one of you has written in. Export a chat with one person where you've both written. If they have the same name as you, save them under a fuller one first.")
                     else -> Agent.pageNotice(ctx, null, "I found no chat in that", "In WhatsApp, open the person's chat, tap Export chat and pick me.")
                 }
             }.onFailure {
@@ -114,26 +114,49 @@ object Clients {
         }
     }
 
-    // An export is the whole chat, so it replaces what was kept.
     private fun put(ctx: Context, chat: ChatExport.Read.Chat) {
-        // Until a client has written, a file named in another language names their page after the whole title.
-        val old = list(ctx).let { all -> all.firstOrNull { it.name == chat.name } ?: all.firstOrNull { it.theirs == null && it.name == chat.titled } }
+        val called = plain(chat.name)
+        val who = (Contacts.pick(ctx, called) as? Contacts.Pick.One)?.n?.takeIf { it.id > 0 && (Contacts.isNumber(called) || it.name.trim().equals(called, ignoreCase = true)) }
+        val saved = if (Contacts.isNumber(called)) emptyList() else Contacts.exactly(ctx, called)
+        val contact = who?.id ?: saved.map { it.id }.distinct().singleOrNull()
+        val old = page(ctx, chat, contact, saved)
         chat.me?.let { Prefs.setExportName(ctx, it) }
         val id = old?.id ?: UUID.randomUUID().toString().take(8)
-        val seen = if (old == null) emptySet() else lines(ctx, id).toSet()
-        val last = chat.lines.last()
-        val who = (Contacts.pick(ctx, chat.name) as? Contacts.Pick.One)?.n?.takeIf { it.id > 0 && (Contacts.isNumber(chat.name) || it.name.trim().equals(chat.name, ignoreCase = true)) }
-        val client = Client(id, chat.name, who?.id, who?.number.orEmpty(), last.at, chat.lines.lastOrNull { !it.mine }?.at, chat.lines.lastOrNull { it.mine }?.at, last)
-        write(ctx, "client-$id.json", JSONArray(chat.lines.map(::json)))
+        val kept = if (old == null) emptyList() else lines(ctx, id)
+        val lines = ChatExport.merge(kept, chat.lines)
+        val last = lines.last()
+        // An older export may still go by the number the client had no name for.
+        val name = if (old != null && chat.lines.last().at < old.upTo) old.name else chat.name
+        val client = Client(id, name, contact, who?.number.orEmpty(), last.at, lines.lastOrNull { !it.mine }?.at, lines.lastOrNull { it.mine }?.at, last)
+        write(ctx, "client-$id.json", JSONArray(lines.map(::json)))
         val all = (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo }
         write(ctx, FILE, JSONArray(all.map(::json)))
         synchronized(this) { cache = all }
-        val new = chat.lines.count { it !in seen }
-        Log.i("mitten", "client page kept: ${chat.lines.size} messages, $new new, contact ${if (who != null) "linked" else "not linked"}")
+        val seen = kept.toSet()
+        val new = lines.count { it !in seen }
+        Log.i("mitten", "client page kept: ${lines.size} messages, $new new, contact ${if (contact != null) "linked" else "not linked"}")
         val upTo = "From your chat up to ${Wording.at(ctx, last.at)}."
-        if (old == null) Agent.pageNotice(ctx, id, "${chat.name}'s page is ready", upTo)
-        else Agent.pageNotice(ctx, id, "${chat.name}'s page is up to date", (if (new == 1) "1 new message. " else if (new > 0) "$new new messages. " else "Nothing new. ") + upTo)
+        if (old == null) Agent.pageNotice(ctx, id, "$name's page is ready", upTo)
+        else Agent.pageNotice(ctx, id, "$name's page is up to date", (if (new == 1) "1 new message. " else if (new > 0) "$new new messages. " else "Nothing new. ") + upTo)
     }
+
+    // The page this chat belongs on, or null for a new one: two people can have one name, and one person can be renamed.
+    private fun page(ctx: Context, chat: ChatExport.Read.Chat, contact: Long?, saved: List<Contacts.Number>): Client? {
+        val all = list(ctx)
+        // Until a client has written, a file named in another language names their page after the whole title.
+        val named = all.filter { it.name == chat.name }.ifEmpty { all.filter { it.theirs == null && it.name == chat.titled } }
+        named.firstOrNull { ChatExport.shares(lines(ctx, it.id), chat.lines) }?.let { return it }
+        if (contact != null) {
+            val iso = Contacts.country(ctx)
+            val numbers = saved.map { Contacts.e164(it.number, iso) }
+            (all.firstOrNull { it.contact == contact } ?: all.firstOrNull { p -> plain(p.name).let { Contacts.isNumber(it) && Contacts.e164(it, iso) in numbers } })?.let { return it }
+        } else if (saved.isNotEmpty()) return null
+        // Nothing in common: a cleared chat goes on after the kept one ended, and another person's rarely does.
+        return named.singleOrNull()?.takeIf { Contacts.isNumber(plain(chat.name)) || (contact == null || it.contact == null) && chat.lines.first().at >= it.upTo }
+    }
+
+    // WhatsApp writes an unsaved number with spaces and hyphens that don't break.
+    private fun plain(name: String) = name.replace(Regex("\\p{Z}"), " ").replace('\u2011', '-')
 
     private fun load(ctx: Context): List<Client> = cache ?: read(ctx, FILE, ::client).also { cache = it }
 

@@ -54,6 +54,9 @@ object Contacts {
         return Pick.One(one, part, sounded = !latin(w) && !fits(w, one.name))
     }
 
+    // Every number saved under exactly this name, whoever holds it.
+    fun exactly(ctx: Context, name: String) = rows(ctx, Phone.CONTENT_URI) { it.trim().equals(name.trim(), ignoreCase = true) }
+
     // Scripts written without spaces (田中 in 田中太郎) fit anywhere in the name; any other script only by whole words.
     fun fits(given: String, name: String) = key(given) == key(name) || unspaced(given) && key(given).isNotEmpty() && key(name).contains(key(given)) ||
         words(given).let { g -> g.isNotEmpty() && g.all { it in words(name) } }
