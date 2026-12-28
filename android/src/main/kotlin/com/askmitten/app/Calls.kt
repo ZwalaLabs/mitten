@@ -92,6 +92,8 @@ object Calls {
                 val (answer, trouble) = sent
                 if (answer == null) return trouble
                 call = call.copy(parts = call.parts.toMutableList().also { it[i] = CallPart(p.start, said(answer, p.start)) })
+                // Ringing nobody answered, or a muted line.
+                if (call.whole && call.said.isEmpty()) return EMPTY.also { forget(ctx, id) }
                 save(ctx, call)
             }
             then(call)

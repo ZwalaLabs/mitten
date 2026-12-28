@@ -83,7 +83,7 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
         drawn = key
         view.removeAllViews()
         asks.removeAllViews()
-        calls.filter { it.answer != null && it.me == null }.forEach { call ->
+        calls.filter(CallNotes::asks).forEach { call ->
             asks.addView(app.card().apply {
                 setPadding(app.dp(Space.s16), app.dp(Space.s16), app.dp(Space.s16), app.dp(Space.s12))
                 addView(which(call))

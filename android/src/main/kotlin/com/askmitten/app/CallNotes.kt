@@ -81,6 +81,12 @@ object CallNotes {
         if (client != null) start(ctx, id)
     }
 
+    // Whether knowing who is who would put anything on the page.
+    fun asks(call: Call) = call.me == null && found(call)
+
+    // Whether the answer holds an item, whoever is who.
+    fun found(call: Call) = call.answer?.let { a -> listOf(emptySet(), call.speakers.toSet()).any { !ClientNotes.read(a, lines(call, it)).isNullOrEmpty() } } == true
+
     // Nothing until it is known who is who, as every item takes a side.
     fun notes(call: Call): List<ClientNote> {
         val me = call.me ?: return emptyList()
