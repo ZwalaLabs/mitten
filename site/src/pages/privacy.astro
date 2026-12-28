@@ -16,7 +16,13 @@ import Mitten from '../components/Mitten.astro';
       <div class="body">
         <section>
           <h2>Mitten doesn’t record audio.</h2>
-          <p>your phone’s voice typing, which is Google’s on most phones, turns what you say into text under its own privacy terms. Mitten only gets that text, and never records, keeps or sends audio.</p>
+          <p>your phone’s voice typing, which is Google’s on most phones, turns what you say into text under its own privacy terms. Mitten only gets that text, and never records audio itself.</p>
+        </section>
+
+        <section>
+          <h2>recorded calls.</h2>
+          <p>in app versions that have it, Mitten can write out calls that your phone’s own dialer recorded. if you allow it to find them, it picks up the recording by itself when a call with someone you’ve marked as a client ends. it never opens calls with anyone else, unless you share one with it. the sound goes through our server and OpenRouter to the company that hosts the speech model, which writes out what was said. if the recording is named after a person, that name goes too, so it’s spelled right. we’ve set OpenRouter to use only a host that doesn’t keep the sound or the words, or train on them. our server doesn’t keep them either.</p>
+          <p>Mitten keeps the words on your phone, not the sound. it looks for recorded calls only in your dialer’s recordings folder and never changes them.</p>
         </section>
 
         <section>

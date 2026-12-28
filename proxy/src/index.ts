@@ -191,8 +191,8 @@ export async function chat(
 	const body = new TextEncoder().encode(JSON.stringify(cacheMarks(shaped.body)));
 	const amount = holdFor(body.byteLength, outTokens(model, maxTokens), inPerM, outPerM);
 
-	// Everything from the first hold to the last charge runs under waitUntil, so a client that hangs up at any point
-	// can't cancel the work that settles its holds; holds also expire on their own (meter.ts).
+	// Everything from the first hold to the last charge runs under waitUntil, so a client that hangs up leaves 30 seconds
+	// for the work that settles its holds; one still unsettled later counts as spent (meter.ts).
 	let respond!: (r: Response) => void;
 	const response = new Promise<Response>((ok) => (respond = ok));
 	ctx.waitUntil(
@@ -772,8 +772,10 @@ const AUDIO_FORMATS = ["m4a", "mp3", "wav", "aac", "flac", "ogg", "webm"];
 const MAX_AUDIO_BODY = 8 * 1024 * 1024;
 // OpenRouter's upstream gives up after 60 seconds; the rest is for the upload.
 const TRANSCRIBE_DEADLINE_MS = 75_000;
-// Seven minutes at $0.00007 a second with terms (December 2026), about the most audio those 60 seconds cover.
+// Held for each 1.6 MB of base64 begun: seven minutes at $0.00007 a second with terms (December 2026), the length of that much
+// sound at 24 kbit/s. Its real length isn't known before the answer.
 export const TRANSCRIBE_HOLD = 0.03;
+const HOLD_CHARS = 1.6 * 1024 * 1024;
 const MAX_TERMS = 100;
 
 type Heard = {
@@ -785,14 +787,15 @@ type Heard = {
 export type Said = { start: number; end: number; speaker: number; text: string };
 
 // ElevenLabs refuses the whole request over one term with these characters, over 50 characters or over 5 words, and a
-// contact's name can be anything.
+// contact's name can be anything. It doesn't say what splits words, so anything but a letter, mark or digit does here.
 const term = (t: string) =>
-	t
-		.replace(/[<>{}[\]\\]/g, " ")
+	(
+		t
+			.replace(/[<>{}[\]\\]/g, " ")
+			.replace(/\s+/g, " ")
+			.match(/^[^\p{L}\p{M}\p{N}]*(?:[\p{L}\p{M}\p{N}]+[^\p{L}\p{M}\p{N}]*){0,5}/u)?.[0] ?? ""
+	)
 		.trim()
-		.split(/\s+/)
-		.slice(0, 5)
-		.join(" ")
 		.slice(0, 50)
 		.trim();
 
@@ -856,7 +859,7 @@ export async function transcribe(
 	)
 		return fail(400, "bad_request", `terms must be a list of at most ${MAX_TERMS} texts.`);
 	const keyterms = terms.map(term).filter(Boolean);
-	const body = new TextEncoder().encode(
+	const body = (keyterms: string[]) =>
 		JSON.stringify({
 			model: TRANSCRIBE_MODEL,
 			input_audio: { data: audio, format },
@@ -871,10 +874,12 @@ export async function transcribe(
 				data_collection: "deny",
 				options: { elevenlabs: { num_speakers: 2, tag_audio_events: false } },
 			},
-		}),
-	);
+		});
 
-	// Charged before it answers, under waitUntil, so a client that hangs up can't leave its holds unsettled.
+	const amount = TRANSCRIBE_HOLD * Math.ceil(audio.length / HOLD_CHARS);
+
+	// Charged before it answers. This can outlast the 30 seconds waitUntil gives once a client hangs up; its holds then count as
+	// spent (meter.ts).
 	const work = (async () => {
 		const holds: [string, Hold][] = [];
 		let cost = 0;
@@ -882,13 +887,13 @@ export async function transcribe(
 		let seconds: number | undefined;
 		try {
 			const cap = num(env.DAILY_CAP_USD, 0.5);
-			const mine = await meter.allow(id, cap, TRANSCRIBE_HOLD);
+			const mine = await meter.allow(id, cap, amount);
 			if (!mine.ok) {
 				status = 429;
 				return limit("daily_limit", mine.resetsAt);
 			}
 			holds.push([id, mine.hold]);
-			const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), TRANSCRIBE_HOLD);
+			const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
 			if (!all.ok) {
 				status = 429;
 				return limit("global_limit", all.resetsAt);
@@ -897,17 +902,24 @@ export async function transcribe(
 			const deadline = AbortSignal.timeout(TRANSCRIBE_DEADLINE_MS);
 			let heard: Heard;
 			try {
-				const up = await fetch(`${env.UPSTREAM_URL}/audio/transcriptions`, {
-					method: "POST",
-					headers: {
-						Authorization: `Bearer ${env.OPENROUTER_KEY}`,
-						"Content-Type": "application/json",
-						"HTTP-Referer": "https://askmitten.com",
-						"X-Title": "Mitten",
-					},
-					body,
-					signal: deadline,
-				});
+				const post = (keyterms: string[]) =>
+					fetch(`${env.UPSTREAM_URL}/audio/transcriptions`, {
+						method: "POST",
+						headers: {
+							Authorization: `Bearer ${env.OPENROUTER_KEY}`,
+							"Content-Type": "application/json",
+							"HTTP-Referer": "https://askmitten.com",
+							"X-Title": "Mitten",
+						},
+						body: body(keyterms),
+						signal: deadline,
+					});
+				let up = await post(keyterms);
+				// Terms only help with names, so one it still refuses must not cost the call.
+				if (up.status === 400 && keyterms.length) {
+					await up.body?.cancel();
+					up = await post([]);
+				}
 				status = up.status;
 				if (!up.ok) {
 					await up.body?.cancel();
@@ -931,12 +943,12 @@ export async function transcribe(
 						`Writing out the recording failed (HTTP ${up.status}).`,
 					);
 				}
-				cost = TRANSCRIBE_HOLD;
+				cost = amount;
 				heard = await up.json();
 			} catch {
 				if (deadline.aborted) {
 					// Cut off by the deadline, the request may still be billed.
-					cost = TRANSCRIBE_HOLD;
+					cost = amount;
 					status = 504;
 					return fail(504, "too_slow", "Writing out the recording took too long.");
 				}

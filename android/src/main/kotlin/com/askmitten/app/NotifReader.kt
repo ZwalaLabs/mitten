@@ -83,7 +83,40 @@ class NotifReader : NotificationListenerService() {
         private fun call(sbn: StatusBarNotification, on: Boolean) = synchronized(calls) {
             // A missed call keeps the category but is neither ongoing nor full-screen, and must not count as a call.
             val n = sbn.notification
-            if (on && n.category == Notification.CATEGORY_CALL && (sbn.isOngoing || n.fullScreenIntent != null)) calls[sbn.key] = sbn else calls.remove(sbn.key)
+            if (on && n.category == Notification.CATEGORY_CALL && (sbn.isOngoing || n.fullScreenIntent != null)) {
+                calls[sbn.key] = sbn
+                main.removeCallbacks(ended)
+                // After a restart of this app mid-call the post time is only the latest update's.
+                val at = if (n.`when` > 0) minOf(n.`when`, sbn.postTime) else sbn.postTime
+                callAt = if (callOn) minOf(callAt, at) else at
+                callOn = true
+                // Google's Phone app titles a call it is still placing with its own name.
+                words(n).first.takeIf { it.isNotEmpty() && it != reader?.appLabel(sbn.packageName) }?.let { callWith += it }
+            } else calls.remove(sbn.key)
+            settle()
+        }
+
+        // When the call going on now, or the last one, began.
+        @Volatile
+        var callAt = 0L
+            private set
+        private var callOn = false
+        private val callWith = LinkedHashSet<String>()
+
+        // A dialer takes its ringing notification down before it puts up the one of the answered call.
+        private const val SETTLE_MS = 1_500L
+
+        private fun settle() {
+            if (callOn && calls.isEmpty() && !main.hasCallbacks(ended)) main.postDelayed(ended, SETTLE_MS)
+        }
+
+        private val ended = Runnable {
+            val ctx = reader?.applicationContext
+            val who = synchronized(calls) {
+                callOn = false
+                callWith.toList().also { callWith.clear() }
+            }
+            if (ctx != null) Recordings.callEnded(ctx, callAt, System.currentTimeMillis() - SETTLE_MS, who.singleOrNull())
         }
 
         // Notification.EXTRA_CALL_TYPE, CallStyle.CALL_TYPE_ONGOING and EXTRA_ANSWER_INTENT, by value, as the constants are newer than the Android 10 test build's minSdk.
@@ -298,6 +331,8 @@ class NotifReader : NotificationListenerService() {
         reader = this
         synchronized(calls) { calls.clear() }
         runCatching { activeNotifications }.getOrNull()?.sortedBy { it.postTime }?.forEach { call(it, true); remember(it) }
+        // A call can end while Android has the listener disconnected.
+        synchronized(calls) { settle() }
         Setup.handBack(this, Checks.Id.READ_NOTIFS)
     }
 

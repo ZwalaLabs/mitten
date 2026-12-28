@@ -17,7 +17,8 @@ export type Hold = { id: string; day: string };
 export type Session = { id: string; hardCap: number };
 export type Verdict = { ok: true; hold: Hold } | { ok: false; spent: number; resetsAt: string };
 
-// A hold nobody settles (a crashed or cancelled request) stops counting after this; a model call ends well within it.
+// A hold nobody settles counts as spent after this; a model call ends well within it. Cloudflare cancels a request 30 seconds
+// after its client hangs up, waitUntil or not, and the upstream may bill it all the same.
 export const HOLD_TTL_MS = 5 * 60_000;
 
 export const today = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
@@ -44,8 +45,11 @@ export class MeterObject extends DurableObject {
 		if (!d || d.day !== today(now)) return { day: today(now), spent: 0, holds: {}, sessions: [] };
 		d.holds ??= {};
 		d.sessions ??= [];
-		for (const [id, [, at]] of Object.entries(d.holds))
-			if (now - at > HOLD_TTL_MS) delete d.holds[id];
+		for (const [id, [amount, at]] of Object.entries(d.holds))
+			if (now - at > HOLD_TTL_MS) {
+				d.spent += amount;
+				delete d.holds[id];
+			}
 		return d;
 	}
 

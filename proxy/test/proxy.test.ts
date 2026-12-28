@@ -20,7 +20,7 @@ import worker, {
 	transcribe,
 	turns,
 } from "../src/index.ts";
-import type { Meter } from "../src/meter.ts";
+import { HOLD_TTL_MS, type Meter } from "../src/meter.ts";
 import { CODE, clean, maskJson, maskNumbers, maskStored } from "../src/mask.ts";
 
 let sent: Record<string, any>[] = [];
@@ -505,7 +505,9 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 	};
 	expect((await hear({ audio, format: "m4a" }, t, full)).json.error.code).toBe("daily_limit");
 	expect(sent).toHaveLength(1);
+	held.length = 0;
 	expect((await hear({ audio: "A".repeat(7.9 * mb), format: "m4a" })).status).toBe(200);
+	expect(held).toEqual(Array(2).fill(5 * TRANSCRIBE_HOLD));
 	// Refused by the service, a call costs nothing, and its own 401 never looks like the install's token failing.
 	charged.length = 0;
 	for (const [no, status, code] of [
@@ -519,12 +521,33 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 		expect([r.status, r.json.error.code]).toEqual([status, code]);
 	}
 	expect(charged).toEqual(Array(8).fill(0));
+	// A name the service refuses costs the name, not the call. It may count more words in one than its spaces show.
+	refuse = [400];
+	const names = ["Lucía Anne-Marie de la Cruz-Santos", "प्रिया नायर", "+55 11 98765-4321"];
+	expect((await hear({ audio, format: "m4a", terms: names })).status).toBe(200);
+	expect(sent.at(-2)?.body.keyterms).toEqual([
+		"Lucía Anne-Marie de la",
+		"प्रिया नायर",
+		"+55 11 98765-4321",
+	]);
+	expect(sent.at(-1)?.body.keyterms).toBeUndefined();
 	heard = { text: "", usage: { seconds: 3, cost: 0.0002 } };
 	expect((await hear({ audio, format: "m4a" })).json).toEqual({ seconds: 3, segments: [] });
 	heard = { text: "Hello.", usage: { cost: 0.0002 } };
 	expect((await hear({ audio, format: "m4a" })).json.error.code).toBe("transcribe_failed");
 	const kenji = [w("土曜", 0, 1, 0), w("の", 1, 1.2, 0), w("十一時", 1.2, 2, 0), w("OK", 2, 3, 0)];
 	expect(turns({ text: "土曜の十一時 OK", words: kenji })[0].text).toBe("土曜の十一時 OK");
+});
+
+it("counts a hold nobody settled as spent, once", async () => {
+	const meter = exports.MeterObject.get(exports.MeterObject.idFromName("cut-off"));
+	const noon = Date.UTC(2026, 11, 28, 12);
+	expect((await meter.allow(0.5, 0.5, undefined, noon)).ok).toBe(true);
+	const later = noon + HOLD_TTL_MS + 1;
+	for (const at of [later, later + 1])
+		expect(await meter.allow(0.5, 0.5, undefined, at)).toMatchObject({ ok: false, spent: 0.5 });
+	expect((await meter.allow(0.75, 0.25, undefined, later)).ok).toBe(true);
+	expect(await meter.allow(0.75, 0.25, undefined, later)).toMatchObject({ ok: false, spent: 0.5 });
 });
 
 it("passes the stream through byte for byte", async () => {

@@ -222,6 +222,27 @@ object Endpoint {
         }
     }
 
+    const val OFFLINE = "i couldn't send this call. check the internet connection and try again."
+
+    // One part of a recorded call, written out by the proxy: its answer, or null and what to tell the user.
+    fun transcribe(ctx: Context, sound: ByteArray, format: String, terms: List<String>): Pair<JSONObject?, String> {
+        val audio = android.util.Base64.encodeToString(sound, android.util.Base64.NO_WRAP)
+        val t0 = SystemClock.elapsedRealtime()
+        // The proxy itself gives up after 75 seconds.
+        val (code, text) = ask(ctx, "transcribe", JSONObject().put("audio", audio).put("format", format).put("terms", JSONArray(terms)), 90_000)
+            ?: return null to "writing out calls needs Mitten's server, which this setup doesn't use."
+        Log.i(AgentLoop.TAG, "transcribe · ${sound.size / 1024} KB $format · HTTP $code · ${SystemClock.elapsedRealtime() - t0} ms")
+        if (code == 0) return null to OFFLINE
+        // A server from before calls answers 404 for the route.
+        if (code == 404) return null to "writing out calls isn't available yet."
+        if (code !in 200..299) {
+            val e = http(code, text)
+            return null to if (limited(e)) limitText(e, ZoneId.systemDefault()) { Wording.clockText(ctx, it) }.lowercase() else "writing out this call didn't work. try again in a few minutes."
+        }
+        return runCatching { JSONObject(text).also { it.getJSONArray("segments") } }.getOrNull()?.let { it to "" }
+            ?: (null to "writing out this call didn't work. try again in a few minutes.")
+    }
+
     // POSTs JSON to one of the proxy's own routes with this install's token, renewing it once on a 401. Null when this setup
     // doesn't use the proxy; code 0 when it couldn't be reached.
     private fun ask(ctx: Context, route: String, json: JSONObject, readTimeout: Int): Pair<Int, String>? {

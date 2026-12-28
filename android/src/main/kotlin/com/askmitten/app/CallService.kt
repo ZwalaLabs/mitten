@@ -1,0 +1,83 @@
+package com.askmitten.app
+
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.IBinder
+import android.util.Log
+import java.util.concurrent.Executors
+import kotlin.concurrent.thread
+
+// Writes out recorded calls behind a visible notification: without one, Android freezes Mitten about 10 seconds after it leaves the
+// screen. Android starts it again with the same call if Mitten is killed, and Calls.add then sends only what is missing.
+class CallService : Service() {
+    companion object {
+        private const val EXTRA_FILE = "file"
+        private const val EXTRA_WHO = "who"
+        private const val EXTRA_AT = "at"
+        private const val EXTRA_AUTO = "auto"
+
+        // auto: picked up after a call, not handed over by the user.
+        fun start(ctx: Context, r: Recording, auto: Boolean) {
+            // A phone set to limit Mitten in the background refuses; then the work goes on for as long as Android lets it.
+            runCatching { ctx.startForegroundService(intent(ctx, r, auto)) }.onFailure {
+                Log.w("mitten", "writing out a call without its notification: $it")
+                val app = ctx.applicationContext
+                thread(name = "mitten-call") { write(app, r, auto) }
+            }
+        }
+
+        private fun write(ctx: Context, r: Recording, auto: Boolean) {
+            Agent.cancel(ctx, notice(r))
+            say(ctx, r, auto, Calls.add(ctx, r))
+        }
+
+        // One per recording, so the next call's doesn't take away this one's Try again.
+        private fun notice(r: Recording) = Agent.ID_CALL_ADDED_BASE + r.uri.hashCode().mod(100)
+
+        // The grant lets the service read a shared recording after the screen it was shared to is gone, and again after a restart.
+        private fun intent(ctx: Context, r: Recording, auto: Boolean) = Intent(ctx, CallService::class.java).setData(r.uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(EXTRA_FILE, r.file).putExtra(EXTRA_WHO, r.who).putExtra(EXTRA_AUTO, auto)
+            .apply { r.at?.let { putExtra(EXTRA_AT, it) } }
+
+        private fun say(ctx: Context, r: Recording, auto: Boolean, trouble: String?) {
+            // Nobody asked about a call that holds nothing.
+            if (auto && trouble == Calls.EMPTY) return
+            val with = r.who?.let { " with $it" }.orEmpty()
+            val done = if (trouble == null) "Call written out" else "Couldn't write out the call"
+            // A shared recording can't be read again later, so only the dialer's own gets the button.
+            val again = if (trouble == null || trouble in Calls.FINAL || !auto) emptyList()
+                else listOf("Try again" to PendingIntent.getForegroundService(ctx, 0, intent(ctx, r, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            Agent.notifyUser(ctx, notice(r), if (trouble == null) "Call$with written out" else "Couldn't write out the call$with", sentences(trouble ?: "i've kept what was said."), again, shown = done)
+        }
+
+        // Notifications sit among other apps, so they use sentence case.
+        private fun sentences(s: String) = Regex("""(^|[.!?] )[a-z]|\bi\b""").replace(s) { it.value.uppercase() }
+    }
+
+    private val work = Executors.newSingleThreadExecutor()
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent, flags: Int, startId: Int): Int {
+        // Android can refuse this to a service it restarted itself; the work still goes on for as long as it is let.
+        runCatching { startForeground(Agent.ID_CALL_WRITING, Agent.callNotice(this)) }.onFailure { Log.w("mitten", "writing out a call without its notification: $it") }
+        val r = Recording(
+            intent.data!!, intent.getStringExtra(EXTRA_FILE)!!, intent.getStringExtra(EXTRA_WHO),
+            if (intent.hasExtra(EXTRA_AT)) intent.getLongExtra(EXTRA_AT, 0) else null, 0,
+        )
+        val auto = intent.getBooleanExtra(EXTRA_AUTO, false)
+        if (flags and START_FLAG_REDELIVERY != 0) Log.i("mitten", "going on with a call that was cut off")
+        work.execute {
+            write(this, r, auto)
+            stopSelf(startId)
+        }
+        return START_REDELIVER_INTENT
+    }
+
+    override fun onDestroy() {
+        work.shutdown()
+        super.onDestroy()
+    }
+}
