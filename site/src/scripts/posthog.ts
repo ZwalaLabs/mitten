@@ -72,7 +72,7 @@ export function start() {
           return event;
         },
       });
-      // Waitlist.astro pushes events here before PostHog loads; drain them, then capture directly.
+      // track.ts pushes events here before PostHog loads; drain them, then capture directly.
       const pending = ((window as unknown as { mittenTrack?: Queue }).mittenTrack ??= []);
       const capture = ([event, props]: Queue[number]) => posthog.capture(event, props);
       pending.splice(0).forEach(capture);

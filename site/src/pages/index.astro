@@ -2,11 +2,10 @@
 import Base from '../layouts/Base.astro';
 import Mitten from '../components/Mitten.astro';
 import Flows from '../components/Flows.astro';
-import Waitlist from '../components/Waitlist.astro';
 import Top from '../components/Top.astro';
 import Footer from '../components/Footer.astro';
 
-const huntSteps = ['opening Settings', 'scrolling', 'tapping “Display”', 'tapping “Font size”', 'looking at the screen'];
+const pending = [{ what: 'send the quote by friday' }, { what: 'tell her the delivery day' }, { what: 'send the paint samples', done: true }];
 
 const verdicts = [
   { chat: 'WhatsApp', who: 'Inés', text: 'rent goes up to €950 from march', chip: 'sent to Arjun', hit: true },
@@ -16,8 +15,8 @@ const verdicts = [
 ---
 
 <Base
-  title="Mitten: automate all boring work on your phone"
-  description="Mitten is an Android app that automates the boring work on your phone. Say what you need and it works through your apps for you. Closed alpha for Android 14 and up."
+  title="Mitten: a CRM that lives on your phone"
+  description="Mitten is an Android app for people who sell on their own. Share a client’s WhatsApp chat and see what’s pending and what to follow up. Free alpha for Android 14 and up."
 >
   <script type="application/ld+json" slot="head" set:html={JSON.stringify([
     {
@@ -26,14 +25,14 @@ const verdicts = [
       name: 'Mitten',
       url: 'https://askmitten.com/',
       operatingSystem: 'Android 14 or later',
-      applicationCategory: 'UtilitiesApplication',
-      description: 'Mitten automates the boring work on your phone. Say what you need and it works through your apps for you.',
+      applicationCategory: 'BusinessApplication',
+      description: 'A CRM that lives on your phone. Share a client’s WhatsApp chat and see what’s pending and what to follow up.',
       image: 'https://askmitten.com/og.png',
     },
     { '@context': 'https://schema.org', '@type': 'WebSite', name: 'Mitten', url: 'https://askmitten.com/' },
   ])} />
   <Top>
-    <a class="btn btn-ink btn-sm" href="#join" data-join data-cta="header_join">join the waitlist</a>
+    <a class="btn btn-ink btn-sm" href="/download/" data-cta="header_get_app">get the app</a>
   </Top>
 
   <main id="main">
@@ -47,9 +46,13 @@ const verdicts = [
           </span>
         </a>
         <h1 id="hero-title" class="hero-title">
-          automate all <span class="mark">boring work<svg viewBox="0 0 300 20" preserveAspectRatio="none" aria-hidden="true"><path d="M3 14C60 6 150 4 297 9"></path></svg></span> <br />on your <span class="pair"><span class="gloss"><Mitten size="100%" /></span> phone.</span>
+          a <span class="mark">CRM<svg viewBox="0 0 300 20" preserveAspectRatio="none" aria-hidden="true"><path d="M3 14C60 6 150 4 297 9"></path></svg></span> that lives <br />on your <span class="pair"><span class="gloss"><Mitten size="100%" /></span> phone.</span>
         </h1>
-        <Waitlist id="join" source="hero" class="hero-join" />
+        <div class="hero-join">
+          <p class="hero-lede">Mitten helps you close more deals, better and faster. share a client’s WhatsApp chat, and it shows what’s pending and what to follow up.</p>
+          <a class="btn btn-ink" href="/download/" data-cta="hero_get_app">get the app</a>
+          <p class="get-note">free alpha · Android 14 and up · <a href="/privacy/">privacy</a> · <a href="/terms/">terms</a></p>
+        </div>
       </div>
       <div class="hero-demo">
         <Flows />
@@ -57,53 +60,54 @@ const verdicts = [
     </section>
 
     <section class="block" id="today" aria-labelledby="today-title">
-      <h2 id="today-title" class="tt block-title"><strong>stop fiddling with your phone.</strong> say it and get on with your day.</h2>
+      <h2 id="today-title" class="tt block-title"><strong>see what’s pending with each client.</strong> no scrolling back through the chat.</h2>
       <div class="bento back-grid" data-reveal="stagger">
-        <article class="tile f f-hands">
+        <article class="tile f f-page">
+          <div class="art art-page" aria-hidden="true">
+            <div class="page-head"><Mitten mood="happy" size={44} /><span><b>Amara Okafor</b><span>from your chat up to today, 14:05.</span></span></div>
+            <p class="page-part">pending</p>
+            <ul class="page-items">
+              {pending.map((t) => <li class:list={{ done: t.done }}>{t.what}</li>)}
+            </ul>
+            <p class="page-part">follow up</p>
+            <ul class="page-items"><li>her room measurements</li></ul>
+          </div>
+          <p class="tt f-text"><strong>a page for each client.</strong> share their WhatsApp chat, and Mitten lists what’s pending and what to follow up, with the message behind each one. share it again to bring the page up to date.</p>
+        </article>
+
+        <article class="tile f f-calls">
           <div class="art art-voice" aria-hidden="true">
             <div class="handset">
-              <span class="handset-face"><Mitten mood="listening" size={52} /></span>
-              <span class="power"></span>
-              <span class="hold-ring"></span>
-              <span class="hold-ring r2"></span>
+              <span class="handset-face"><Mitten mood="working" size={52} /></span>
             </div>
             <div class="said">
               <span class="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
-              <span>“text Arjun i’m downstairs”</span>
+              <span>“i’ll pay the deposit on friday”</span>
             </div>
           </div>
-          <p class="tt f-text"><strong>keep your hands where they are.</strong> hold the power button and say it.</p>
+          <p class="tt f-text"><strong>calls count too.</strong> if your phone’s dialer records calls and you let Mitten find them, it writes out the ones with your clients and adds what’s pending.</p>
         </article>
 
-        <article class="tile f f-hunt">
-          <div class="art art-taps" aria-hidden="true">
-            <div class="taps-head"><Mitten mood="working" size={44} /><span><b>on it.</b><span>“make the text bigger”</span></span></div>
-            <ol class="steps">
-              {huntSteps.map((s, i) => <li class:list={{ now: i === huntSteps.length - 1 }}>{s}</li>)}
-            </ol>
-          </div>
-          <p class="tt f-text"><strong>stop hunting through menus.</strong> Halina, 71, just says “make the text bigger”.</p>
-        </article>
-
-        <article class="tile f f-code">
-          <div class="art art-otp" aria-hidden="true">
-            <div class="sms">
-              <span class="sms-app">messages · now</span>
-              <span class="sms-body"><b>482917</b> is your sign-up code. do not share it with anyone.</span>
-            </div>
-            <div class="otp-boxes">{'482917'.split('').map((d, i) => <i style={`--i:${i}`}><span>{d}</span></i>)}</div>
-          </div>
-          <p class="tt f-text"><strong>skip typing sign-up codes.</strong> ask, and Mitten finds the code and types it in.</p>
-        </article>
-
-        <article class="tile f f-memory">
+        <article class="tile f f-morning">
           <div class="art" aria-hidden="true">
-            <div class="mini-sheet remember">
-              <div class="mini-head"><Mitten mood="asking" size={44} /><span><b>remember this?</b><span>“i’m vegetarian”</span></span></div>
-              <div class="mini-btns"><span class="no">don’t save</span><span class="yes">save</span></div>
+            <div class="sms">
+              <span class="sms-app"><Mitten size={16} /> Mitten · 8:30</span>
+              <span class="sms-title">Pending with Amara and Kenji</span>
+              <span class="sms-body">Amara: send the quote by Friday. Kenji: confirm the delivery day.</span>
+              <span class="sms-body">Follow up with Mei.</span>
             </div>
           </div>
-          <p class="tt f-text"><strong>tell it once.</strong> it remembers for next time, and you can delete anything it keeps.</p>
+          <p class="tt f-text"><strong>start the day knowing.</strong> one notification each morning says what’s pending and who to follow up with.</p>
+        </article>
+
+        <article class="tile f f-point">
+          <div class="art" aria-hidden="true">
+            <div class="mini-sheet">
+              <div class="mini-head"><Mitten mood="asking" size={44} /><span><b>tap “Export chat”</b><span>i’ll point at the next one after that.</span></span></div>
+              <div class="mini-btns"><span class="no">Add shortcut</span><span class="no here">Export chat</span></div>
+            </div>
+          </div>
+          <p class="tt f-text"><strong>not sure where to tap?</strong> ask Mitten to show you, and it points at the next thing to tap.</p>
         </article>
       </div>
     </section>
@@ -148,7 +152,7 @@ const verdicts = [
 
     <section class="tray safe" id="trust" aria-labelledby="trust-title">
       <div class="tile safe-tile">
-        <h2 id="trust-title" class="safe-title"><strong>you stay in charge.</strong> Mitten shows you every step and stops when you say.</h2>
+        <h2 id="trust-title" class="safe-title"><strong>you stay in charge.</strong> Mitten never replies to a client by itself.</h2>
         <ul class="safe-rows" data-reveal="stagger">
           <li class="safe-row">
             <div class="safe-words">
@@ -202,22 +206,22 @@ const verdicts = [
             </div>
           </li>
         </ul>
-        <p class="safe-note">Mitten sends what you ask and what’s on your screen to an AI model in the cloud, which picks each step. it’s an early test, so it can make mistakes.</p>
+        <p class="safe-note">to find what’s pending, the latest messages of a chat you share and the words of a client’s call go to an AI model in the cloud. so do what you ask for and what’s on your screen during a task. it’s an early alpha: it can miss things or get them wrong, so the chat has the last word. <a href="/privacy/">more on privacy</a></p>
       </div>
     </section>
 
     <section class="tray close" aria-labelledby="close-title">
       <div class="tile close-tile" data-reveal>
         <Mitten mood="happy" size="var(--close-face)" />
-        <h2 id="close-title" class="tt close-title"><strong>we’re inviting a few people to try it.</strong> want in?</h2>
+        <h2 id="close-title" class="tt close-title"><strong>Mitten is free during the alpha.</strong> put it on your Android phone.</h2>
         <div class="close-cta">
-          <Waitlist id="join-close" source="close" />
+          <a class="btn btn-ink" href="/download/" data-cta="close_get_app">get the app</a>
         </div>
       </div>
     </section>
   </main>
 
-  <Footer>closed alpha · app names belong to their owners. the people on this page are made up.</Footer>
+  <Footer>early alpha · app names belong to their owners. the people on this page are made up.</Footer>
 </Base>
 
 <script>
@@ -302,35 +306,16 @@ const verdicts = [
   .oss-go { display: inline-flex; align-items: center; gap: var(--s4); color: var(--ink-2); font-weight: var(--w-text); }
   .oss:hover .oss-pill { background: #fff; box-shadow: var(--shadow-2), inset 0 0 0 1px rgb(30 28 25 / 0.06); }
   .oss:hover .oss-go { color: var(--ink); }
-  .hero :global(.hero-join) { margin: 0 auto; }
-  .hero :global(.hero-join .wl-label) {
-    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
-  }
-  .hero :global(.hero-join .wl-join) { text-align: center; }
-  .hero :global(.hero-join .wl-done) {
-    justify-self: center; grid-template-columns: auto minmax(0, auto);
-    padding: var(--s16) var(--s24) var(--s16) var(--s16); border-radius: var(--r32);
-    background: #fff; box-shadow: var(--shadow-2);
-  }
+  .hero-join { display: grid; justify-items: center; gap: var(--s16); text-align: center; }
+  .hero-lede { max-width: 60ch; font-size: var(--text-20); line-height: var(--lh-snug); color: var(--ink-2); text-wrap: balance; }
+  .get-note { font-size: var(--text-14); color: var(--ink-2); }
 
   .hero-demo { flex: 1; align-self: stretch; display: flex; flex-direction: column; min-height: 0; }
   .hero-demo > :global(*) { flex: 1; }
 
-  @media (min-width: 721px) {
-    .hero :global(.hero-join .wl-row) {
-      flex-wrap: nowrap; padding: var(--s4); border-radius: var(--r-pill);
-      background: #fff; box-shadow: var(--shadow-2), inset 0 0 0 1px var(--line);
-    }
-    .hero :global(.hero-join .wl-row:focus-within) { box-shadow: var(--shadow-2), inset 0 0 0 2px var(--ink); }
-    .hero :global(.hero-join .wl-row:has([aria-invalid='true'])) { box-shadow: var(--shadow-2), inset 0 0 0 2px var(--rust); }
-    .hero :global(.hero-join .wl-row .wl-input) { flex: 1 1 auto; background: transparent; box-shadow: none; }
-    .hero :global(.hero-join .wl-submit) { box-shadow: none; }
-  }
-  .hero :global(.hero-join .wl-submit:active) { transform: scale(0.97); }
   @media (prefers-reduced-motion: no-preference) {
-    .oss, .hero-title, .hero :global(.hero-join), .hero-demo { animation: rise var(--spring-time) var(--spring) both; }
-    .hero :global(.hero-join) { animation-delay: 80ms; }
+    .oss, .hero-title, .hero-join, .hero-demo { animation: rise var(--spring-time) var(--spring) both; }
+    .hero-join { animation-delay: 80ms; }
     .hero-demo { animation-name: rise-far; animation-delay: 160ms; }
     .mark path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw var(--spring-time) var(--slow) var(--ease-out) forwards; }
     .gloss { animation: plop var(--spring-time) var(--slow) var(--spring) both; }
@@ -368,15 +353,15 @@ const verdicts = [
   .f-text { max-width: 44ch; font-size: var(--text-18); line-height: var(--lh-text); }
 
   /* what you get back */
-  .f-hands { grid-column: 1 / 8; }
-  .f-hunt { grid-column: 8 / 13; grid-row: span 2; }
-  .f-code { grid-column: 1 / 8; }
-  .f-memory { grid-column: 1 / 13; flex-direction: row-reverse; align-items: center; min-height: 0; background: var(--peach); }
-  .f-memory .f-text { flex: 1; font-size: var(--text-24); line-height: var(--lh-snug); }
-  .f-memory .tt { color: #6b4a3d; }
-  .f-memory .tt strong { color: var(--ink); }
-  .f-hands { background: var(--wash), var(--sky-dawn); }
-  .f-hands .tt { color: #3b3631; }
+  .f-page { grid-column: 8 / 13; grid-row: 1 / span 2; }
+  .f-calls { grid-column: 1 / 8; grid-row: 1; }
+  .f-morning { grid-column: 1 / 8; grid-row: 2; }
+  .f-point { grid-column: 1 / 13; flex-direction: row-reverse; align-items: center; min-height: 0; background: var(--peach); }
+  .f-point .f-text { flex: 1; font-size: var(--text-24); line-height: var(--lh-snug); }
+  .f-point .tt { color: #6b4a3d; }
+  .f-point .tt strong { color: var(--ink); }
+  .f-calls { background: var(--wash), var(--sky-dawn); }
+  .f-calls .tt { color: #3b3631; }
 
   .art-voice { grid-template-columns: auto auto; gap: var(--s48); justify-content: center; align-items: center; width: 100%; padding: var(--s8) 0; }
   .handset-face { position: absolute; inset: 0; display: grid; place-items: center; z-index: 1; }
@@ -385,9 +370,6 @@ const verdicts = [
     background: #1e1c19; box-shadow: inset 0 0 0 5px #2e2b27, 0 20px 40px -18px rgb(30 28 25 / 0.5);
   }
   .handset::before { content: ''; position: absolute; inset: var(--s12); border-radius: var(--r16); background: linear-gradient(180deg, #f7f3ec, #ece5d9); }
-  .power { position: absolute; right: calc(-1 * var(--s8)); top: var(--s64); width: var(--s8); height: var(--s32); border-radius: 0 var(--r8) var(--r8) 0; background: var(--tangerine); }
-  .hold-ring { position: absolute; right: calc(-1 * var(--s32)); top: var(--s48); width: var(--s48); height: var(--s64); border-radius: 50%; border: 2px solid var(--tangerine); opacity: 0.7; }
-  .hold-ring.r2 { right: calc(-1 * var(--s48)); top: var(--s32); width: var(--s96); height: var(--s96); opacity: 0.35; }
   .said {
     display: grid; gap: var(--s12); max-width: 256px; padding: var(--s16) var(--s16); border-radius: var(--r24) var(--r24) var(--r24) var(--r8);
     background: rgb(252 250 246 / 0.92); font-size: var(--text-18); font-weight: var(--w-strong); letter-spacing: var(--track-head);
@@ -398,58 +380,37 @@ const verdicts = [
   .wave i:nth-child(2) { height: 80%; } .wave i:nth-child(3) { height: 100%; } .wave i:nth-child(4) { height: 60%; }
   .wave i:nth-child(5) { height: 90%; } .wave i:nth-child(6) { height: 50%; } .wave i:nth-child(7) { height: 30%; }
   @media (prefers-reduced-motion: no-preference) {
-    .hold-ring { animation: ring 2.4s var(--ease-out) infinite; }
-    .hold-ring.r2 { animation-delay: 0.3s; }
     .wave i { animation: wave 1.2s ease-in-out infinite; transform-origin: center; }
     .wave i:nth-child(2n) { animation-delay: -0.4s; } .wave i:nth-child(3n) { animation-delay: -0.7s; }
   }
-  @keyframes ring { 0% { transform: scale(0.85); opacity: 0.8; } 70%, 100% { transform: scale(1.15); opacity: 0; } }
   @keyframes wave { 50% { transform: scaleY(0.45); } }
 
-  .art-taps { align-content: center; gap: var(--s16); }
-  .taps-head { display: flex; align-items: center; gap: var(--s12); width: min(384px, 100%); }
-  .taps-head > span { display: grid; }
-  .taps-head b { font-weight: var(--w-strong); font-size: var(--text-20); letter-spacing: var(--track-head); }
-  .taps-head span span { color: var(--ink-2); font-size: var(--text-16); }
-  .steps { display: grid; gap: var(--s8); width: min(384px, 100%); }
-  .steps li {
-    display: flex; align-items: center; gap: var(--s12); padding: var(--s12) var(--s16); border-radius: var(--r16);
+  .art-page { align-content: center; gap: var(--s8); }
+  .page-head { display: flex; align-items: center; gap: var(--s12); width: min(384px, 100%); }
+  .page-head > span { display: grid; }
+  .page-head b { font-weight: var(--w-strong); font-size: var(--text-20); letter-spacing: var(--track-head); }
+  .page-head span span { color: var(--ink-2); font-size: var(--text-16); }
+  .page-part { width: min(384px, 100%); margin-top: var(--s8); font-size: var(--text-14); font-weight: var(--w-strong); color: var(--ink-2); }
+  .page-items { display: grid; gap: var(--s8); width: min(384px, 100%); }
+  .page-items li {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--s12); padding: var(--s12) var(--s16); border-radius: var(--r16);
     background: var(--page); font-size: var(--text-16); font-weight: var(--w-text);
     box-shadow: var(--shadow-1);
   }
-  .steps li::before {
-    content: ''; width: var(--s16); height: var(--s16); border-radius: 50%; flex: none;
+  .page-items li::after { content: ''; width: var(--s24); height: var(--s24); border-radius: 50%; flex: none; border: 2px solid var(--ink-3); }
+  .page-items .done { color: var(--ink-2); text-decoration: line-through; }
+  .page-items .done::after {
+    border: 0;
     background: #2f6b3a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M6 10.5l2.6 2.5L14 7.5' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat;
   }
-  .steps li.now { box-shadow: inset 0 0 0 1px var(--tangerine); }
-  .steps li.now::before { background: none; border: 2px solid var(--tangerine); border-right-color: transparent; width: var(--s16); height: var(--s16); }
-  @media (prefers-reduced-motion: no-preference) {
-    .steps li.now::before { animation: spin 0.9s linear infinite; }
-  }
-  @keyframes spin { to { transform: rotate(360deg); } }
 
-  .art-otp { gap: var(--s16); align-content: center; }
   .sms {
     display: grid; gap: var(--s4); width: min(384px, 100%); padding: var(--s16) var(--s16); border-radius: var(--r16);
     background: var(--page); box-shadow: var(--shadow-2);
   }
-  .sms-app { font-size: var(--text-14); font-weight: var(--w-strong); color: var(--ink-2); }
+  .sms-app { display: inline-flex; align-items: center; gap: var(--s8); font-size: var(--text-14); font-weight: var(--w-strong); color: var(--ink-2); }
   .sms-body { font-size: var(--text-16); }
-  .sms-body b { font-weight: var(--w-strong); background: var(--peach); border-radius: var(--r8); padding: 0 var(--s4); }
-  .otp-boxes { display: flex; gap: var(--s8); }
-  .otp-boxes i {
-    display: grid; place-items: center; width: var(--s48); height: var(--s48); border-radius: var(--r12); overflow: hidden;
-    background: #fff; box-shadow: inset 0 0 0 1px var(--line);
-    font-style: normal; font-size: var(--text-24); font-weight: var(--w-strong); font-variant-numeric: tabular-nums;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .otp-boxes span { animation: drop 6s var(--ease-out) infinite; animation-delay: calc(var(--i) * 0.14s); }
-  }
-  @keyframes drop {
-    0%, 8% { transform: translateY(-120%); opacity: 0; }
-    16%, 88% { transform: none; opacity: 1; }
-    96%, 100% { transform: none; opacity: 0; }
-  }
+  .sms-title { font-size: var(--text-18); font-weight: var(--w-strong); }
 
   .mini-sheet {
     width: min(384px, 100%); padding: var(--s16); border-radius: var(--r24); background: var(--paper);
@@ -462,8 +423,8 @@ const verdicts = [
   .mini-head span span { font-size: var(--text-16); color: var(--ink-2); }
   .mini-btns { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s8); }
   .mini-btns span { display: grid; place-items: center; height: var(--s48); border-radius: 999px; font-weight: var(--w-strong); font-size: var(--text-16); }
-  .mini-btns .yes { background: var(--ink); color: var(--paper); }
   .mini-btns .no { background: #fff; box-shadow: inset 0 0 0 1px var(--line); }
+  .mini-btns .here { box-shadow: 0 0 0 3px var(--tangerine); }
 
   /* routines and rules */
   .f-head { display: grid; gap: var(--s8); }
@@ -546,6 +507,7 @@ const verdicts = [
   .safe-pic { display: grid; place-items: center; }
   .safe-pic :is(.mini-sheet, .stop-row) { color: var(--ink); box-shadow: var(--shadow-3); }
   .safe-note { grid-column: 1 / -1; max-width: 62ch; font-size: var(--text-16); color: var(--night-2); }
+  .safe-note a { color: #fff; }
 
   .approve { width: min(384px, 100%); gap: var(--s16); }
   .ask-words { display: grid; gap: var(--s4); }
@@ -590,7 +552,7 @@ const verdicts = [
   /* tablet */
   @media (max-width: 1100px) {
     .safe-tile { grid-template-columns: 1fr; }
-    .f-memory { grid-column: 1 / -1 !important; }
+    .f-point { grid-column: 1 / -1 !important; }
     .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .bento > * { grid-column: auto !important; }
     .close-tile { grid-template-columns: auto 1fr; }
@@ -608,15 +570,12 @@ const verdicts = [
     .art { min-height: var(--s128); }
     .art-voice { grid-template-columns: 1fr; justify-items: center; }
     .handset { width: var(--s96); height: var(--s128); }
-    .power { top: var(--s48); height: var(--s32); }
-    .hold-ring { top: var(--s32); } .hold-ring.r2 { top: var(--s16); }
-    .otp-boxes i { width: var(--s32); height: var(--s48); font-size: var(--text-24); }
     .verdicts .note { grid-template-columns: 1fr; }
     .verdict { grid-column: 1; grid-row: auto; justify-self: start; margin-top: var(--s8); }
     .stop-step { white-space: normal; }
     .bento > * { grid-row: auto !important; }
-    .f-memory { flex-direction: column; align-items: stretch; }
-    .f-memory .f-text { font-size: var(--text-18); }
+    .f-point { flex-direction: column; align-items: stretch; }
+    .f-point .f-text { flex: none; font-size: var(--text-18); }
     .f-kind { font-size: var(--text-30); }
     .safe-row { grid-template-columns: 1fr; gap: var(--s24); padding: var(--s32) 0; }
     .safe-row:nth-child(2) .safe-words { order: 0; }
