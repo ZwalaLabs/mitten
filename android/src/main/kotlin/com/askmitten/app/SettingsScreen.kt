@@ -527,6 +527,8 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             if (!records || !Analytics.shared) null else "turn off “share usage stats” in settings and from then on we keep no task records: Mitten's server still " +
                 "passes your words to the AI model and counts how much you use, but stores none of what you asked or what i read. task records " +
                 "already kept stay until they're deleted.",
+            if (!records) null else "to share the free AI fairly, Mitten's server also counts how much each internet connection uses, under a scrambled form of the IP " +
+                "address that changes every day, and deletes that count within two days. it never stores the address itself.",
             "email $CONTACT with your install id and we'll delete yours. we never sell it or use it for ads.",
         ).joinToString(" ")
         val whenever = (if (Prefs.askFirst(c)) "a matching one goes to the model to act on only after you say yes."

@@ -158,18 +158,21 @@ object Endpoint {
     fun http(code: Int, body: String): Http {
         val e = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
         fun str(k: String) = e?.takeIf { it.has(k) && !it.isNull(k) }?.optString(k)?.takeIf { it.isNotEmpty() }
-        return Http(code, str("code"), str("message") ?: body, str("resets_at")?.let { runCatching { Instant.parse(it) }.getOrNull() })
+        return Http(code, str("limit") ?: str("code"), str("message") ?: body, str("resets_at")?.let { runCatching { Instant.parse(it) }.getOrNull() })
     }
 
-    // The proxy's spending limits; neither is worth retrying before the reset.
-    fun limited(e: Http) = e.code == 429 && e.kind in setOf("daily_limit", "global_limit", "calls_limit")
+    // The proxy's spending limits; none is worth retrying before the reset.
+    fun limited(e: Http) = e.code == 429 && e.kind?.endsWith("_limit") == true
 
     // What the user reads when a limit stops a task, with the reset in the phone's own time.
     fun limitText(e: Http, zone: ZoneId, can: String = "take new tasks", clock: (LocalTime) -> String): String {
         val at = e.resetsAt?.let { clock(it.atZone(zone).toLocalTime()) } ?: "midnight UTC"
         return when (e.kind) {
             "global_limit" -> "Mitten's free AI has reached its limit for everyone today. It's back at $at."
+            "network_limit" -> "Your internet connection has used its free allowance for today; many people can share one. It's back at $at, and another network may work now."
             "calls_limit" -> "I've written out as many calls as I can for everyone today. I can $can again at $at."
+            "your_calls_limit" -> "I've written out as many of your calls as I can today. I can $can again at $at."
+            "network_calls_limit" -> "I've written out as many calls as I can today for your internet connection; many people can share one. I can $can again at $at."
             else -> "You've used today's free allowance. I can $can again at $at."
         }
     }

@@ -25,7 +25,7 @@ import kotlin.concurrent.thread
 object AgentLoop {
     const val TAG = "mitten-loop"
     private const val MAX_FORMAT = 3
-    // Half the proxy's daily allowance per install (DAILY_CAP_USD 0.5), so one runaway routine leaves room for the user's own tasks;
+    // A quarter of the proxy's daily allowance per install (DAILY_CAP_USD 1), so one runaway routine leaves room for the user's own tasks;
     // the costliest of 707 eval runs spent $0.016.
     const val MAX_UNWATCHED_USD = 0.25
     // The live 4-routine task got through 88 turns in 4 minutes; the longest of 707 eval runs took under 6. A watched run past this
