@@ -150,7 +150,7 @@ fun Context.button(label: String, kind: Btn, icon: Int? = null, small: Boolean =
     val inset = dp((Size.touch - tall) / 2f)
     background = if (small) InsetDrawable(fill, 0, inset, 0, inset) else fill
     val side = dp(if (small) Space.s16 else Space.s24)
-    val ends = if (small) 0 else dp(Space.s8)
+    val ends = dp(if (small) Space.s12 else Space.s8)
     setPadding(side, ends, side, ends)
     minimumHeight = dp(Size.touch)
     icon?.let { addView(glyph(it, fg), lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s8) }) }
