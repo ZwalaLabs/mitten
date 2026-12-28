@@ -30,7 +30,7 @@ case "${1:-}" in
   wait) if [ $# -ge 2 ] && [[ "$2" =~ [[:alpha:]] && ! "$2" =~ ^[[:space:]]*[0-9.+-] ]]; then WAIT=330 call turn --data-urlencode "text=${*:2}"; elif [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
   highlight) a=(); k=; s=; for x in "${@:2}"; do if [ "$k" = --say ]; then s=$x; k=; elif [ "$x" = --say ]; then k=$x; else a+=("$x"); fi; done
     WAIT=330 call turn --data-urlencode "text=${s:-${a[*]:1}}" --data-urlencode "sel=${a[0]:-}" ;;
-  client) WAIT=400 call client ;;
+  client) WAIT=450 call client ;;
   replied) a=(); k=; s=(); for x in "${@:2}"; do if [ "$k" = --since ]; then s=(--data-urlencode "since=$x"); k=; elif [ "$x" = --since ]; then k=$x; s=(--data-urlencode "since="); else a+=("$x"); fi; done
     WAIT=200 call replied --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[*]:1}" "${s[@]}" ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
@@ -166,7 +166,8 @@ phone remember "fact" --replace "old fact"   the same, for a fact that changes o
 phone wait N            wait N seconds (up to 60), then print the screen
 phone highlight T --say "STEP"   phone wait for a step that is one tap on this screen: a box and STEP point at T (a target as in phone tap)
                         on top of the app, to show someone where to tap; it goes on by itself once they tap it, and prints
-                        continue with the new screen. STEP is a few words: "tap the three dots"; T must be on the screen now
+                        continue with the new screen. STEP is a few words, what it looks like but never where it is: "tap the three dots"; T must be on the screen now;
+                        a field to type in and something to press and hold work too: it goes on once they pause or let go
 phone fail "why"        end the task as not done: what went wrong and what the user can do about it
 A saved task (once, every, when) is the full instruction for a run nobody watches, such as "order 1 litre of Amul milk on Blinkit",
 without words relative to now: "tomorrow at 9, text Mei good luck" saves "text Mei good luck", but "every evening, check

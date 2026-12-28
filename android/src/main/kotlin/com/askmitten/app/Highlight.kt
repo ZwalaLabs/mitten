@@ -278,26 +278,59 @@ class Highlight(private val svc: MittenService, private val say: String, private
             val padX = dp(Space.s16)
             val padY = dp(Space.s12)
             val text = wrapped((minOf(room.right - room.left, dp(340f)) - 2 * padX).coerceAtLeast(1))
-            fun placed(m: Keys.Box?) = place(box, text.width + 2 * padX, text.height + 2 * padY, room, dp(Space.s8), dp(40f), dp(72f), dp(20f), m)
+            fun placed(m: Keys.Box?) = place(box, text.width + 2 * padX, text.height + 2 * padY, room, dp(Space.s12), dp(40f), dp(72f), dp(20f), m)
             val around = menu?.let { Keys.Box(minOf(it.left - at[0], box.left), minOf(it.top - at[1], box.top), maxOf(it.right - at[0], box.right), maxOf(it.bottom - at[1], box.bottom)) }
             val spot = around?.let { placed(it) } ?: placed(null) ?: return
-            if (spot.from != null && spot.to != null) twice(c, stroke) { arrow(this, spot.from, spot.to) }
             val l = spot.label
+            val bubble = RectF(l.left.toFloat(), l.top.toFloat(), l.right.toFloat(), l.bottom.toFloat())
+            val shell = Path().apply { addRoundRect(bubble, round, round, Path.Direction.CW) }
+            if (spot.from != null && spot.to != null) twice(c, stroke) { arrow(this, spot.from, spot.to) } else shell.op(tail(l, box), Path.Op.UNION)
             val said = Rect(l.left + at[0], l.top + at[1], l.right + at[0], l.bottom + at[1])
             words = said
             WorkingTab.clearOf(listOf(r, said))
-            val bubble = RectF(l.left.toFloat(), l.top.toFloat(), l.right.toFloat(), l.bottom.toFloat())
             fill.color = tone("peach")
             fill.setShadowLayer(dp(4f).toFloat(), 0f, dp(1f).toFloat(), 0x33000000)
-            c.drawRoundRect(bubble, round, round, fill)
+            c.drawPath(shell, fill)
             fill.clearShadowLayer()
             line.strokeWidth = dp(Border.hair).toFloat()
             line.color = tone("cheek")
-            c.drawRoundRect(bubble, round, round, line)
+            c.drawPath(shell, line)
             c.save()
             c.translate(bubble.left + padX, bubble.top + padY)
             text.draw(c)
             c.restore()
+        }
+
+        // Without an arrow the words lie right beside the target; the tail ties them to it, or they read as a button of their own.
+        private fun tail(l: Keys.Box, box: Keys.Box) = Path().apply {
+            val long = dp(Space.s8).toFloat()
+            val half = dp(Space.s8).toFloat()
+            val room = dp(20f)
+            val upright = l.top >= box.bottom || l.bottom <= box.top
+            val x = ((box.left + box.right) / 2).coerceIn(l.left + room, maxOf(l.left + room, l.right - room)).toFloat()
+            val y = ((box.top + box.bottom) / 2).coerceIn(l.top + room, maxOf(l.top + room, l.bottom - room)).toFloat()
+            // It starts inside the words, so the two outlines join without a seam.
+            fun up(edge: Int, to: Float) {
+                moveTo(x - half, edge - to)
+                lineTo(x - half, edge.toFloat())
+                lineTo(x, edge + to)
+                lineTo(x + half, edge.toFloat())
+                lineTo(x + half, edge - to)
+            }
+            fun aside(edge: Int, to: Float) {
+                moveTo(edge - to, y - half)
+                lineTo(edge.toFloat(), y - half)
+                lineTo(edge + to, y)
+                lineTo(edge.toFloat(), y + half)
+                lineTo(edge - to, y + half)
+            }
+            when {
+                upright && l.top >= box.bottom -> up(l.top, -long)
+                upright -> up(l.bottom, long)
+                l.left >= box.right -> aside(l.left, -long)
+                else -> aside(l.right, long)
+            }
+            close()
         }
 
         // A pale edge under the line keeps it visible on any app's colours.

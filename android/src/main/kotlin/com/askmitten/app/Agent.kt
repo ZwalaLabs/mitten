@@ -64,6 +64,11 @@ object Agent {
     const val TAPPED = "tapped"
     // What it pointed at went away after a touch, so they likely tapped it, but no tap on it was heard.
     const val LEFT = "left"
+    // It pointed at something to press and hold, which went away under their finger and is back.
+    const val HELD = "held"
+    // It pointed at a field, and they typed in it and paused.
+    const val TYPED = "typed"
+    val TURN_DONE = setOf(CONTINUE, TAPPED, LEFT, HELD, TYPED)
     // One notice per schedule: ids from here up are taken by missed-schedule notices.
     const val ID_MISSED = 1000
     // A saved task's last outcome when it was handed back, so a payment it left for the user doesn't read as done.
@@ -1928,9 +1933,9 @@ object Agent {
 
     // Holds the run while the user does a step only they may do, with the screen left as it is. Returns CONTINUE once they
     // tap Continue, or why it ended: stopped, the run ended, or no answer within timeoutSeconds. pointed: a highlight shows the
-    // step in place, so until the first reminder nothing else pops up over it, and TAPPED or LEFT can come instead of CONTINUE.
+    // step in place, so until the first reminder nothing else pops up over it, and any of TURN_DONE can come instead of CONTINUE.
     // done: the step shows by itself, so the run goes on without Continue.
-    fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int, pointed: Boolean = false, done: () -> Boolean = { false }): String {
+    fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int, pointed: Boolean = false, done: (() -> Boolean)? = null): String {
         val step = Memory.maskSeen(raw, HashMap(seenCodes))
         val log: String?
         val p = synchronized(this) {
@@ -1949,11 +1954,11 @@ object Agent {
         onChange?.invoke()
         // One time for the whole hand-off, so a reminder updates its notification rather than reading as a new one.
         val posted = System.currentTimeMillis()
-        postTurn(ctx, step, p, posted, quiet = pointed)
+        postTurn(ctx, step, p, posted, done != null, quiet = pointed)
         log?.let { Runs.step(ctx, it, "your turn: ${step.take(160)}", asked = true) }
         note("waiting for you", log = false)
         lastTurnSaid = 0L
-        sayTurn(ctx, pointed)
+        sayTurn(ctx, pointed || done != null)
         val from = SystemClock.elapsedRealtime()
         val until = from + timeoutSeconds * 1000
         remindAt = from + TURN_REMIND_MS
@@ -1968,15 +1973,15 @@ object Agent {
                     halted() -> "stopped by the user"
                     !running || runId != run -> "the task has ended"
                     left <= 0 -> "no answer within $timeoutSeconds seconds"
-                    done() -> CONTINUE
+                    done?.invoke() == true -> CONTINUE
                     else -> p.slot.poll(minOf(left, 1000L), TimeUnit.MILLISECONDS)
                 }
                 // A heads-up is gone in seconds and the prompt is said once, so someone slow, or who can't read, is shown and told
                 // again where Continue is; never while they type, which is likely their step.
                 if (answer == null && now >= remindAt && busy(ctx).let { it == null || keysAtStart && it == KEYBOARD_BUSY }) {
                     remindAt = now + TURN_REMIND_MS
-                    if (alerts) postTurn(ctx, step, p, posted) else show(ctx)
-                    sayTurn(ctx)
+                    if (alerts) postTurn(ctx, step, p, posted, done != null) else show(ctx)
+                    sayTurn(ctx, done != null)
                 }
                 // The wait is the agent's, not a hang, so the watchdog leaves it alone.
                 beat()
@@ -1997,11 +2002,11 @@ object Agent {
         val a = answer ?: "the task has ended"
         Analytics.approval("turn", a, SystemClock.elapsedRealtime() - from)
         // Their own step is done or given up, so what was still being said about it would only talk over what comes next.
-        val did = a == CONTINUE || a == TAPPED || a == LEFT
+        val did = a in TURN_DONE
         if (did || a.startsWith("stopped")) Speaker.stop(ctx)
         if (did && synchronized(this) { running && runId == run }) {
             answeredAt = SystemClock.elapsedRealtime()
-            if (!done()) log?.let { Runs.step(ctx, it, if (a == CONTINUE) "you tapped continue" else "you tapped", asked = true) }
+            if (done?.invoke() != true) log?.let { Runs.step(ctx, it, when (a) { CONTINUE -> "you tapped continue"; TYPED -> "you typed"; else -> "you tapped" }, asked = true) }
             note("carrying on", log = false)
         }
         return a
@@ -2023,15 +2028,15 @@ object Agent {
             m.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
     }
 
-    private fun postTurn(ctx: Context, step: String, p: Pending, posted: Long, quiet: Boolean = false) {
-        val shown = step.replaceFirstChar { it.uppercase() }
+    private fun postTurn(ctx: Context, step: String, p: Pending, posted: Long, alone: Boolean, quiet: Boolean = false) {
+        val shown = step.replaceFirstChar { it.uppercase() } + if (alone) "." else ". Then tap Continue."
         val cont = Notification.Action.Builder(null, "Continue", broadcast(ctx, ACTION_TURN, CONTINUE, ID_TURN, p.id))
             .apply { if (android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) }.build()
         val stop = Notification.Action.Builder(null, "Stop", broadcast(ctx, ACTION_STOP, null, 0)).build()
         val public = Notification.Builder(ctx, CHANNEL_ASK).setSmallIcon(R.drawable.ic_pebble_small).setColor(Look.accent)
             .setContentTitle(TURN).setContentText("Unlock to see more").setWhen(posted).addAction(cont).addAction(stop).build()
         val n = Notification.Builder(ctx, CHANNEL_ASK).setSmallIcon(R.drawable.ic_pebble_small).setColor(Look.accent)
-            .setContentTitle(TURN).setContentText("$shown. Then tap Continue.").setStyle(Notification.BigTextStyle().bigText("$shown. Then tap Continue."))
+            .setContentTitle(TURN).setContentText(shown).setStyle(Notification.BigTextStyle().bigText(shown))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public).setOngoing(true).setWhen(posted)
             .setContentIntent(PendingIntent.getActivity(ctx, ID_TURN, Intent(ctx, AskActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .addAction(cont).addAction(stop)
