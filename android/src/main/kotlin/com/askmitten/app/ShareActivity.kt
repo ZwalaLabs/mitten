@@ -21,7 +21,7 @@ class ShareActivity : Activity() {
         // Off the main thread: 300 photos shared with a chat take seconds to open. Finishing ends the grant, so it waits for them.
         thread {
             Clients.receive(this, uris.mapNotNull { u ->
-                runCatching { contentResolver.openInputStream(u) }.onFailure { Log.w("mitten", "a shared file didn't open: $it") }.getOrNull()?.let { listOfNotNull(name(u), subject) to it }
+                runCatching { contentResolver.openInputStream(u) }.onFailure { Log.w("mitten", "a shared file didn't open: ${it.javaClass.simpleName}") }.getOrNull()?.let { listOfNotNull(name(u), subject) to it }
             })
             runOnUiThread { finish() }
         }
