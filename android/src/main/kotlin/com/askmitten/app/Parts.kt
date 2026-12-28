@@ -12,6 +12,7 @@ import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.text.Layout
+import android.text.TextPaint
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -23,8 +24,13 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.text.BreakIterator
 
 fun Context.dp(v: Float) = Look.dp(this, v)
+
+val Context.texts get() = (this as? MittenActivity)?.texts ?: Texts.MAIN
+
+fun Context.large() = resources.configuration.fontScale >= 1.5f
 
 fun Context.text(t: Text, s: CharSequence = "", color: Int = Look.ink, weight: Int = Weight.text) = TextView(this).apply {
     Look.type(this, t, weight, color)
@@ -143,10 +149,12 @@ fun Context.button(label: String, kind: Btn, icon: Int? = null, small: Boolean =
     // A small button still draws 32 dp tall but takes touches across 48.
     val inset = dp((Size.touch - tall) / 2f)
     background = if (small) InsetDrawable(fill, 0, inset, 0, inset) else fill
-    setPadding(dp(if (small) Space.s16 else Space.s24), 0, dp(if (small) Space.s16 else Space.s24), 0)
+    val side = dp(if (small) Space.s16 else Space.s24)
+    val ends = dp(if (small) Space.s12 else Space.s8)
+    setPadding(side, ends, side, ends)
     minimumHeight = dp(Size.touch)
     icon?.let { addView(glyph(it, fg), lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s8) }) }
-    addView(text(if (small) Type.text14 else Type.text16, label, fg, Weight.strong))
+    addView(text(if (small) texts.line else texts.row, label, fg, Weight.strong).apply { gravity = Gravity.CENTER })
     contentDescription = label
     // A hardware Enter that sends a task would otherwise land on a button once focus moves off the text box.
     isFocusable = false
@@ -158,7 +166,7 @@ fun Context.textButton(label: String, icon: Int, onClick: () -> Unit) = row {
     minimumHeight = dp(Size.touch)
     setPadding(dp(Space.s4), 0, dp(Space.s12), 0)
     addView(glyph(icon, Look.soft), lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s8) })
-    addView(text(Type.text16, label, Look.soft, Weight.strong))
+    addView(text(texts.row, label, Look.ink, Weight.strong))
     contentDescription = label
     setOnClickListener { onClick() }
     pressable()
@@ -184,23 +192,23 @@ fun Context.chip(label: String, onClick: () -> Unit) = row {
     background = InsetDrawable(Look.pill(Look.card, dp(Radius.pill(Size.chip)).toFloat(), dp(Border.hair), Look.line), 0, inset, 0, inset)
     setPadding(dp(Space.s12), 0, dp(Space.s12), 0)
     minimumHeight = dp(Size.touch)
-    addView(text(Type.text14, label).apply { maxLines = 1 })
+    addView(text(texts.line, label).apply { maxLines = 1 })
     isFocusable = false
     setOnClickListener { onClick() }
     pressable(morph = true)
 }
 
 fun Context.tag(label: String, icon: Int? = null, warn: Boolean = false) = row {
-    val fg = if (warn) Look.ember else Look.ink
+    val fg = if (warn) Look.ember else Look.soft
     background = box(if (warn) Look.peach else Look.well, Radius.pill(Size.tag))
     setPadding(dp(Space.s8), 0, dp(Space.s12), 0)
     minimumHeight = dp(Size.tag)
     icon?.let { addView(glyph(it, fg), lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s4) }) }
-    addView(text(Type.text14, label, fg, Weight.strong))
+    addView(text(texts.line, label, fg))
 }
 
-fun Context.section(label: String) = text(Type.text20, label, Look.ink, Weight.strong).apply {
-    setPadding(dp(Space.s4), dp(Space.s24), dp(Space.s4), dp(Space.s12))
+fun Context.section(label: String) = text(texts.section, label, if (texts == Texts.SMALL) Look.soft else Look.ink, Weight.strong).apply {
+    setPadding(dp(Space.s4), dp(Space.s24), dp(Space.s4), dp(texts.pad))
     heading()
 }
 
@@ -214,7 +222,7 @@ fun View.heading() {
     if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
 }
 
-fun Context.note(s: String) = text(Type.text14, s, Look.soft).apply { setPadding(dp(Space.s4), dp(Space.s16), dp(Space.s4), 0) }
+fun Context.note(s: String) = text(texts.line, s, Look.soft).apply { setPadding(dp(Space.s4), dp(Space.s16), dp(Space.s4), 0) }
 
 fun Context.banner(s: String, action: View? = null) = row {
     gravity = Gravity.TOP
@@ -222,7 +230,7 @@ fun Context.banner(s: String, action: View? = null) = row {
     setPadding(dp(Space.s16), dp(Space.s12), dp(Space.s16), dp(Space.s12))
     addView(glyph(R.drawable.ic_alert, Look.ember), lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s8); topMargin = dp(Space.s4) })
     addView(column {
-        addView(text(Type.text14, s))
+        addView(text(texts.line, s))
         action?.let { addView(it, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = dp(Space.s4); bottomMargin = -dp((Size.touch - Size.buttonSmall) / 2f) }) }
     }, lp(0, WRAP_CONTENT, 1f))
 }
@@ -239,19 +247,71 @@ fun topRounded(color: Int, radius: Float) = GradientDrawable().apply {
     cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
 }
 
-class Head(ctx: Context) {
+class Head(ctx: Context, lead: Boolean = false) {
     val eye = PebbleView(ctx)
-    val title = ctx.text(Type.text24, "", Look.ink, Weight.strong).apply { balanced() }
-    val line = ctx.text(Type.text16, "", Look.soft).apply { balanced() }
-    val words = ctx.column {
-        addView(title)
-        addView(line, lp { topMargin = ctx.dp(Space.s4) })
+    val title = Headline(ctx, lead = lead)
+    val line = ctx.text(Type.text18, "", Look.soft).apply { balanced() }
+    val view = ctx.column {
+        addView(eye, lp(ctx.dp(Space.s64), ctx.dp(Space.s64)))
+        addView(title, lp { topMargin = ctx.dp(Space.s12) })
+        addView(line, lp { topMargin = ctx.dp(Space.s8) })
     }
-    val view = ctx.row {
-        gravity = Gravity.TOP
-        addView(eye, lp(ctx.dp(Space.s64), ctx.dp(Space.s64)) { marginEnd = ctx.dp(Space.s16) })
-        addView(words, lp(0, WRAP_CONTENT, 1f) { topMargin = ctx.dp(Space.s8) })
+}
+
+class Headline(ctx: Context, words: CharSequence = "", lead: Boolean = false) : TextView(ctx) {
+    var lead = lead
+        set(v) {
+            field = v
+            fit()
+        }
+    // Read once, since the page after this one may use the other set while this one fades out.
+    private val texts = ctx.texts
+    private var step: Text? = null
+    private var room = 0
+
+    init {
+        setTextColor(Look.ink)
+        balanced()
+        text = words
     }
+
+    override fun onTextChanged(s: CharSequence, start: Int, before: Int, after: Int) {
+        super.onTextChanged(s, start, before, after)
+        fit()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) room = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+        fit()
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    // The step for its length, or the first one below it that keeps every word whole. Typed only when the step changes,
+    // since a new size asks for another layout.
+    private fun fit() {
+        val most = if (texts == Texts.SMALL) Type.text24 else Type.headline(length(), lead)
+        val best = if (room <= 0) most else listOf(Type.text48, Type.text36, Type.text24, Type.text18).dropWhile { it !== most }.let { steps -> steps.firstOrNull(::whole) ?: steps.last() }
+        if (best === step) return
+        step = best
+        Look.type(this, best, Weight.strong)
+    }
+
+    private fun whole(t: Text): Boolean {
+        val ink = TextPaint(paint).apply {
+            textSize = Look.px(context, t)
+            letterSpacing = t.tracking
+        }
+        val s = text.toString()
+        // Line breaks rather than spaces, which Japanese and Thai don't write.
+        val breaks = BreakIterator.getLineInstance().apply { setText(s) }
+        return generateSequence(breaks.first()) { breaks.next().takeIf { it != BreakIterator.DONE } }
+            .zipWithNext().all { (from, to) -> ink.measureText(s.substring(from, to).trimEnd()) <= room }
+    }
+}
+
+fun TextView.answer(s: CharSequence, weight: Int = Weight.text) {
+    Look.type(this, Type.answer(s.length), weight)
+    say(s)
 }
 
 // Even lines, so a short sentence never leaves one word alone on the last line.
@@ -274,22 +334,32 @@ fun Context.mark(kind: Mark) = FrameLayout(this).apply {
 }
 
 fun Context.groupRow(lead: View?, title: String, line: CharSequence, lineColor: Int = Look.soft, trailing: View? = null) = row {
-    minimumHeight = dp(Size.round + 2 * Space.s12)
-    setPadding(0, dp(Space.s12), 0, dp(Space.s12))
+    val small = texts == Texts.SMALL
+    minimumHeight = dp(if (small) Size.touch else Size.round + 2 * Space.s12)
+    setPadding(0, dp(texts.pad), 0, dp(texts.pad))
     lead?.let { addView(it, lp(dp(Size.round), dp(Size.round)) { marginEnd = dp(Space.s16) }) }
+    // A button, a tag or a value that would leave the words less than about 20 characters goes under them.
+    val least = if (small) Space.s128 * resources.configuration.fontScale else 200f
+    val under = (trailing is TextView || trailing is LinearLayout) && line.isNotEmpty() && trailing!!.run {
+        measure(0, 0)
+        val taken = 2 * Space.s32 + Space.s12 + if (lead == null) 0f else Size.round + Space.s16
+        dp(resources.configuration.screenWidthDp - taken) - measuredWidth < dp(least)
+    }
     // Read as one item; a tappable row already groups its words itself, so then the column steps aside.
     addView(object : LinearLayout(context) {
         override fun isScreenReaderFocusable() = !(parent as View).isClickable
     }.apply {
         orientation = LinearLayout.VERTICAL
-        addView(text(Type.text16, title, Look.ink, Weight.strong))
-        if (line.isNotEmpty()) addView(text(Type.text14, line, lineColor))
+        addView(text(texts.row, title, Look.ink, Weight.strong))
+        if (line.isNotEmpty()) addView(text(texts.line, line, lineColor))
+        if (under) addView(trailing, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = dp(Space.s4) })
     }, lp(0, WRAP_CONTENT, 1f))
-    trailing?.let { addView(it, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(Space.s12) }) }
+    if (!under) trailing?.let { addView(it, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(Space.s12) }) }
 }
 
 fun Context.group(rows: List<View>) = card().apply {
-    setPadding(dp(Space.s16), 0, dp(Space.s16), 0)
+    val ends = dp(if (texts == Texts.SMALL) Space.s4 else 0f)
+    setPadding(dp(Space.s16), ends, dp(Space.s16), ends)
     rows.forEachIndexed { i, r ->
         if (i > 0) addView(View(context).apply { setBackgroundColor(Look.line) }, lp(MATCH_PARENT, dp(Border.hair)))
         addView(r)

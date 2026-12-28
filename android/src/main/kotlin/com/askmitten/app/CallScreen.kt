@@ -39,7 +39,7 @@ class CallScreen(app: MittenActivity, private val callId: String) : PageScreen(a
         title("whose call is this?", "${app.name(call)}, ${RunRows.took(call.ms)}.")
         body.addView(words(app, call.said.take(SHOWN)), lp { topMargin = c.dp(Space.s24) })
         body.addView(c.section("your clients"))
-        body.addView(if (people.isEmpty()) c.text(Type.text16, "no one yet. share their WhatsApp chat with me first, then pick them here.", Look.soft) else c.group(people.map { p ->
+        body.addView(if (people.isEmpty()) c.text(c.texts.row, "no one yet. share their WhatsApp chat with me first, then pick them here.", Look.soft) else c.group(people.map { p ->
             c.groupRow(c.lead(R.drawable.ic_person, Look.well, Look.ink), p.name, "").apply {
                 setOnClickListener {
                     CallNotes.give(c, callId, p.id)
@@ -66,7 +66,7 @@ class CallScreen(app: MittenActivity, private val callId: String) : PageScreen(a
 private fun words(app: MittenActivity, said: List<Said>, me: Set<Int>? = null) = app.column {
     background = app.box(Look.well, Radius.inner)
     setPadding(app.dp(Space.s16), app.dp(Space.s4), app.dp(Space.s16), app.dp(Space.s12))
-    said.forEach { addView(app.text(Type.text14, me?.let { m -> if (it.speaker in m) "you: " else "them: " }.orEmpty() + it.text), lp { topMargin = app.dp(Space.s8) }) }
+    said.forEach { addView(app.text(app.texts.line, me?.let { m -> if (it.speaker in m) "you: " else "them: " }.orEmpty() + it.text), lp { topMargin = app.dp(Space.s8) }) }
 }
 
 // The calls on a client's page: when each was, how long, and its words on a tap.
@@ -99,7 +99,7 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
         val open = call.id in opened
         val working = CallNotes.working(call.id)
         val line = RunRows.took(call.ms) + if (working) "\nlooking for what's pending…" else ""
-        addView(app.groupRow(app.lead(R.drawable.ic_phone, Look.well, Look.ink), app.name(call), line, trailing = app.text(Type.text14, if (open) "close" else "read it", Look.soft)).apply {
+        addView(app.groupRow(app.lead(R.drawable.ic_phone, Look.well, Look.ink), app.name(call), line, trailing = app.text(app.texts.line, if (open) "close" else "read it", Look.soft)).apply {
             setOnClickListener {
                 if (!opened.add(call.id)) opened -= call.id
                 refresh()
@@ -107,7 +107,7 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
             pressable()
         })
         if (call.answer == null && !working) {
-            CallNotes.failure(call.id)?.let { addView(app.text(Type.text14, it, Look.soft)) }
+            CallNotes.failure(call.id)?.let { addView(app.text(app.texts.line, it, Look.soft)) }
             addView(app.button("look for what's pending", Btn.QUIET, small = true) { CallNotes.start(app, call.id); refresh() }, lp(WRAP_CONTENT, WRAP_CONTENT) { bottomMargin = app.dp(Space.s8) })
         }
         if (open) addView(words(app, call.said, call.me))
@@ -121,19 +121,19 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
     // Asks who the user is on this call, and puts a wrong guess right.
     private fun which(call: Call) = app.column {
         val alone = call.speakers.size == 1
-        addView(app.text(Type.text16, if (alone) "is this you?" else "which one is you?", Look.ink, Weight.strong).apply { heading() })
-        if (CallNotes.asks(call)) addView(app.text(Type.text14, "from your call, ${app.name(call)}. then i can tell what's pending.", Look.soft))
+        addView(app.text(app.texts.row, if (alone) "is this you?" else "which one is you?", Look.ink, Weight.strong).apply { heading() })
+        if (CallNotes.asks(call)) addView(app.text(app.texts.line, "from your call, ${app.name(call)}. then i can tell what's pending.", Look.soft))
         call.speakers.forEach { s ->
             val said = call.said.filter { it.speaker == s }.map { it.text }
             val line = said.firstOrNull { it.length >= TELLING } ?: said.maxBy { it.length }
             addView(app.row {
                 val now = call.me.orEmpty()
-                addView(app.text(Type.text14, "“${short(line)}”"), lp(0, WRAP_CONTENT, 1f) { topMargin = app.dp(Space.s4); bottomMargin = app.dp(Space.s4) })
+                addView(app.text(app.texts.line, "“${short(line)}”"), lp(0, WRAP_CONTENT, 1f) { topMargin = app.dp(Space.s4); bottomMargin = app.dp(Space.s4) })
                 // One person can be heard as two, so with more than two voices each is picked by itself.
                 val several = call.speakers.size > 2
                 addView(if (s !in now) app.button("that's me", Btn.QUIET, small = true) { CallNotes.me(app, call.id, if (several) now + s else setOf(s)) }
                     else if (several) app.button("not me", Btn.QUIET, small = true) { CallNotes.me(app, call.id, now - s) }
-                    else app.text(Type.text14, "you", Look.ink, Weight.strong).apply { setPadding(0, app.dp(Space.s12), app.dp(Space.s16), app.dp(Space.s12)) },
+                    else app.text(app.texts.line, "you", Look.ink, Weight.strong).apply { setPadding(0, app.dp(Space.s12), app.dp(Space.s16), app.dp(Space.s12)) },
                     lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = app.dp(Space.s12) })
             })
         }

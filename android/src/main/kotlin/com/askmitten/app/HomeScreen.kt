@@ -25,32 +25,31 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         isFocusable = false
     }
 
-    private val title = c.text(Type.text30, "", Look.ink, Weight.strong).apply {
+    private val title = Headline(c, lead = true).apply {
         gravity = Gravity.CENTER
-        balanced()
         heading()
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    private val line = c.text(Type.text16, "", Look.soft).apply {
+    private val line = c.text(Type.text18, "", Look.soft).apply {
         gravity = Gravity.CENTER
         balanced()
     }
-    private val open = c.text(Type.text16, "", Look.ink, Weight.strong).apply {
+    private val open = c.text(Type.text18, "", Look.ink, Weight.strong).apply {
         gravity = Gravity.CENTER
         balanced()
         minimumHeight = c.dp(Size.touch)
         setOnClickListener { people() }
         pressable()
     }
-    private val step = c.ellipsized(Type.text14, Look.soft).apply { gravity = Gravity.CENTER }
+    private val step = c.ellipsized(Type.text16, Look.soft).apply { gravity = Gravity.CENTER }
 
-    private val needTitle = c.text(Type.text16, "", Look.ink, Weight.strong).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+    private val needTitle = c.text(Type.text18, "", Look.ink, Weight.strong).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
     private val need = c.row {
         background = c.box(Look.peach, Radius.card)
         setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
         addView(c.column {
             addView(needTitle)
-            addView(c.ellipsized(Type.text14, Look.ember).apply { text = "waiting for your ok" })
+            addView(c.ellipsized(Type.text16, Look.ember).apply { text = "waiting for your ok" })
         }, lp(0, WRAP_CONTENT, 1f) { marginEnd = c.dp(Space.s12) })
         val bleed = -c.dp((Size.touch - Size.buttonSmall) / 2f)
         // The row itself carries "look" for TalkBack, so the question and its button are one stop.
@@ -290,7 +289,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
             }
             else -> {
                 eye.mood = PebbleView.Mood.IDLE
-                title.say("what should i do?")
+                title.say("what\u00A0should i do?")
                 val who = People(Clients.list(c))
                 if (who.pending.isNotEmpty()) {
                     val said = "pending with ${who.names(who.pending)}."
@@ -308,6 +307,10 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
             }
         }
         line.visibility = if (line.text.isNullOrBlank()) View.GONE else View.VISIBLE
+        val answer = ended != null && state.startsWith("ended")
+        Look.type(line, if (answer) Type.answer(line.length()) else Type.text18, color = if (answer) Look.ink else Look.soft)
+        // Past about three lines, centred words are hard to read.
+        listOf(title, line).forEach { it.gravity = if (line.length() > LONG) Gravity.START else Gravity.CENTER }
         // Set once, never hidden and shown again, which would drop TalkBack's focus from stop on every step of a run.
         listOf(open, step, need, fix, stop).forEach { v -> (if (v in visible) View.VISIBLE else View.GONE).let { if (v.visibility != it) v.visibility = it } }
         // Hidden, never gone, so Mitten doesn't jump when a state takes the mic away.
@@ -365,6 +368,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
 
     private companion object {
         const val MITTEN = Space.s128
+        const val LONG = 100
         // Long enough to glance back at an answer; longer, and home looks stale.
         const val DONE_MS = 5 * 60_000L
     }

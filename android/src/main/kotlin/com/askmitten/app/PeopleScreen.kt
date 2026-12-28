@@ -64,7 +64,7 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
 
     private fun row(p: Client, line: String, at: Long): View {
         val day = if (at > 0) day(RunRows.date(at)) else ""
-        return c.groupRow(null, p.name, line, trailing = c.text(Type.text14, day, Look.soft)).apply {
+        return c.groupRow(null, p.name, line, trailing = c.text(c.texts.line, day, Look.soft)).apply {
             minimumHeight = c.dp(Size.touch + Space.s8)
             (getChildAt(0) as LinearLayout).let { words ->
                 for (i in 0 until words.childCount) (words.getChildAt(i) as TextView).apply {
@@ -84,8 +84,8 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
         gravity = Gravity.CENTER_HORIZONTAL
         setPadding(c.dp(Space.s16), c.dp(Space.s64), c.dp(Space.s16), 0)
         addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
-        addView(c.text(Type.text24, "no one yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
-        addView(c.text(Type.text16, "in WhatsApp, open a client's chat, tap Export chat and pick me. i'll make their page.", Look.soft).apply {
+        addView(c.text(c.texts.section, "no one yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
+        addView(c.text(c.texts.row, "in WhatsApp, open a client's chat, tap Export chat and pick me. i'll make their page.", Look.soft).apply {
             gravity = Gravity.CENTER
             balanced()
             maxWidth = c.dp(Space.s256)
@@ -135,9 +135,9 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         part("follow up", items.filter { it.note.kind == NoteKind.WAIT }.map { it.view })
         val before = if (p.stale && p.notes.orEmpty().any { it.call == null }) " what you see here is from before." else ""
         val said = when {
-            working -> c.text(Type.text16, LOOKING).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
+            working -> c.text(c.texts.row, LOOKING).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
             p.unread -> c.banner((failure ?: if (p.stale) "i haven't looked through the newest messages yet." else NOT_LOOKED) + before, c.button("try again", Btn.PRIMARY, small = true) { Clients.note(c, id) })
-            notes.isEmpty() && !waits -> c.text(Type.text16, "nothing pending in what i've seen.").apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
+            notes.isEmpty() && !waits -> c.text(c.texts.row, "nothing pending in what i've seen.").apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
             else -> null
         }
         said?.let { body.addView(it, lp { topMargin = c.dp(Space.s24) }) }
@@ -154,10 +154,10 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
     private fun fact(label: String, value: String) = c.row {
         gravity = Gravity.TOP
         setPadding(0, c.dp(Space.s12), 0, c.dp(Space.s12))
-        val name = c.text(Type.text14, label, Look.soft)
+        val name = c.text(c.texts.line, label, Look.soft)
         val wide = FACTS.values.maxOf { name.paint.measureText(it) }.toInt() + c.dp(Space.s16)
         addView(name, lp(wide, WRAP_CONTENT))
-        addView(c.text(Type.text14, value), lp(0, WRAP_CONTENT, 1f))
+        addView(c.text(c.texts.line, value), lp(0, WRAP_CONTENT, 1f))
         together()
     }
 
@@ -165,13 +165,13 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         // The mark keeps "Layla, yesterday, 12:00" in that order when the name is in Arabic.
         private val source = "\u200e" + listOfNotNull(if (note.kind == NoteKind.OPEN) "one of you" else if (note.line.mine) "you" else who, note.call?.let { onCall(app, it) },
             at(c, note.call?.let { Calls.find(c, it) }?.began ?: note.line.at)).joinToString(", ")
-        private val title = c.text(Type.text16, note.what, Look.ink, Weight.strong).apply { gravity = Gravity.LEFT }
-        private val line = c.text(Type.text14, source, Look.soft).apply {
+        private val title = c.text(c.texts.row, note.what, Look.ink, Weight.strong).apply { gravity = Gravity.LEFT }
+        private val line = c.text(c.texts.line, source, Look.soft).apply {
             gravity = Gravity.LEFT
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         private val said = c.column {
-            addView(c.text(Type.text14, "“${if (note.line.text.length > LONG) "…${note.quote}…" else note.line.text}”").apply {
+            addView(c.text(c.texts.line, "“${if (note.line.text.length > LONG) "…${note.quote}…" else note.line.text}”").apply {
                 background = c.box(Look.well, Radius.row)
                 setPadding(c.dp(Space.s12), c.dp(Space.s8), c.dp(Space.s12), c.dp(Space.s8))
             }, lp { topMargin = c.dp(Space.s8) })

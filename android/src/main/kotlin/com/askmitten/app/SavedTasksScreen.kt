@@ -25,8 +25,8 @@ sealed class SavedTaskRef {
 
 private fun Context.time(text: String, half: String) = row {
     gravity = Gravity.TOP
-    addView(text(Type.text30, text, Look.ink, Weight.strong).apply { fontFeatureSettings = "tnum" })
-    if (half.isNotEmpty()) addView(text(Type.text14, half, Look.soft, Weight.strong), lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(Space.s4) })
+    addView(text(texts.section, text, Look.ink, Weight.strong).apply { fontFeatureSettings = "tnum" })
+    if (half.isNotEmpty()) addView(text(texts.line, half, Look.soft), lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(Space.s4) })
 }
 
 fun Context.appIcon(pkg: String, size: Float, radius: Float): View =
@@ -104,11 +104,11 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
         val (once, routines) = schedules.partition { it.once }
         if (once.isNotEmpty()) {
             list.addView(c.section("once"))
-            once.forEach { list.addView(schedule(it), lp { bottomMargin = c.dp(Space.s12) }) }
+            once.forEach { list.addView(schedule(it), lp { bottomMargin = c.dp(Space.s8) }) }
         }
         if (routines.isNotEmpty()) {
             list.addView(c.section("routines"))
-            routines.forEach { list.addView(schedule(it), lp { bottomMargin = c.dp(Space.s12) }) }
+            routines.forEach { list.addView(schedule(it), lp { bottomMargin = c.dp(Space.s8) }) }
         }
         if (rules.isNotEmpty()) {
             list.addView(c.section("rules"))
@@ -117,7 +117,7 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
                     Checks.one(c, Checks.Id.READ_NOTIFS)?.fix?.invoke(app)
                 }), lp { bottomMargin = c.dp(Space.s12) })
             }
-            rules.forEach { list.addView(rule(it), lp { bottomMargin = c.dp(Space.s12) }) }
+            rules.forEach { list.addView(rule(it), lp { bottomMargin = c.dp(Space.s8) }) }
         }
         if (runs) list.addView(c.note(if (Prefs.askFirst(c)) "orders, messages and payments still wait for your ok, every time."
         else "these act on their own. card, upi and wallet payments always wait for you."))
@@ -129,8 +129,8 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
             setPadding(c.dp(Space.s16), c.dp(Space.s64), c.dp(Space.s16), 0)
             addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
             // Wrap-content, not the default match-parent: in this wrap-content column that clips it to the line below's width at one line's height.
-            addView(c.text(Type.text24, "nothing to do on my own yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER }, lp(WRAP_CONTENT, WRAP_CONTENT))
-            addView(c.text(Type.text16, "say “at 6, order dinner”, “every day at 7, order milk” or “whenever Mei messages, read it to me”. " +
+            addView(c.text(c.texts.section, "nothing to do on my own yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER }, lp(WRAP_CONTENT, WRAP_CONTENT))
+            addView(c.text(c.texts.row, "say “at 6, order dinner”, “every day at 7, order milk” or “whenever Mei messages, read it to me”. " +
                 if (Prefs.askFirst(c)) "i'll show you before i save." else "you can undo it right after i save.", Look.soft).apply {
                 gravity = Gravity.CENTER
                 maxWidth = c.dp(Space.s256)
@@ -141,15 +141,15 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
 
     // The when-row's words sit in a weighted box, so a long time or app name ellipsizes and the switch always keeps its room.
     private fun shell(lead: View, status: LinearLayout, task: String, toggle: Toggle, open: () -> Unit) = c.card().apply {
-        setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
+        setPadding(c.dp(Space.s16), c.dp(Space.s12), c.dp(Space.s16), c.dp(Space.s12))
         // The switch's touch target is taller than the line it sits on; the row gives that back to the card's padding.
         val bleed = -c.dp(Space.s8)
         addView(c.row {
             addView(lead, lp(0, WRAP_CONTENT, 1f))
             addView(toggle, lp(c.dp(Space.s48), c.dp(Size.touch)))
         }, lp(h = c.dp(Size.touch)) { topMargin = bleed; bottomMargin = bleed })
-        addView(c.text(Type.text16, task, Look.ink, Weight.strong), lp { topMargin = c.dp(Space.s8) })
-        addView(status, lp { topMargin = c.dp(Space.s4) })
+        addView(c.text(c.texts.row, task, Look.ink, Weight.strong), lp { topMargin = c.dp(Space.s4) })
+        addView(status)
         setOnClickListener { open() }
         pressable()
     }
@@ -165,14 +165,14 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
         val (time, half) = w?.let { Wording.clock(c, it.time) } ?: (s.spec to "")
         val lead = c.row {
             addView(c.time(time, half).apply { (getChildAt(0) as TextView).apply { maxLines = 1; ellipsize = END } })
-            addView(c.text(Type.text14, w?.let(Wording::repeat).orEmpty(), Look.soft, Weight.strong).apply { maxLines = 1; ellipsize = END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s8) })
+            addView(c.text(c.texts.line, w?.let(Wording::repeat).orEmpty(), Look.soft).apply { maxLines = 1; ellipsize = END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s8) })
         }
         val status = c.row()
         fun paint(s: Schedules.Schedule) {
             status.removeAllViews()
             val (line, tone) = Wording.status(s)
             if (tone == Wording.Tone.GOOD) status.addView(c.glyph(R.drawable.ic_check, Look.good), lp(c.dp(Size.iconSmall), c.dp(Size.iconSmall)) { marginEnd = c.dp(Space.s4) })
-            status.addView(c.text(Type.text14, (line + Wording.aloud(s.say)).removePrefix(" · "), if (tone == Wording.Tone.EMBER) Look.ember else Look.soft))
+            status.addView(c.text(c.texts.line, (line + Wording.aloud(s.say)).removePrefix(" · "), if (tone == Wording.Tone.EMBER) Look.ember else Look.soft))
         }
         paint(s)
         lateinit var card: LinearLayout
@@ -190,10 +190,10 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
     private fun rule(r: Rules.Rule): View {
         val lead = c.row {
             addView(c.appIcon(r.pkg, Space.s32, Radius.r8), lp(c.dp(Space.s32), c.dp(Space.s32)) { marginEnd = c.dp(Space.s8) })
-            addView(c.text(Type.text20, Wording.appName(r), Look.ink, Weight.strong).apply { maxLines = 1; ellipsize = END; maxWidth = c.dp(Space.s128) })
-            addView(c.text(Type.text14, Wording.match(r), Look.soft, Weight.strong).apply { maxLines = 1; ellipsize = END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s8) })
+            addView(c.text(c.texts.section, Wording.appName(r), Look.ink, Weight.strong).apply { maxLines = 1; ellipsize = END; maxWidth = c.dp(Space.s128) })
+            addView(c.text(c.texts.line, Wording.match(r), Look.soft).apply { maxLines = 1; ellipsize = END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s8) })
         }
-        val line = c.text(Type.text14, "", Look.soft)
+        val line = c.text(c.texts.line, "", Look.soft)
         fun paint(paused: Boolean) {
             val start = if (paused) "paused" else if (Prefs.askFirst(c)) "asks before it starts" else "starts by itself"
             line.text = listOfNotNull(start, Wording.ALOUD.takeIf { r.say && Features.SPEECH }).joinToString(" · ")
@@ -275,7 +275,7 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
 
     private fun top(tag: View, task: String, paused: Boolean) {
         body.addView(tag, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8); marginStart = c.dp(Space.s4) })
-        body.addView(c.text(Type.text30, task, Look.ink, Weight.strong).apply { setPadding(c.dp(Space.s4), c.dp(Space.s16), c.dp(Space.s4), 0) })
+        body.addView(Headline(c, task).apply { setPadding(c.dp(Space.s4), c.dp(Space.s16), c.dp(Space.s4), 0) })
         pausedBanner = c.banner("paused. i won't run this until you turn it back on.").also {
             it.visibility = if (paused) View.VISIBLE else View.GONE
             body.addView(it, lp { topMargin = c.dp(Space.s16) })
@@ -290,8 +290,10 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
                 if (i > 0) addView(View(c).apply { setBackgroundColor(Look.line) }, lp(MATCH_PARENT, c.dp(Border.hair)))
                 addView(c.row {
                     minimumHeight = c.dp(Size.touch)
-                    addView(c.text(Type.text16, k, Look.soft), lp(0, WRAP_CONTENT, 1f))
-                    addView(v, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s16) })
+                    // Words wrap beside their label; a switch keeps its own width.
+                    val words = v is TextView
+                    addView(c.text(c.texts.row, k, Look.ink, Weight.strong), if (words) lp(WRAP_CONTENT) else lp(0, WRAP_CONTENT, 1f))
+                    addView(v, (if (words) lp(0, WRAP_CONTENT, 1f) else lp(WRAP_CONTENT)).apply { marginStart = c.dp(Space.s16) })
                     if (i == 0 && first != null) {
                         setOnClickListener { first() }
                         pressable()
@@ -301,7 +303,7 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
         }, lp { topMargin = c.dp(Space.s24) })
     }
 
-    private fun value(s: CharSequence) = c.text(Type.text16, s, Look.ink, Weight.strong).apply { gravity = Gravity.END }
+    private fun value(s: CharSequence) = c.text(c.texts.line, s, Look.soft).apply { gravity = Gravity.END }
 
     private fun switch(on: Boolean, task: String, change: (Boolean) -> Unit) = c.toggle(on, task) { change(it); flipped(!it) }.apply {
         layoutParams = LinearLayout.LayoutParams(c.dp(Space.s48), c.dp(Size.touch))
@@ -370,10 +372,9 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
                 else -> Mark.QUIET
             }
             val line = l.text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()
-            val day = c.text(Type.text14, Wording.day(java.time.Instant.ofEpochMilli(l.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()), Look.soft)
-            val r = c.groupRow(c.mark(mark), Wording.outcome(l.title), line, if (mark == Mark.WARN) Look.ember else Look.soft, day)
+            val day = c.text(c.texts.line, Wording.day(java.time.Instant.ofEpochMilli(l.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()), Look.soft)
+            val r = c.groupRow(c.mark(mark), Wording.outcome(l.title), line, if (mark == Mark.WARN) Look.ember else Look.soft, day).apply { gravity = Gravity.TOP }
             (r.getChildAt(1) as? LinearLayout)?.getChildAt(1)?.let { (it as TextView).maxLines = 2; it.ellipsize = android.text.TextUtils.TruncateAt.END }
-            day.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.TOP; marginStart = c.dp(Space.s12) }
             body.addView(c.group(listOf(r)))
         }
         end(s.task, if (s.once) "task" else "routine") { Schedules.remove(c, s.id) }
