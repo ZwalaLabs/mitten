@@ -907,7 +907,7 @@ class AskActivity : Activity() {
             else -> {
                 state = "idle"
                 head.eye.mood = PebbleView.Mood.IDLE
-                head.title.say("what should i do?")
+                head.title.say("what\u00A0should i do?")
                 head.line.text = "say it or type it. i'll use your apps for you."
                 resting = true
             }

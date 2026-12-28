@@ -281,7 +281,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
             }
             else -> {
                 eye.mood = PebbleView.Mood.IDLE
-                title.say("what should i do?")
+                title.say("what\u00A0should i do?")
                 line.text = when {
                     runs.isEmpty() -> "try “set an alarm for 7”, “text Kenji i'm running late” or “what's the weather in Lisbon?”"
                     Checks.one(c, Checks.Id.POWER)?.state == Checks.State.ON -> "tap the mic and say it, or hold the power button from anywhere."
