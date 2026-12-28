@@ -19,7 +19,7 @@ const files = [...DOCS.map((d) => d.file), 'AGENTS.md'];
 
 const body = `# Mitten
 
-> Mitten is an open-source Android app: a CRM that lives on your phone, for people who sell on their own. Share a client's WhatsApp chat with it and it makes a page for them, with what is pending and what to follow up. It can add calls your phone's own dialer recorded, for clients only, and tells you each morning what is pending. It also does tasks in your apps when you ask, by reading the screen and tapping and typing the way a person would. It never replies to clients by itself. It runs on Android 14 and up and is a free alpha that anyone can download. Its code is under AGPL-3.0-only.
+> Mitten is an open-source Android app: a CRM that lives on your phone, for people who sell on their own. Share a client's WhatsApp chat with it and it makes a page for them, with what is pending and what to follow up. It can add calls of up to 10 minutes that your phone's own dialer recorded, for clients only, and tells you each morning what is pending. It also does tasks in your apps when you ask, by reading the screen and tapping and typing the way a person would. It never replies to a client unless you ask it to or set up a rule that does. It runs on Android 14 and up and is a free alpha that anyone can download. Its code is under AGPL-3.0-only.
 
 The code lives at ${GITHUB}. To build Mitten, clone the repo and follow SETUP.md: \`scripts/setup.sh\` takes a fresh clone to a debug build on an emulator with no keys.
 

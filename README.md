@@ -13,12 +13,12 @@ A CRM that lives on your phone, for people who sell on their own. Mitten finds w
 ## What it can do
 
 - **A page per client.** Share a client's WhatsApp chat with Mitten and it lists what's pending and what to follow up, each with the message behind it.
-- **Calls too.** If your phone's own dialer records calls and you let Mitten find them, it writes out the ones with your clients and adds what's pending. It never opens anyone else's calls unless you share one with it.
+- **Calls too.** If your phone's own dialer records calls and you let Mitten find them, it writes out the ones with your clients, up to 10 minutes each, and adds what's pending. On some phones, such as those with Google's Phone app, you share the recording with Mitten yourself. It never opens anyone else's calls unless you share one with it.
 - **A morning notification** with what's pending and who to follow up with.
 - **Shows you where to tap.** Ask how to do something and Mitten points at the next thing to tap.
 - **Tasks in your apps.** "text Kenji: running 10 minutes late", "read my notifications", "switch to dark mode", once, at set times ("every Monday at 9…") or when a notification arrives ("whenever Mei texts, read it to me").
 
-Mitten never replies to clients by itself. It checks before anything it can't take back, such as an order, a delete or a message to someone you didn't name. Payments and passwords are always left to you.
+Mitten never replies to a client unless you ask it to or set up a rule that does. It checks before anything it can't take back, such as an order, a delete or a message to someone you didn't name. Payments and passwords are always left to you.
 
 ## Install
 
