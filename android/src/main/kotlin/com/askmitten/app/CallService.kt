@@ -4,7 +4,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
@@ -33,6 +35,7 @@ class CallService : Service() {
             var call: Call? = null
             val trouble = Calls.add(ctx, r) { call = it }
             say(ctx, r, auto, call, trouble)
+            Handler(Looper.getMainLooper()).post { Agent.onChange?.invoke() }
         }
 
         // One per recording, so the next call's doesn't take away this one's Try again.
@@ -46,13 +49,16 @@ class CallService : Service() {
         private fun say(ctx: Context, r: Recording, auto: Boolean, call: Call?, trouble: String?) {
             // Nobody asked about a call that holds nothing.
             if (auto && trouble == Calls.EMPTY) return
+            call?.takeIf { it.client == null }?.let {
+                return Agent.notifyUser(ctx, notice(r), "Whose call is this?", "I've written it out. Tap to pick the client.", emptyList(), tap = Agent.pageTap(ctx, notice(r), MittenActivity.openCall(ctx, it.id)))
+            }
             val with = r.who?.let { " with $it" }.orEmpty()
             val done = if (trouble == null) "Call written out" else "Couldn't write out the call"
             // A shared recording can't be read again later, so only the dialer's own gets the button.
             val again = if (trouble == null || trouble in Calls.FINAL || !auto) emptyList()
                 else listOf("Try again" to PendingIntent.getForegroundService(ctx, 0, intent(ctx, r, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             Agent.notifyUser(ctx, notice(r), if (trouble == null) "Call$with written out" else "Couldn't write out the call$with", sentences(trouble ?: "i've kept what was said."), again, shown = done,
-                tap = Agent.pageTap(ctx, notice(r), call?.client ?: r.who?.let { Clients.of(ctx, it) }?.id))
+                tap = Agent.pageTap(ctx, notice(r), MittenActivity.openClient(ctx, call?.client ?: r.who?.let { Clients.of(ctx, it) }?.id)))
         }
 
         // Notifications sit among other apps, so they use sentence case.

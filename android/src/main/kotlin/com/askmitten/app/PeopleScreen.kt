@@ -33,10 +33,11 @@ class PeopleScreen(app: MittenActivity) : PageScreen(app) {
 
     override fun refresh() {
         val people = Clients.list(c)
-        val key = people to LocalDate.now()
+        val key = listOf(people, Calls.unclaimed(c), LocalDate.now())
         if (key == drawn) return
         drawn = key
         list.removeAllViews()
+        unclaimedCalls(app)?.let { list.addView(it, lp { bottomMargin = c.dp(Space.s24) }) }
         list.addView(if (people.isEmpty()) empty() else c.group(people.map(::person)))
     }
 
@@ -72,9 +73,11 @@ class PeopleScreen(app: MittenActivity) : PageScreen(app) {
 
 class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
     private val chat = c.column()
+    private val calls = ClientCalls(app, id)
     private var drawn: Any? = null
 
     override fun refresh() {
+        calls.refresh()
         val p = Clients.find(c, id) ?: return view.post { app.back() }.let {}
         val key = listOf(p, LocalDate.now(), ClientNotes.working(id), ClientNotes.failure(id))
         if (key == drawn) return
@@ -83,6 +86,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         title(p.name, "from your chat up to ${at(c, p.upTo)}.")
         if (p.number.isNotEmpty() && p.number != p.name) body.addView(c.text(Type.text16, p.number, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
         notes(p)
+        body.addView(calls.view)
         body.addView(c.section("last heard"))
         body.addView(c.group(listOf(
             c.groupRow(c.lead(R.drawable.ic_person, Look.well, Look.ink), "from them", p.theirs?.let { at(c, it) } ?: "nothing yet."),

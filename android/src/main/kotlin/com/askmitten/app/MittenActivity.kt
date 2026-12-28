@@ -22,7 +22,7 @@ abstract class Screen(val app: MittenActivity) {
 }
 
 class MittenActivity : Activity() {
-    enum class Page { HOME, MENU, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP, PEOPLE, CLIENT }
+    enum class Page { HOME, MENU, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP, PEOPLE, CLIENT, CALL }
 
     class Entry(val page: Page, val arg: Any? = null)
 
@@ -91,7 +91,7 @@ class MittenActivity : Activity() {
         return pages.mapIndexedNotNull { i, p ->
             val page = runCatching { Page.valueOf(p) }.getOrNull() ?: return@mapIndexedNotNull null
             Entry(page, args.getOrNull(i)?.ifEmpty { null })
-        }.takeWhile { it.page != Page.HOME && (it.page != Page.RUN && it.page != Page.SKILL && it.page != Page.CLIENT || it.arg != null) }
+        }.takeWhile { it.page != Page.HOME && (it.page != Page.RUN && it.page != Page.SKILL && it.page != Page.CLIENT && it.page != Page.CALL || it.arg != null) }
     }
 
     // Status bar icons follow what sits under them: the sky on Home, paper elsewhere. The navigation bar always sits on paper.
@@ -278,6 +278,7 @@ class MittenActivity : Activity() {
         Page.SETUP -> SetupScreen(this)
         Page.PEOPLE -> PeopleScreen(this)
         Page.CLIENT -> ClientScreen(this, e.arg as String)
+        Page.CALL -> CallScreen(this, e.arg as String)
     }
 
     private fun show(direction: Int) {
@@ -353,8 +354,8 @@ class MittenActivity : Activity() {
     private fun trusted(i: Intent?): Entry? {
         if (i?.getStringExtra(EXTRA_KEY) != KEY) return null
         return runCatching { Page.valueOf(i.getStringExtra(EXTRA_PAGE).orEmpty()) }.getOrNull()
-            ?.takeIf { it == Page.HOME || it == Page.MENU || it == Page.SAVED_TASKS || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN || it == Page.SETUP || it == Page.PEOPLE || it == Page.CLIENT }
-            ?.let { p -> if (p == Page.RUN || p == Page.CLIENT) i.getStringExtra(EXTRA_ID)?.let { Entry(p, it) } else Entry(p) }
+            ?.takeIf { it == Page.HOME || it == Page.MENU || it == Page.SAVED_TASKS || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN || it == Page.SETUP || it == Page.PEOPLE || it == Page.CLIENT || it == Page.CALL }
+            ?.let { p -> if (p == Page.RUN || p == Page.CLIENT || p == Page.CALL) i.getStringExtra(EXTRA_ID)?.let { Entry(p, it) } else Entry(p) }
     }
 
     companion object {
@@ -376,7 +377,10 @@ class MittenActivity : Activity() {
 
         fun openRun(ctx: Context, id: String): Intent = open(ctx, Page.RUN).putExtra(EXTRA_ID, id)
 
-        fun openClient(ctx: Context, id: String): Intent = open(ctx, Page.CLIENT).putExtra(EXTRA_ID, id)
+        // The people list when nobody's page fits.
+        fun openClient(ctx: Context, id: String?): Intent = if (id == null) open(ctx, Page.PEOPLE) else open(ctx, Page.CLIENT).putExtra(EXTRA_ID, id)
+
+        fun openCall(ctx: Context, id: String): Intent = open(ctx, Page.CALL).putExtra(EXTRA_ID, id)
 
         fun visible() = shown?.get() != null
 

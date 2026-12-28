@@ -18,6 +18,8 @@ data class CallPart(val start: Long, val said: List<Said>?)
 // client: whose page it is on, null while it is nobody's. at: when the call began, null when nothing says; added: when it came in.
 data class Call(val id: String, val file: String, val who: String?, val client: String?, val at: Long?, val added: Long, val ms: Long, val parts: List<CallPart>) {
     val whole get() = parts.all { it.said != null }
+    val said get() = parts.flatMap { it.said.orEmpty() }
+    val began get() = at ?: added
 }
 
 // Recorded calls written out, one call-ID.json each in filesDir. The sound itself is never kept.
@@ -34,8 +36,28 @@ object Calls {
     private const val OFFLINE_WAIT_MS = 20_000L
     private val adding = Any()
 
-    fun list(ctx: Context): List<Call> =
-        ctx.filesDir.listFiles { f -> f.name.startsWith("call-") && f.name.endsWith(".json") }.orEmpty().mapNotNull(::load).sortedByDescending { it.at ?: it.added }
+    private var cache: List<Call>? = null
+
+    fun list(ctx: Context): List<Call> = synchronized(this) {
+        cache ?: ctx.filesDir.listFiles { f -> f.name.startsWith("call-") && f.name.endsWith(".json") }.orEmpty().mapNotNull(::load).sortedByDescending { it.began }.also { cache = it }
+    }
+
+    fun find(ctx: Context, id: String) = list(ctx).firstOrNull { it.id == id }
+
+    // Those whose client nobody has named yet.
+    fun unclaimed(ctx: Context) = list(ctx).filter { it.client == null && it.whole }
+
+    // Null when it is gone or couldn't be kept.
+    fun change(ctx: Context, id: String, how: (Call) -> Call): Call? = synchronized(this) {
+        runCatching { find(ctx, id)?.let(how)?.also { save(ctx, it) } }.onFailure { Log.w("mitten", "a call wasn't kept: ${it.javaClass.simpleName}") }.getOrNull()
+    }
+
+    fun forget(ctx: Context, id: String) = synchronized(this) {
+        file(ctx, id).delete()
+        cache = list(ctx).filter { it.id != id }
+    }
+
+    private fun file(ctx: Context, id: String) = File(ctx.filesDir, "call-$id.json")
 
     // Writes a recording out and keeps it; blocks, so never on the main thread. Null once the whole call is kept, else what to tell the user.
     // Adding the same recording again sends only the parts still missing.
@@ -50,8 +72,7 @@ object Calls {
             val source = File(dir, "source")
             // The sound names the call, so a recording shared twice, or found and shared, is one call.
             val id = copy(ctx.contentResolver.openInputStream(r.uri) ?: return UNREADABLE, source)
-            val file = File(ctx.filesDir, "call-$id.json")
-            val old = load(file)
+            val old = find(ctx, id)
             if (old?.whole == true) return null.also { then(old) }
             val ms = CallAudio.length(source) ?: return UNREADABLE
             if (ms > MAX_MS) return TOO_LONG
@@ -69,7 +90,7 @@ object Calls {
                 val (answer, trouble) = sent
                 if (answer == null) return trouble
                 call = call.copy(parts = call.parts.toMutableList().also { it[i] = CallPart(p.start, said(answer, p.start)) })
-                save(file, call)
+                save(ctx, call)
             }
             then(call)
             return null
@@ -94,11 +115,13 @@ object Calls {
         }
     }
 
-    private fun save(file: File, c: Call) {
+    private fun save(ctx: Context, c: Call) = synchronized(this) {
+        val file = file(ctx, c.id)
         val tmp = File(file.path + ".tmp")
         tmp.writeText(json(c).toString())
         // A rename is atomic, so a process killed mid-write leaves the old call, not half a file.
         if (!tmp.renameTo(file)) error("rename failed")
+        cache = (list(ctx).filter { it.id != c.id } + c).sortedByDescending { it.began }
     }
 
     private fun json(c: Call) = JSONObject().apply {
@@ -116,7 +139,7 @@ object Calls {
         }))
     }
 
-    private fun load(file: File): Call? = if (!file.isFile) null else runCatching {
+    private fun load(file: File): Call? = runCatching {
         val o = JSONObject(file.readText())
         val parts = o.getJSONArray("parts")
         Call(

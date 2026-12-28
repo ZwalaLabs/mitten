@@ -2110,13 +2110,11 @@ object Agent {
     // How a shared chat went: a tap opens the client's page, or the people list when there is none. The lock screen leaves the client's name out.
     fun pageNotice(ctx: Context, client: String?, title: String, text: String) {
         val nid = ID_PAGE_BASE + (client?.let { 1 + (it.hashCode() and 63) } ?: 0)
-        post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, nid, client), shown = if (client == null) title else "A client's page is ready")
+        post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, nid, MittenActivity.openClient(ctx, client)), shown = if (client == null) title else "A client's page is ready")
     }
 
-    fun pageTap(ctx: Context, nid: Int, client: String?): PendingIntent = PendingIntent.getActivity(
-        ctx, nid, client?.let { MittenActivity.openClient(ctx, it) } ?: MittenActivity.open(ctx, MittenActivity.Page.PEOPLE),
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
+    fun pageTap(ctx: Context, nid: Int, page: Intent): PendingIntent =
+        PendingIntent.getActivity(ctx, nid, page, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     // Held by CallService while it works. In the working group, so it never pops up over what the user is doing.
     fun callNotice(ctx: Context): Notification {
