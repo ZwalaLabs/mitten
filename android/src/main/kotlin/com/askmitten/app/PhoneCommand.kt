@@ -30,7 +30,7 @@ object PhoneCommand {
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "replied", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
-        "remember", "search", "look", "done", "fail", "wait", "help", "plan",
+        "remember", "search", "look", "people", "done", "fail", "wait", "help", "plan",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
     )
@@ -162,6 +162,7 @@ object PhoneCommand {
                 if (i < 0) route("/remember", "text" to rest(2))
                 else route("/remember", "text" to (args.subList(1, i) + args.drop(i + 2)).joinToString(" "), "replace" to args.getOrNull(i + 1).orEmpty())
             }
+            "people" -> route("/people", "who" to rest(2))
             "search" -> route("/search", "q" to rest(2))
             "look" -> route("/look", "q" to rest(2))
             "once", "every" -> {
@@ -325,6 +326,8 @@ phone replied sms|whatsapp "NAME" [--since HH:MM]   whether NAME wrote after the
                         the chat: yes with their words and time, no, or can't tell; --since is the time of the user's message
                         when known; texts by exact time from the phone's own store, WhatsApp from the notifications Mitten saw;
                         on can't tell, open the chat with phone chat and read it
+phone people ["NAME"]   what Mitten's own page on a client says: how recent it is, what is pending or to follow up, with the words
+                        behind it, what they want, prices and calls; without NAME, everyone with something pending, oldest first
 phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; the contact the user named
                         is called at once, and anyone else (a number from a screen, a name that only sounds like theirs) is checked
                         or asked about by Mitten itself, so run no phone ask first; if several contacts match, it lists them:

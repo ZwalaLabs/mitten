@@ -97,6 +97,14 @@ object Clients {
         }.singleOrNull()
     }
 
+    // The pages a name or number the user gave may mean: one that is exactly it, and else any it is a whole word of.
+    fun named(ctx: Context, who: String): List<Client> {
+        val given = plain(who).trim()
+        val all = list(ctx).map { it to plain(it.name).trim() }
+        val found = all.filter { it.second.equals(given, ignoreCase = true) }.ifEmpty { all.filter { Contacts.fits(given, it.second) || Contacts.fits(Contacts.roman(given), Contacts.roman(it.second)) } }
+        return (found.map { it.first } + listOfNotNull(of(ctx, given))).distinctBy { it.id }
+    }
+
     fun note(context: Context, id: String) {
         val ctx = context.applicationContext
         io.execute { ClientNotes.make(ctx, id, lines(ctx, id)) }

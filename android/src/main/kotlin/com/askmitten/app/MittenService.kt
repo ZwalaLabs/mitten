@@ -995,7 +995,7 @@ class MittenService : AccessibilityService() {
             // An ended run's agent can outlive it by a moment, and outside a run the run-scoped guards are off.
             path in ACTIONS && keyed && runKey != "none" && run < 0 -> ENDED
             path !in RUN_SCOPED || run >= 0 -> route(path, params, pairs, run).also {
-                if (run >= 0 && (path == "/notifs" || path == "/replied" || path == "/screen" || path == "/look" || path == "/turn" || path in ACTIONS)) Agent.sawCodes(it, notifs = path == "/notifs", from = if (path == "/replied") "in a message" else null)
+                if (run >= 0 && (path == "/notifs" || path == "/replied" || path == "/people" || path == "/screen" || path == "/look" || path == "/turn" || path in ACTIONS)) Agent.sawCodes(it, notifs = path == "/notifs", from = if (path == "/replied" || path == "/people") "in a message" else null)
             }
             !Agent.running -> NO_RUN
             // The phone script always sends this header, "none" outside a run; one that sends nothing predates run keys.
@@ -1054,6 +1054,12 @@ class MittenService : AccessibilityService() {
         "/replied" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else replied(p).also {
             Agent.readThirdParty()
             Log.i("mitten", "phone replied ${p["app"]}: ${it.substringBefore(':')}")
+        }
+        "/people" -> if (run < 0) NO_RUN else if (Agent.halted()) STOPPED else {
+            Agent.readThirdParty()
+            AgentLoop.untrace()
+            Agent.note("looking at your clients' pages")
+            ClientPage.answer(this, p["who"].orEmpty().trim(), mask = !Agent.interactive)
         }
         "/search" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else search(p["q"].orEmpty().trim(), run)
         "/look" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING

@@ -44,20 +44,20 @@ object Endpoint {
 
     // What the proxy records with each turn: who started the run, which turn it is (0 for a rule's condition check), the app
     // version and, in a run, when the commands before it ran, as "started-ended" in milliseconds before now: the phone's
-    // clock may be wrong. With "share usage stats" off, or traced false, it asks the proxy to keep no record of the call at all.
+    // clock may be wrong. With "share usage stats" off, traced false, or a client's page read in this run, it asks the proxy to keep no record of the call at all.
     fun tag(c: HttpURLConnection, ep: Config, source: RunSource, turn: Int, steps: List<AgentLoop.Step>? = null, traced: Boolean = true) {
         if (!ep.ours) return
         c.setRequestProperty("X-Mitten-Source", source.name.lowercase())
         c.setRequestProperty("X-Mitten-Turn", turn.toString())
         c.setRequestProperty("X-Mitten-Version", BuildConfig.VERSION_NAME)
-        if (!traced || !Analytics.shared) c.setRequestProperty("X-Mitten-Trace", "off")
+        if (!traced || !Analytics.shared || AgentLoop.untraced()) c.setRequestProperty("X-Mitten-Trace", "off")
         val now = SystemClock.elapsedRealtime()
         steps?.let { l -> c.setRequestProperty("X-Mitten-Steps", l.take(MAX_STEPS).joinToString(",") { "${now - it.from}-${now - it.to}" }.ifEmpty { "none" }) }
     }
 
     // Tells the proxy a run is over, so its record holds the whole run. The commands no turn reported go without their
     // results: what the model never saw doesn't leave the phone for this.
-    fun ended(ctx: Context, session: String, source: RunSource, task: String, answer: String?, startedAt: Long, e: AgentLoop.Ending, why: String?, steps: List<AgentLoop.Step>) {
+    fun ended(ctx: Context, session: String, source: RunSource, task: String, answer: String?, startedAt: Long, e: AgentLoop.Ending, why: String?, steps: List<AgentLoop.Step>, traced: Boolean) {
         val ep = load(ctx)
         if (!ep.proxy) return
         val bearer = line(ctx, TOKEN_FILE) ?: return
@@ -75,7 +75,7 @@ object Endpoint {
                 c.setRequestProperty("Content-Type", "application/json")
                 c.setRequestProperty("Accept-Encoding", "identity")
                 c.setRequestProperty("Authorization", "Bearer $bearer")
-                tag(c, ep, source, 0)
+                tag(c, ep, source, 0, traced = traced)
                 val now = SystemClock.elapsedRealtime()
                 val body = JSONObject()
                     .put("session_id", session)
