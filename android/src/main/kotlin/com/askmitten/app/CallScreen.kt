@@ -6,8 +6,8 @@ import java.time.LocalDate
 
 private fun MittenActivity.name(call: Call) = (if (call.at == null) "shared " else "") + Wording.at(this, call.began)
 
-// The first thing said, for telling one call from another.
-private fun opening(call: Call) = call.said.firstOrNull()?.text.orEmpty()
+// Enough of a turn to tell one call, or one person, from another.
+private fun short(said: String) = if (said.length > 120) said.take(120) + "…" else said
 
 // Beside the words of an item that came from a call. One that was shared doesn't say when it was, only when it came in.
 fun onCall(app: MittenActivity, id: String) = if (Calls.find(app, id)?.at == null) "on a call you shared" else "on a call"
@@ -18,7 +18,7 @@ fun unclaimedCalls(app: MittenActivity): View? {
     return app.column {
         addView(app.section("whose call is this?"))
         addView(app.group(calls.map { call ->
-            app.groupRow(app.lead(R.drawable.ic_phone, Look.well, Look.ink), app.name(call), "“${opening(call)}”").apply {
+            app.groupRow(app.lead(R.drawable.ic_phone, Look.well, Look.ink), app.name(call), "“${short(call.said.firstOrNull()?.text.orEmpty())}”").apply {
                 setOnClickListener { app.push(MittenActivity.Page.CALL, call.id) }
                 pressable()
             }
@@ -127,7 +127,7 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
             val line = said.firstOrNull { it.length >= TELLING } ?: said.maxBy { it.length }
             addView(app.row {
                 val now = call.me.orEmpty()
-                addView(app.text(Type.text14, "“${if (line.length > LONG) line.take(LONG) + "…" else line}”"), lp(0, WRAP_CONTENT, 1f) { topMargin = app.dp(Space.s4); bottomMargin = app.dp(Space.s4) })
+                addView(app.text(Type.text14, "“${short(line)}”"), lp(0, WRAP_CONTENT, 1f) { topMargin = app.dp(Space.s4); bottomMargin = app.dp(Space.s4) })
                 // One person can be heard as two, so with more than two voices each is picked by itself.
                 val several = call.speakers.size > 2
                 addView(if (s !in now) app.button("that's me", Btn.QUIET, small = true) { CallNotes.me(app, call.id, if (several) now + s else setOf(s)) }
@@ -145,6 +145,5 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
     private companion object {
         // Long enough to tell a person by, unlike a "yes" or a "hello".
         const val TELLING = 20
-        const val LONG = 120
     }
 }
