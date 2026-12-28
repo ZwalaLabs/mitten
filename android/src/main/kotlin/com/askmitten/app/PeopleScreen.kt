@@ -75,7 +75,7 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
         setPadding(c.dp(Space.s16), c.dp(Space.s64), c.dp(Space.s16), 0)
         addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
         addView(c.text(Type.text24, "no one yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
-        addView(c.text(Type.text16, "add a client and i'll make their page from your WhatsApp chat.", Look.soft).apply {
+        addView(c.text(Type.text16, "in WhatsApp, open a client's chat, tap Export chat and pick me. i'll make their page.", Look.soft).apply {
             gravity = Gravity.CENTER
             balanced()
             maxWidth = c.dp(Space.s256)
@@ -95,17 +95,21 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
     private val touched = LinkedHashMap<ClientNote, Boolean>()
     private var items = emptyList<Item>()
     private var opened: ClientNote? = null
+    private var read: Any? = null
     private var drawn: Any? = null
 
     override fun refresh() {
         val p = Clients.find(c, id) ?: return view.post { app.back() }.let {}
         val working = ClientNotes.working(id)
         val failure = ClientNotes.failure(id)
-        if (p.notes == null) touched.clear()
+        // A new reading words its items anew, so a row kept from the one before could stand beside its own copy.
+        val reading = ClientNotes.turn(id) to p.unread
+        if (reading != read) touched.clear()
+        read = reading
         val now = p.pending(NoteKind.OWE) + p.pending(NoteKind.WAIT) + touched.keys
         val notes = (items.map { it.note }.filter { it in now } + now).distinct().sortedByDescending { it.line.at }
         val facts = p.notes.orEmpty().filter { it.kind in FACTS }
-        val key = listOf(p.name, p.upTo, notes, facts, working, failure, LocalDate.now())
+        val key = listOf(p.name, p.upTo, notes, facts, working, failure, p.unread, LocalDate.now())
         if (key == drawn) return items.forEach { it.draw() }
         drawn = key
         body.removeAllViews()
@@ -114,9 +118,10 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         items = notes.map { Item(it, who) }
         part("pending", items.filter { it.note.kind == NoteKind.OWE }.map { it.view })
         part("follow up", items.filter { it.note.kind == NoteKind.WAIT }.map { it.view })
+        val before = if (p.stale && !p.notes.isNullOrEmpty()) " what you see here is from before." else ""
         val said = when {
             working -> c.text(Type.text16, LOOKING).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
-            p.notes == null -> c.banner(failure ?: NOT_LOOKED, c.button("try again", Btn.PRIMARY, small = true) { Clients.note(c, id) })
+            p.unread -> c.banner((failure ?: if (p.stale) "i haven't looked through the newest messages yet." else NOT_LOOKED) + before, c.button("try again", Btn.PRIMARY, small = true) { Clients.note(c, id) })
             notes.isEmpty() -> c.text(Type.text16, "nothing pending in what i've seen.").apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
             else -> null
         }

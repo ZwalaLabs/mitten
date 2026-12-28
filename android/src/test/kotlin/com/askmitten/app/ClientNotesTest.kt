@@ -125,7 +125,8 @@ class ClientNotesTest {
         val p = ClientNotes.settle(client(bills), bills, done = true)
         assertEquals(emptyList<ClientNote>(), p.notes)
         fun hidden(n: ClientNote) = ClientNotes.left(listOf(n), p.settled).isEmpty()
-        assertEquals(true, hidden(bills.copy(kind = NoteKind.WAIT, what = "the bills", quote = "service charge bills")))
+        assertEquals(true, hidden(bills.copy(kind = NoteKind.WAIT, what = "the bills", quote = "the last three service charge bills")))
+        assertEquals(false, hidden(bills.copy(quote = "service charge bills")))
         assertEquals(false, hidden(asked(bills.line.text, bills.quote, at = 60_000)))
         assertEquals(false, hidden(bills.copy(line = bills.line.copy(mine = true))))
         assertEquals(false, hidden(asked("Are pets allowed?", "Are pets allowed")))
@@ -145,6 +146,34 @@ class ClientNotesTest {
         assertEquals(again.take(1), ClientNotes.left(again, ClientNotes.putBack(both, both.settled.first()).settled))
         // Listed twice from the same words, both go at once.
         assertEquals(emptyList<ClientNote>(), ClientNotes.settle(client(plan, plan.copy(kind = NoteKind.WAIT)), plan, done = false).notes)
+    }
+
+    @Test
+    fun aRequestFoundLaterInASettledMessageShows() {
+        val text = "Can you send the floor plan, and is the parking space included? Also what is the deposit?"
+        val (plan, parking, deposit) = listOf("send the floor plan", "is the parking space included", "what is the deposit").map { asked(text, it) }
+        val p = ClientNotes.settle(client(plan), plan, done = true)
+        assertEquals(listOf(parking), ClientNotes.left(listOf(plan, parking), p.settled))
+        val both = ClientNotes.settle(p.copy(notes = listOf(parking)), parking, done = true)
+        assertEquals(listOf(deposit), ClientNotes.left(listOf(plan, parking, deposit), both.settled))
+        // Two things under one quote are two items.
+        val list = plan.copy(what = "send the price list")
+        val one = ClientNotes.settle(client(plan, list), plan, done = true)
+        assertEquals(listOf(list), one.notes)
+        assertEquals(emptyList<ClientNote>(), ClientNotes.settle(one, list, done = true).notes)
+    }
+
+    @Test
+    fun whatIsSettledStaysAwayWhenTheChatsTimesMove() {
+        fun chat(hours: Int) = listOf("Is it free?", "Can you send the floor plan?", "Thanks a lot").mapIndexed { i, t -> ChatLine(i * 60_000L + hours * 3_600_000L, false, t) }
+        val plan = ClientNote(NoteKind.OWE, "send the floor plan", "send the floor plan", chat(0)[1])
+        val settled = ClientNotes.settle(client(plan), plan, done = true).settled
+        for (hours in listOf(-9, 1, 24 * 60)) {
+            val shared = chat(hours) + ChatLine(hours * 3_600_000L + 600_000, false, "And the parking?")
+            val now = settled.map { it.copy(note = ClientNotes.moved(it.note, chat(0), ChatExport.timed(chat(0), shared))) }
+            assertEquals(emptyList<ClientNote>(), ClientNotes.left(listOf(plan.copy(line = shared[1])), now))
+        }
+        assertEquals(plan, ClientNotes.moved(plan, chat(0), ChatExport.timed(chat(0), chat(1).take(2))))
     }
 
     @Test

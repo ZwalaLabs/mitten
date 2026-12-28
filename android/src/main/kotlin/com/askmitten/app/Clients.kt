@@ -32,6 +32,8 @@ data class Client(
 ) {
     fun pending(kind: NoteKind) = notes.orEmpty().filter { it.kind == kind }
 
+    val unread get() = notes == null || stale
+
     // The one thing the list shows for them.
     val top get() = (pending(NoteKind.OWE) + pending(NoteKind.WAIT)).firstOrNull()
 }
@@ -42,8 +44,8 @@ class People(private val all: List<Client>) {
     val pending = by[NoteKind.OWE].orEmpty()
     val followUp = by[NoteKind.WAIT].orEmpty()
     // Nothing is known to be pending until a chat has been looked through, which is not the same as nothing pending.
-    val nothing = by[null].orEmpty().filter { it.notes != null }
-    val unread = by[null].orEmpty().filter { it.notes == null }
+    val nothing = by[null].orEmpty().filterNot { it.unread }
+    val unread = by[null].orEmpty().filter { it.unread }
 
     fun names(some: List<Client>) = if (some.size > 2) "${some.size} people" else some.joinToString(" and ", transform = ::short)
 
@@ -173,11 +175,13 @@ object Clients {
         val id = old?.id ?: UUID.randomUUID().toString().take(8)
         val kept = if (old == null) emptyList() else lines(ctx, id)
         val lines = ChatExport.merge(kept, chat.lines)
+        val timed = ChatExport.timed(kept, chat.lines)
+        fun now(n: ClientNote) = ClientNotes.moved(n, kept, timed)
         val last = lines.last()
         // An older export may still go by the number the client had no name for.
         val name = if (old != null && chat.lines.last().at < old.upTo) old.name else chat.name
         val client = Client(id, name, contact, who?.number.orEmpty(), last.at, lines.lastOrNull { !it.mine }?.at,
-            old?.notes, old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty())
+            old?.notes?.map(::now), old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty().map { it.copy(note = now(it.note)) })
         write(ctx, "client-$id.json", JSONArray(lines.map(::json)))
         save(ctx, (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo })
         if (client.notes == null || client.stale) ClientNotes.make(ctx, id, lines)
