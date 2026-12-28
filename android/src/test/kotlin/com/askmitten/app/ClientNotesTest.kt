@@ -44,6 +44,7 @@ class ClientNotesTest {
         assertEquals(listOf("the final price"), titles("1 | asked | the final price | Final price | open"))
         assertNull(titles("2 | promised | pay 90,000 deposit by Friday | Ok | open"))
         assertEquals(listOf("up to 9,500"), titles("3 | budget | up to 9,500 | max 9,500"))
+        assertEquals(listOf("up to 9,500"), titles("3 | budget | up to 9,500 | max 9,500 | open"))
     }
 
     @Test

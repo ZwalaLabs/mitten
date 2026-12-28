@@ -9,6 +9,9 @@ private fun MittenActivity.name(call: Call) = (if (call.at == null) "shared " el
 // The first thing said, for telling one call from another.
 private fun opening(call: Call) = call.said.firstOrNull()?.text.orEmpty()
 
+// Beside the words of an item that came from a call. One that was shared doesn't say when it was, only when it came in.
+fun onCall(app: MittenActivity, id: String) = if (Calls.find(app, id)?.at == null) "on a call you shared" else "on a call"
+
 // On top of the people list, null when every call has its client.
 fun unclaimedCalls(app: MittenActivity): View? {
     val calls = Calls.unclaimed(app).ifEmpty { return null }
@@ -39,7 +42,7 @@ class CallScreen(app: MittenActivity, private val callId: String) : PageScreen(a
         body.addView(if (people.isEmpty()) c.text(Type.text16, "no one yet. share their WhatsApp chat with me first, then pick them here.", Look.soft) else c.group(people.map { p ->
             c.groupRow(c.lead(R.drawable.ic_person, Look.well, Look.ink), p.name, "").apply {
                 setOnClickListener {
-                    Calls.change(c, callId) { it.copy(client = p.id) }
+                    CallNotes.give(c, callId, p.id)
                     app.back()
                     app.push(MittenActivity.Page.CLIENT, p.id)
                 }
@@ -59,10 +62,10 @@ class CallScreen(app: MittenActivity, private val callId: String) : PageScreen(a
     }
 }
 
-private fun words(app: MittenActivity, said: List<Said>) = app.column {
+private fun words(app: MittenActivity, said: List<Said>, me: Set<Int>? = null) = app.column {
     background = app.box(Look.well, Radius.inner)
     setPadding(app.dp(Space.s16), app.dp(Space.s4), app.dp(Space.s16), app.dp(Space.s12))
-    said.forEach { addView(app.text(Type.text14, it.text), lp { topMargin = app.dp(Space.s8) }) }
+    said.forEach { addView(app.text(Type.text14, me?.let { m -> if (it.speaker in m) "you: " else "them: " }.orEmpty() + it.text), lp { topMargin = app.dp(Space.s8) }) }
 }
 
 // The calls on a client's page: when each was, how long, and its words on a tap.
@@ -73,7 +76,7 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
 
     fun refresh() {
         val calls = Calls.list(app).filter { it.client == client && it.whole }
-        val key = listOf(calls, opened.toSet(), LocalDate.now())
+        val key = listOf(calls, calls.map { CallNotes.working(it.id) to CallNotes.failure(it.id) }, opened.toSet(), LocalDate.now())
         if (key == drawn) return
         drawn = key
         view.removeAllViews()
@@ -84,18 +87,52 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
 
     private fun row(call: Call) = app.column {
         val open = call.id in opened
-        addView(app.groupRow(app.lead(R.drawable.ic_phone, Look.well, Look.ink), app.name(call), RunRows.took(call.ms), trailing = app.text(Type.text14, if (open) "close" else "read it", Look.soft)).apply {
+        val working = CallNotes.working(call.id)
+        val line = RunRows.took(call.ms) + if (working) "\nlooking for what's pending…" else ""
+        addView(app.groupRow(app.lead(R.drawable.ic_phone, Look.well, Look.ink), app.name(call), line, trailing = app.text(Type.text14, if (open) "close" else "read it", Look.soft)).apply {
             setOnClickListener {
                 if (!opened.add(call.id)) opened -= call.id
                 refresh()
             }
             pressable()
         })
-        if (!open) return@column
-        addView(words(app, call.said))
-        addView(app.button("not their call", Btn.QUIET, small = true) {
-            Calls.change(app, call.id) { it.copy(client = null) }
+        if (call.answer == null && !working) {
+            CallNotes.failure(call.id)?.let { addView(app.text(Type.text14, it, Look.soft)) }
+            addView(app.button("look for what's pending", Btn.QUIET, small = true) { CallNotes.start(app, call.id); refresh() }, lp(WRAP_CONTENT, WRAP_CONTENT) { bottomMargin = app.dp(Space.s8) })
+        }
+        if (open) addView(words(app, call.said, call.me))
+        if (call.answer != null && (open || call.me == null)) addView(which(call), lp { topMargin = app.dp(Space.s12) })
+        if (open) addView(app.button("not their call", Btn.QUIET, small = true) {
+            CallNotes.give(app, call.id, null)
             app.push(MittenActivity.Page.CALL, call.id)
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = app.dp(Space.s4); bottomMargin = app.dp(Space.s8) })
+    }
+
+    // Asks who the user is on this call, and puts a wrong guess right.
+    private fun which(call: Call) = app.column {
+        val alone = call.speakers.size == 1
+        addView(app.text(Type.text16, if (alone) "is this you?" else "which one is you?", Look.ink, Weight.strong).apply { heading() })
+        if (call.me == null) addView(app.text(Type.text14, "then i can tell what's pending from this call.", Look.soft))
+        call.speakers.forEach { s ->
+            val said = call.said.filter { it.speaker == s }.map { it.text }
+            val line = said.firstOrNull { it.length >= TELLING } ?: said.maxBy { it.length }
+            addView(app.row {
+                val now = call.me.orEmpty()
+                addView(app.text(Type.text14, "“${if (line.length > LONG) line.take(LONG) + "…" else line}”"), lp(0, WRAP_CONTENT, 1f))
+                // One person can be heard as two, so with more than two voices each is picked by itself.
+                val several = call.speakers.size > 2
+                addView(if (s !in now) app.button("that's me", Btn.QUIET, small = true) { CallNotes.me(app, call.id, if (several) now + s else setOf(s)) }
+                    else if (several) app.button("not me", Btn.QUIET, small = true) { CallNotes.me(app, call.id, now - s) }
+                    else app.text(Type.text14, "you", Look.ink, Weight.strong).apply { setPadding(0, app.dp(Space.s12), app.dp(Space.s16), app.dp(Space.s12)) },
+                    lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = app.dp(Space.s12) })
+            })
+        }
+        if (alone && call.me?.isEmpty() != true) addView(app.button("that's them", Btn.QUIET, small = true) { CallNotes.me(app, call.id, emptySet()) }, lp(WRAP_CONTENT, WRAP_CONTENT))
+    }
+
+    private companion object {
+        // Long enough to tell a person by, unlike a "yes" or a "hello".
+        const val TELLING = 20
+        const val LONG = 120
     }
 }

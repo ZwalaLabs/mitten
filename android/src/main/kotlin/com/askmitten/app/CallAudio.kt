@@ -10,7 +10,8 @@ import java.io.File
 
 // Turns a recorded call into files the speech service takes: it refuses the .amr many dialers save.
 object CallAudio {
-    const val PART_MS = 5 * 60_000L
+    // The longest call Mitten takes, in one part: the speech service numbers the speakers anew in each.
+    const val PART_MS = Calls.MAX_MS
     // The proxy takes 8 MB of base64, which is a third larger than the file.
     private const val MAX_BYTES = 6_000_000L
     // Speech needs no more, and the encoder sounds better at this rate for so few bits.

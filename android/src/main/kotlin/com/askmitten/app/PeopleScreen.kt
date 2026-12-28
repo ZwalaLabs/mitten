@@ -108,7 +108,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         }
         part("pending", made[NoteKind.OWE].orEmpty().map { source(it.what, it) })
         part("follow up", made[NoteKind.WAIT].orEmpty().map { source(it.what, it) })
-        val before = if (p.stale && !p.notes.isNullOrEmpty()) " what you see here is from before." else ""
+        val before = if (p.stale && p.notes.orEmpty().any { it.call == null }) " what you see here is from before." else ""
         val said = when {
             working -> "looking for what's pending in your chat…"
             failure != null -> failure + before
@@ -123,7 +123,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
     }
 
     private fun source(title: String, n: ClientNote) =
-        c.groupRow(null, title, "“${if (n.line.text.length > LONG) "…${n.quote}…" else n.line.text}”\n${if (n.line.mine) "you" else "them"}, ${at(c, n.line.at)}")
+        c.groupRow(null, title, "“${if (n.line.text.length > LONG) "…${n.quote}…" else n.line.text}”\n${if (n.line.mine) "you" else "them"}, ${n.call?.let { "${onCall(c, it)}, " }.orEmpty()}${at(c, n.line.at)}")
 
     private fun draw(p: Client, lines: List<ChatLine>) {
         chat.removeAllViews()

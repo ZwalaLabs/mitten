@@ -13,8 +13,8 @@ import java.util.concurrent.ConcurrentHashMap
 // Stored by name in clients.json: add names, never rename one.
 enum class NoteKind { OWE, WAIT, WANTS, BUDGET, PRICE }
 
-// line is the message it came from, as the chat has it.
-data class ClientNote(val kind: NoteKind, val what: String, val quote: String, val line: ChatLine)
+// line is the message it came from, as the chat has it, or what was said on the call with this id.
+data class ClientNote(val kind: NoteKind, val what: String, val quote: String, val line: ChatLine, val call: String? = null)
 
 // What is pending with a client, read out of their chat by one model call.
 object ClientNotes {
@@ -51,6 +51,9 @@ object ClientNotes {
         One line for each thing: when one asked and the other promised it, list the promise only.
         If nothing was promised or asked, write the one word none in place of those lines.
     """.trimIndent()
+
+    // The same for a call's words, which come with their own first paragraph.
+    val RULES = PROMPT.substringAfter("\n\n")
 
     private val turns = ConcurrentHashMap<String, Int>()
     private val failures = ConcurrentHashMap<String, String>()
@@ -89,7 +92,7 @@ object ClientNotes {
 
     private fun changed() = Handler(Looper.getMainLooper()).post { Agent.onChange?.invoke() }
 
-    private fun why(ctx: Context, e: Throwable) = when {
+    fun why(ctx: Context, e: Throwable) = when {
         e is Endpoint.Http && Endpoint.limited(e) -> {
             val at = e.resetsAt?.let { Wording.at(ctx, it.toEpochMilli()) } ?: "midnight UTC"
             (if (e.kind == "global_limit") "my free AI has reached today's limit for everyone" else "you've used today's free allowance") + ", so i couldn't look for what's pending. it's back $at."
@@ -97,6 +100,9 @@ object ClientNotes {
         Endpoint.offline(ctx) -> "i'm offline, so i couldn't look for what's pending. check Wi-Fi or mobile data, then try again."
         else -> "i got no usable answer from the AI model, so i couldn't look for what's pending. try again in a minute."
     }
+
+    // What the page has once one source, the chat (null) or a call, was read again: what the others gave stays. Newest first.
+    fun merged(old: List<ClientNote>, new: List<ClientNote>, call: String?) = (old.filter { it.call != call } + new).sortedByDescending { it.line.at }
 
     fun numbered(lines: List<ChatLine>, zone: ZoneId): String {
         val day = DateTimeFormatter.ofPattern("EEE d MMM yyyy HH:mm", Locale.ENGLISH)
@@ -139,8 +145,9 @@ object ClientNotes {
         if (p.size < 4) return null
         val n = p[0].trim('-', '*', '#', '[', ']', ' ').toIntOrNull() ?: return null
         val word = p[1].lowercase(Locale.ROOT).takeIf { it in PENDING || it in FACTS } ?: return null
-        val by = if (word in PENDING) p[3].substringAfterLast('|', "").trim().trimEnd('.') else ""
-        val text = if (by.toIntOrNull() != null || by.equals("open", ignoreCase = true)) p[3].substringBeforeLast('|').trim() else p[3]
+        // The model sometimes ends a fact with that part too, or with the word "quote".
+        val by = p[3].substringAfterLast('|', "").trim().trimEnd('.')
+        val text = if (by.toIntOrNull() != null || by.lowercase(Locale.ROOT) in setOf("open", "quote")) p[3].substringBeforeLast('|').trim() else p[3]
         val quote = if (text.length > 2 && (text.first() to text.last()) in QUOTES) text.substring(1, text.length - 1).trim() else text
         return if (p[2].isEmpty() || quote.isEmpty()) null else Row(n, word, p[2], quote, by.toIntOrNull())
     }

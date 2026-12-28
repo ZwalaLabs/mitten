@@ -4,9 +4,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.util.Log
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -52,8 +50,9 @@ class CallService : Service() {
             Agent.cancel(ctx, notice(r))
             var call: Call? = null
             val trouble = Calls.add(ctx, r) { call = it }
-            say(ctx, r, auto, call, trouble)
-            Handler(Looper.getMainLooper()).post { Agent.onChange?.invoke() }
+            call?.let { CallNotes.read(ctx, it.id) }
+            say(ctx, r, auto, call?.let { Calls.find(ctx, it.id) }, trouble)
+            Clients.changed()
         }
 
         // One per recording, so the next call's doesn't take away this one's Try again.
@@ -75,8 +74,14 @@ class CallService : Service() {
             // A shared recording can't be read again later, so only the dialer's own gets the button.
             val again = if (trouble == null || trouble in Calls.FINAL || !auto) emptyList()
                 else listOf("Try again" to PendingIntent.getForegroundService(ctx, 0, intent(ctx, r, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-            Agent.notifyUser(ctx, notice(r), if (trouble == null) "Call$with written out" else "Couldn't write out the call$with", sentences(trouble ?: "i've kept what was said."), again, shown = done,
+            Agent.notifyUser(ctx, notice(r), if (trouble == null) "Call$with written out" else "Couldn't write out the call$with", sentences(trouble ?: found(call)), again, shown = done,
                 tap = Agent.pageTap(ctx, notice(r), MittenActivity.openClient(ctx, call?.client ?: r.who?.let { Clients.of(ctx, it) }?.id)))
+        }
+
+        private fun found(call: Call?) = when {
+            call?.answer == null -> "i've kept what was said, but couldn't look for what's pending."
+            call.me == null -> "which one is you? tap to tell me, so i know what's pending."
+            else -> "i've kept what was said and looked for what's pending."
         }
 
         // Notifications sit among other apps, so they use sentence case.

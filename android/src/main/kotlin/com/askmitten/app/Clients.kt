@@ -73,10 +73,20 @@ object Clients {
     // current: false when a newer reading of the chat has started, whose notes these would overwrite.
     fun keep(ctx: Context, id: String, notes: List<ClientNote>?, current: () -> Boolean) = io.execute {
         if (!current()) return@execute
-        if (notes != null) runCatching { save(ctx, list(ctx).map { if (it.id == id) it.copy(notes = notes, stale = false) else it }) }
+        if (notes != null) runCatching { save(ctx, list(ctx).map { if (it.id == id) it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), notes, null), stale = false) else it }) }
             .onFailure { Log.w("mitten", "client notes not kept: ${it.javaClass.simpleName}") }
-        main.post { Agent.onChange?.invoke() }
+        changed()
     }
+
+    // Puts a call's items on its client's page, in place of those it gave before.
+    fun hear(ctx: Context, call: Call) = io.execute {
+        // A page whose chat hasn't been read yet stays marked as such.
+        runCatching { save(ctx, list(ctx).map { if (it.id == call.client) it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), CallNotes.notes(call), call.id), stale = it.stale || it.notes == null) else it }) }
+            .onFailure { Log.w("mitten", "call notes not kept: ${it.javaClass.simpleName}") }
+        changed()
+    }
+
+    fun changed() = main.post { Agent.onChange?.invoke() }
 
     // Each stream comes with the names it was shared under, and is already open, so the sender's short-lived grant no longer matters. Closes them.
     fun receive(context: Context, shared: List<Pair<List<String>, InputStream>>) {
@@ -229,13 +239,13 @@ object Clients {
         c.mine?.let { put("mine", it) }
         put("last", json(c.last))
         put("stale", c.stale)
-        c.notes?.let { l -> put("notes", JSONArray(l.map { JSONObject().put("kind", it.kind.name).put("what", it.what).put("quote", it.quote).put("line", json(it.line)) })) }
+        c.notes?.let { l -> put("notes", JSONArray(l.map { JSONObject().put("kind", it.kind.name).put("what", it.what).put("quote", it.quote).put("line", json(it.line)).put("call", it.call) })) }
     }
 
     private fun client(o: JSONObject) = Client(
         o.getString("id"), o.getString("name"), if (o.has("contact")) o.getLong("contact") else null, o.optString("number"), o.getLong("upTo"),
         if (o.has("theirs")) o.getLong("theirs") else null, if (o.has("mine")) o.getLong("mine") else null, line(o.getJSONObject("last")),
-        o.optJSONArray("notes")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { ClientNote(NoteKind.valueOf(it.getString("kind")), it.getString("what"), it.getString("quote"), line(it.getJSONObject("line"))) } },
+        o.optJSONArray("notes")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { ClientNote(NoteKind.valueOf(it.getString("kind")), it.getString("what"), it.getString("quote"), line(it.getJSONObject("line")), it.optString("call").ifEmpty { null }) } },
         o.optBoolean("stale"),
     )
 

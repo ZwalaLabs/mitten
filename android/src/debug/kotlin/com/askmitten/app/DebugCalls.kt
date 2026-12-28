@@ -20,7 +20,7 @@ class DebugCalls : BroadcastReceiver() {
                     i.getStringExtra("do") == "list" -> (if (Recordings.allowed(ctx)) "" else "no access to recordings\n") + found.joinToString("\n") { "${it.ms}\t${it.at?.let { t -> Wording.at(ctx, t) }}\t${it.who}\t${it.file}" }
                     one == null -> "no such recording"
                     i.getStringExtra("do") == "convert" -> convert(ctx, one)
-                    else -> Calls.add(ctx, one) ?: "added"
+                    else -> Calls.add(ctx, one) { CallNotes.read(ctx, it.id) } ?: "added"
                 }
             }.getOrElse { "failed: $it" }
             File(ctx.filesDir, "debug-calls.txt").writeText("$out\n${i.getStringExtra("id")}\n")
