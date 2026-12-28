@@ -44,13 +44,13 @@ object Endpoint {
 
     // What the proxy records with each turn: who started the run, which turn it is (0 for a rule's condition check), the app
     // version and, in a run, when the commands before it ran, as "started-ended" in milliseconds before now: the phone's
-    // clock may be wrong. With "share usage stats" off, it asks the proxy to keep no record of the call at all.
-    fun tag(c: HttpURLConnection, ep: Config, source: RunSource, turn: Int, steps: List<AgentLoop.Step>? = null) {
+    // clock may be wrong. With "share usage stats" off, or traced false, it asks the proxy to keep no record of the call at all.
+    fun tag(c: HttpURLConnection, ep: Config, source: RunSource, turn: Int, steps: List<AgentLoop.Step>? = null, traced: Boolean = true) {
         if (!ep.ours) return
         c.setRequestProperty("X-Mitten-Source", source.name.lowercase())
         c.setRequestProperty("X-Mitten-Turn", turn.toString())
         c.setRequestProperty("X-Mitten-Version", BuildConfig.VERSION_NAME)
-        if (!Analytics.shared) c.setRequestProperty("X-Mitten-Trace", "off")
+        if (!traced || !Analytics.shared) c.setRequestProperty("X-Mitten-Trace", "off")
         val now = SystemClock.elapsedRealtime()
         steps?.let { l -> c.setRequestProperty("X-Mitten-Steps", l.take(MAX_STEPS).joinToString(",") { "${now - it.from}-${now - it.to}" }.ifEmpty { "none" }) }
     }
@@ -304,20 +304,21 @@ object Endpoint {
 
     // The same short request, for a check that answers in a few words.
     // whole: an answer cut off at maxTokens throws, so a name cut short never counts as one.
-    fun said(ctx: Context, prompt: List<String>, maxTokens: Int = 5, source: RunSource = RunSource.RULE, whole: Boolean = false, what: String = "rule check", deadlineMs: Int? = null, owned: Boolean = true): String {
+    // traced: false for a client's own words, which the proxy must never keep, whatever "share usage stats" says.
+    fun said(ctx: Context, prompt: List<String>, maxTokens: Int = 5, source: RunSource = RunSource.RULE, whole: Boolean = false, what: String = "rule check", deadlineMs: Int? = null, owned: Boolean = true, traced: Boolean = true): String {
         val ep = load(ctx)
         val body = Chat.verdict(prompt, ep.model, maxTokens).toString().toByteArray()
         // The check runs while the screen may be off; a short wake lock keeps the phone from dozing mid-request.
         val lock = ctx.getSystemService(android.os.PowerManager::class.java)
-            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:rule-check").apply { acquire(40_000L) }
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:rule-check").apply { acquire(maxOf(40_000L, deadlineMs?.toLong() ?: 0)) }
         try {
             val bearer = ep.bearer ?: token(ctx, ep)
             return try {
-                ask(ctx, ep, bearer, body, source, whole, what, deadlineMs, owned)
+                ask(ctx, ep, bearer, body, source, whole, what, deadlineMs, owned, traced)
             } catch (e: Http) {
                 if (e.code != 401 || !ep.proxy || ep.bearer != null) throw e
                 Log.w(AgentLoop.TAG, "$what: the proxy refused this install's token; getting a new one")
-                ask(ctx, ep, renew(ctx, ep, bearer), body, source, whole, what, deadlineMs, owned)
+                ask(ctx, ep, renew(ctx, ep, bearer), body, source, whole, what, deadlineMs, owned, traced)
             }
         } finally {
             if (lock.isHeld) lock.release()
@@ -326,7 +327,7 @@ object Endpoint {
 
     // Opened like a model turn and not disconnected after a whole answer, so it reuses the warmed connection: a new
     // connection on a lossy link took this check 5–8 s while the proxy answered it in 0.3 s.
-    private fun ask(ctx: Context, ep: Config, bearer: String, body: ByteArray, source: RunSource, whole: Boolean, what: String, deadlineMs: Int? = null, owned: Boolean = true): String {
+    private fun ask(ctx: Context, ep: Config, bearer: String, body: ByteArray, source: RunSource, whole: Boolean, what: String, deadlineMs: Int?, owned: Boolean, traced: Boolean): String {
         val t0 = SystemClock.elapsedRealtime()
         val owner = if (owned) AgentLoop.owner() else null
         val c = open(ctx, "${ep.base}/chat/completions")
@@ -347,7 +348,7 @@ object Endpoint {
             c.setRequestProperty("Accept-Encoding", "identity")
             c.setRequestProperty("X-Title", "Mitten")
             c.setRequestProperty("Authorization", "Bearer $bearer")
-            tag(c, ep, source, 0)
+            tag(c, ep, source, 0, traced = traced)
             c.connect()
             val connected = SystemClock.elapsedRealtime() - t0
             c.outputStream.use { it.write(body) }

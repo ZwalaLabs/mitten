@@ -1,0 +1,126 @@
+package com.askmitten.app
+
+import java.time.ZoneId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class ClientNotesTest {
+    private val lines = listOf(
+        ChatLine(0, false, "Namaste, 2 BHK chahiye.\nMera budget 85,000 tak hai"),
+        ChatLine(60_000, true, "Kal tak floor plan bhej dunga"),
+        ChatLine(120_000, true, "", ChatMark.MEDIA),
+        ChatLine(180_000, false, "سأتأكد من المدير وأرد عليك غدا"),
+        ChatLine(240_000, false, "明天我会付定金 | thanks"),
+    )
+
+    private fun read(said: String) = ClientNotes.read(said.trimIndent(), lines)
+    private fun kept(said: String) = read(said)?.map { "${it.kind} ${it.line.at / 60_000 + 1}" }
+
+    @Test
+    fun aLineStaysOnlyWithItsQuoteInItsMessage() {
+        val sound = "2 | promised | send the floor plan | Kal tak floor plan"
+        assertEquals(listOf("OWE 2"), kept(sound))
+        listOf(
+            "1 | promised | send the floor plan | Kal tak floor plan",
+            "9 | promised | send the floor plan | Kal tak floor plan",
+            "0 | promised | send the floor plan | Kal tak floor plan",
+            "2 | promised | send the floor plan | kal tak the floor plan",
+            "2 | promised | send the floor plan | tak floor pla",
+            "3 | promised | send the photo | photo",
+            "2 | promised | send the floor plan | \"\"",
+            "1 | budget | 5,000 | budget 85",
+            "1 | budget | 0 | 000 tak",
+            "1 | asked | wire 5,000 to account 0000 | ? | open",
+            "1 | asked | a flat | chahiye | open",
+            "5 | promised | pay the deposit | 我 | open",
+        ).forEach { assertEquals(it, listOf("OWE 2"), kept("$sound\n$it")) }
+    }
+
+    @Test
+    fun aShortQuoteCountsOnlyAsTheWholeMessage() {
+        val short = listOf(ChatLine(0, false, "Final price?"), ChatLine(1, false, "Ok"), ChatLine(2, false, "looking for a car, max 9,500"))
+        fun titles(said: String) = ClientNotes.read(said, short)?.map { it.what }
+        assertEquals(listOf("the final price"), titles("1 | asked | the final price | Final price | open"))
+        assertNull(titles("2 | promised | pay 90,000 deposit by Friday | Ok | open"))
+        assertEquals(listOf("up to 9,500"), titles("3 | budget | up to 9,500 | max 9,500"))
+    }
+
+    @Test
+    fun aTitleHoldsNoNumberTheChatDoesNot() {
+        val chat = listOf(ChatLine(0, true, "I'll send you the price list tonight"), ChatLine(1, false, "Can you do 45 000 for 12 of them?"), ChatLine(2, false, "سأدفع ٣٠٠ يوم الأحد"))
+        fun title(said: String) = ClientNotes.read(said, chat)!!.single().what
+        assertEquals("send you the price list", title("1 | promised | send the price list for 38,500 | send you the price list | open"))
+        assertEquals("send you the price list", title("1 | promised | send the price list for 5,000 | send you the price list | open"))
+        assertEquals("a price of 45,000 for 12", title("2 | asked | a price of 45,000 for 12 | Can you do 45 000 | open"))
+        assertEquals("pay 300 on Sunday", title("3 | promised | pay 300 on Sunday | سأدفع ٣٠٠ يوم الأحد | open"))
+        assertEquals(80, title("1 | promised | ${"very ".repeat(200)}long | send you the price list | open").length)
+    }
+
+    @Test
+    fun signsAndCapitalsMayDiffer() {
+        val chat = listOf(ChatLine(0, true, "Yes… I’ll send you the “long” list"))
+        assertEquals(1, ClientNotes.read("1 | promised | send the list | Yes... I'll send you the \"long\" list | open", chat)?.size)
+        assertEquals(1, ClientNotes.read("1 | promised | send the list | yes… i’ll send you the “long” list | open", chat)?.size)
+    }
+
+    @Test
+    fun quotesInAnyScriptAndAcrossLineBreaks() {
+        assertEquals(
+            listOf("WAIT 5", "WAIT 4", "BUDGET 1"),
+            kept(
+                """
+                Here is the list:
+                1 | budget | up to 85,000 | "chahiye. Mera budget 85,000"
+                [4] | Promised | answer from the manager | سأتأكد من المدير
+                - 5 | promised | pay the deposit | 会付定金 | thanks
+                """,
+            ),
+        )
+    }
+
+    @Test
+    fun theSideFollowsWhoWroteIt() {
+        val said = "%d | %s | bring the papers | bring the papers"
+        fun side(mine: Boolean, word: String) = ClientNotes.read(said.format(1, word), listOf(ChatLine(0, mine, "bring the papers")))!!.singleOrNull()?.kind
+        assertEquals(listOf(NoteKind.OWE, NoteKind.WAIT, NoteKind.WAIT, NoteKind.OWE), listOf(side(true, "promised"), side(true, "asked"), side(false, "promised"), side(false, "asked")))
+        assertEquals(listOf(null, null, NoteKind.PRICE), listOf(side(true, "wants"), side(true, "budget"), side(true, "price")))
+        assertEquals(listOf(NoteKind.WANTS, NoteKind.BUDGET, null), listOf(side(false, "wants"), side(false, "budget"), side(false, "price")))
+    }
+
+    @Test
+    fun whatALaterMessageClosedIsGone() {
+        assertEquals(listOf("OWE 2"), kept("2 | promised | send the floor plan | Kal tak floor plan | open"))
+        assertEquals(emptyList<String>(), kept("2 | promised | send the floor plan | Kal tak floor plan | 3"))
+        // Only a later message that exists can close one, and a quote may end in the same sign.
+        assertEquals(listOf("WAIT 5"), kept("5 | promised | pay the deposit | 会付定金 | thanks | Open"))
+        assertEquals(listOf("OWE 2"), kept("2 | promised | send the floor plan | Kal tak floor plan | 1"))
+        assertEquals(listOf("OWE 2"), kept("2 | promised | send the floor plan | Kal tak floor plan | 9"))
+    }
+
+    @Test
+    fun nothingIsOnlyEverSaidByTheModel() {
+        assertEquals(emptyList<ClientNote>(), read("None."))
+        assertNull(read(""))
+        assertNull(read("I could not find anything."))
+        assertNull(read("2 | promised | send the brochure | I will send the brochure"))
+        assertEquals(listOf("BUDGET 1"), kept("1 | budget | 85,000 | Mera budget 85,000 |"))
+    }
+
+    @Test
+    fun eightPendingAtMostAndTheLatestOfEachFact() {
+        val many = (1..10).map { ChatLine(it * 60_000L, true, "Price is $it lakh, will send paper $it") }
+        val said = (1..10).joinToString("\n") { "$it | promised | send a paper | will send paper $it\n$it | price | $it lakh | Price is $it lakh" }
+        val notes = ClientNotes.read(said, many)!!
+        assertEquals((10 downTo 3).toList(), notes.filter { it.kind == NoteKind.OWE }.map { (it.line.at / 60_000).toInt() })
+        assertEquals(listOf("Price is 10 lakh"), notes.filter { it.kind == NoteKind.PRICE }.map { it.quote })
+    }
+
+    @Test
+    fun oneLineAMessage() {
+        assertEquals(
+            "1 | Thu 1 Jan 1970 00:00 | client | Namaste, 2 BHK chahiye. Mera budget 85,000 tak hai\n2 | Thu 1 Jan 1970 00:01 | seller | Kal tak floor plan bhej dunga\n3 | Thu 1 Jan 1970 00:02 | seller | (sent a photo, voice note or file)",
+            ClientNotes.numbered(lines.take(3), ZoneId.of("UTC")),
+        )
+    }
+}

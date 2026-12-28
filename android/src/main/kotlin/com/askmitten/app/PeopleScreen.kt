@@ -76,12 +76,13 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
 
     override fun refresh() {
         val p = Clients.find(c, id) ?: return view.post { app.back() }.let {}
-        val key = p to LocalDate.now()
+        val key = listOf(p, LocalDate.now(), ClientNotes.working(id), ClientNotes.failure(id))
         if (key == drawn) return
         drawn = key
         body.removeAllViews()
         title(p.name, "from your chat up to ${at(c, p.upTo)}.")
         if (p.number.isNotEmpty() && p.number != p.name) body.addView(c.text(Type.text16, p.number, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
+        notes(p)
         body.addView(c.section("last heard"))
         body.addView(c.group(listOf(
             c.groupRow(c.lead(R.drawable.ic_person, Look.well, Look.ink), "from them", p.theirs?.let { at(c, it) } ?: "nothing yet."),
@@ -91,6 +92,32 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         body.addView(chat)
         Clients.messages(c, id) { draw(p, it.takeLast(SHOWN)) }
     }
+
+    private fun notes(p: Client) {
+        val made = p.notes.orEmpty().groupBy { it.kind }
+        val working = ClientNotes.working(id)
+        val failure = ClientNotes.failure(id)
+        fun part(label: String, rows: List<View>) {
+            if (rows.isEmpty()) return
+            body.addView(c.section(label))
+            body.addView(c.group(rows))
+        }
+        part("you owe", made[NoteKind.OWE].orEmpty().map { source(it.what, it) })
+        part("waiting on them", made[NoteKind.WAIT].orEmpty().map { source(it.what, it) })
+        val said = when {
+            working -> "looking for what's pending in your chat…"
+            failure != null -> failure
+            p.notes == null -> "i haven't looked for what's pending yet."
+            NoteKind.OWE !in made && NoteKind.WAIT !in made -> "nothing pending in what i've seen."
+            else -> null
+        }
+        said?.let { body.addView(if (failure != null && !working) c.banner(it) else c.text(Type.text16, it).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }, lp { topMargin = c.dp(Space.s24) }) }
+        part("what i know", listOf(NoteKind.WANTS to "what they want", NoteKind.BUDGET to "their budget", NoteKind.PRICE to "a price you gave").mapNotNull { (k, label) -> made[k]?.firstOrNull()?.let { source(label, it) } })
+        if (!working) body.addView(c.button(if (p.notes == null) "look for what's pending" else "look again", Btn.QUIET, small = true) { Clients.note(c, id) }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s12) })
+    }
+
+    private fun source(title: String, n: ClientNote) =
+        c.groupRow(null, title, "“${if (n.line.text.length > LONG) "…${n.quote}…" else n.line.text}”\n${if (n.line.mine) "you" else "them"}, ${at(c, n.line.at)}")
 
     private fun draw(p: Client, lines: List<ChatLine>) {
         chat.removeAllViews()
@@ -117,5 +144,6 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
 
     private companion object {
         const val SHOWN = 30
+        const val LONG = 240
     }
 }
