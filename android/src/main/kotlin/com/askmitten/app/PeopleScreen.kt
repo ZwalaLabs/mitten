@@ -85,6 +85,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         body.removeAllViews()
         title(p.name, "from your chat up to ${at(c, p.upTo)}.")
         if (p.number.isNotEmpty() && p.number != p.name) body.addView(c.text(Type.text16, p.number, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
+        body.addView(calls.asks)
         notes(p)
         body.addView(calls.view)
         body.addView(c.section("last heard"))

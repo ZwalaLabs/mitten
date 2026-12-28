@@ -340,7 +340,7 @@ object Checks {
                 a.confirm.show(
                     "let me find your recorded calls?",
                     "if your phone app records calls, i look for them in its recordings folder. android asks about music, audio or files, but i only " +
-                        "look for calls. when a call with one of your clients ends, or you share one with me, its sound and the person's name go to the AI model to be written out, and i keep the words on this phone. i never open calls with anyone else, and i don't change your recordings.",
+                        "look for calls. when a call with one of your clients ends, or you share one with me, its sound and the person's name go to the AI model to be written out, then its words to find what's pending. i keep the words on this phone. i never open calls with anyone else, and i don't change your recordings.",
                     "continue", "not now", forward = true,
                 ) { a.ask(Recordings.PERMISSION) }
             },

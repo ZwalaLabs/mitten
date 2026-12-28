@@ -71,6 +71,8 @@ private fun words(app: MittenActivity, said: List<Said>, me: Set<Int>? = null) =
 // The calls on a client's page: when each was, how long, and its words on a tap.
 class ClientCalls(private val app: MittenActivity, private val client: String) {
     val view = app.column()
+    // The calls that wait for the user to say who they are, for the top of the page.
+    val asks = app.column()
     private val opened = HashSet<String>()
     private var drawn: Any? = null
 
@@ -80,6 +82,13 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
         if (key == drawn) return
         drawn = key
         view.removeAllViews()
+        asks.removeAllViews()
+        calls.filter { it.answer != null && it.me == null }.forEach { call ->
+            asks.addView(app.card().apply {
+                setPadding(app.dp(Space.s16), app.dp(Space.s16), app.dp(Space.s16), app.dp(Space.s12))
+                addView(which(call))
+            }, lp { topMargin = app.dp(Space.s24) })
+        }
         if (calls.isEmpty()) return
         view.addView(app.section("calls"))
         view.addView(app.group(calls.map(::row)))
@@ -101,7 +110,7 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
             addView(app.button("look for what's pending", Btn.QUIET, small = true) { CallNotes.start(app, call.id); refresh() }, lp(WRAP_CONTENT, WRAP_CONTENT) { bottomMargin = app.dp(Space.s8) })
         }
         if (open) addView(words(app, call.said, call.me))
-        if (call.answer != null && (open || call.me == null)) addView(which(call), lp { topMargin = app.dp(Space.s12) })
+        if (open && call.me != null) addView(which(call), lp { topMargin = app.dp(Space.s12) })
         if (open) addView(app.button("not their call", Btn.QUIET, small = true) {
             CallNotes.give(app, call.id, null)
             app.push(MittenActivity.Page.CALL, call.id)
@@ -112,13 +121,13 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
     private fun which(call: Call) = app.column {
         val alone = call.speakers.size == 1
         addView(app.text(Type.text16, if (alone) "is this you?" else "which one is you?", Look.ink, Weight.strong).apply { heading() })
-        if (call.me == null) addView(app.text(Type.text14, "then i can tell what's pending from this call.", Look.soft))
+        if (call.me == null) addView(app.text(Type.text14, "from your call, ${app.name(call)}. then i can tell what's pending.", Look.soft))
         call.speakers.forEach { s ->
             val said = call.said.filter { it.speaker == s }.map { it.text }
             val line = said.firstOrNull { it.length >= TELLING } ?: said.maxBy { it.length }
             addView(app.row {
                 val now = call.me.orEmpty()
-                addView(app.text(Type.text14, "“${if (line.length > LONG) line.take(LONG) + "…" else line}”"), lp(0, WRAP_CONTENT, 1f))
+                addView(app.text(Type.text14, "“${if (line.length > LONG) line.take(LONG) + "…" else line}”"), lp(0, WRAP_CONTENT, 1f) { topMargin = app.dp(Space.s4); bottomMargin = app.dp(Space.s4) })
                 // One person can be heard as two, so with more than two voices each is picked by itself.
                 val several = call.speakers.size > 2
                 addView(if (s !in now) app.button("that's me", Btn.QUIET, small = true) { CallNotes.me(app, call.id, if (several) now + s else setOf(s)) }
