@@ -139,7 +139,8 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         }
         if (states != reportFor) report = null
         val defaults = Defaults.summary(c)
-        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|${Setup.unlockAt(c)}|" + problems.joinToString { it.id.name } + "|$fixable|$report" + "|$defaults"
+        val newer = NewVersion.available(c)
+        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|${Setup.unlockAt(c)}|" + problems.joinToString { it.id.name } + "|$fixable|$report" + "|$defaults|$newer"
         if (key == drawn) return
         drawn = key
 
@@ -184,7 +185,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             linkRow("privacy policy", "https://askmitten.com/privacy/"),
             linkRow("terms", "https://askmitten.com/terms/"),
             installRow(),
-            c.groupRow(null, "version", "", trailing = c.text(Type.text16, version(), Look.soft)),
+            versionRow(newer),
         )))
         rows.addView(c.section("advanced"))
         rows.addView(c.group(listOfNotNull(
@@ -238,6 +239,12 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
 
     private fun linkRow(title: String, url: String): View = c.groupRow(null, title, "askmitten.com", trailing = c.chevron()).apply {
         setOnClickListener { runCatching { c.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } }
+        pressable()
+    }
+
+    private fun versionRow(newer: String?) = c.groupRow(null, "version", newer?.let { "$it is out. tap to open the download page." }.orEmpty(), trailing = c.text(Type.text16, version(), Look.soft)).apply {
+        if (newer == null) return@apply
+        setOnClickListener { runCatching { c.startActivity(NewVersion.page()) } }
         pressable()
     }
 

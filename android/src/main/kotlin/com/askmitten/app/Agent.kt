@@ -90,6 +90,7 @@ object Agent {
     private const val LIVE_WAIT_MS = 5_000L
     const val ID_CALL = 9
     const val ID_CALL_WRITING = 14
+    private const val ID_VERSION = 15
     const val ID_CALL_ADDED_BASE = 9400
     private const val HALT_MS = 40_000L
     private const val SENDS_WAIT_MS = 15_000L
@@ -2111,6 +2112,13 @@ object Agent {
     fun pageNotice(ctx: Context, client: String?, title: String, text: String) {
         val nid = ID_PAGE_BASE + (client?.let { 1 + (it.hashCode() and 63) } ?: 0)
         post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, nid, MittenActivity.openClient(ctx, client)), shown = if (client == null) title else "A client's page is ready")
+    }
+
+    // False while the user has notifications off, so the version is told once they are on.
+    fun versionNotice(ctx: Context, version: String): Boolean {
+        if (!manager(ctx).areNotificationsEnabled()) return false
+        post(ctx, ID_VERSION, CHANNEL_RUN, "Mitten $version is out", "Tap to open the download page.", ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_VERSION, NewVersion.page()))
+        return true
     }
 
     fun pageTap(ctx: Context, nid: Int, page: Intent): PendingIntent =

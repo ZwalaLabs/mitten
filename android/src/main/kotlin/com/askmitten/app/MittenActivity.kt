@@ -125,6 +125,7 @@ class MittenActivity : Activity() {
         super.onStart()
         shown = WeakReference(this)
         Analytics.checks(this)
+        NewVersion.check(this)
     }
 
     override fun onResume() {

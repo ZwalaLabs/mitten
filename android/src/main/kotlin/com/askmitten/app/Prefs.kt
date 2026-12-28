@@ -120,4 +120,20 @@ object Prefs {
     fun callsPaused(ctx: Context) = prefs(ctx).getLong(CALLS_BACK, 0) - System.currentTimeMillis() in 1..DAY_MS
 
     fun setCallsBackAt(ctx: Context, at: Long) = prefs(ctx).edit().putLong(CALLS_BACK, at).apply()
+
+    private const val VERSION_CHECKED = "version_checked_at"
+    private const val LATEST_VERSION = "latest_version"
+    private const val TOLD_VERSION = "told_version"
+
+    fun versionCheckedAt(ctx: Context) = prefs(ctx).getLong(VERSION_CHECKED, 0)
+
+    fun setVersionCheckedAt(ctx: Context, at: Long) = prefs(ctx).edit().putLong(VERSION_CHECKED, at).apply()
+
+    fun latestVersion(ctx: Context) = prefs(ctx).getString(LATEST_VERSION, "").orEmpty()
+
+    fun setLatestVersion(ctx: Context, v: String) = prefs(ctx).edit().putString(LATEST_VERSION, v).apply()
+
+    fun toldVersion(ctx: Context) = prefs(ctx).getString(TOLD_VERSION, "").orEmpty()
+
+    fun setToldVersion(ctx: Context, v: String) = prefs(ctx).edit().putString(TOLD_VERSION, v).apply()
 }
