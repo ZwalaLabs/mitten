@@ -35,11 +35,12 @@ abstract class PageScreen(app: MittenActivity, action: View? = null) : Screen(ap
 
     init {
         val bar = c.row {
+            minimumHeight = c.dp(Space.s64)
             addView(c.round(R.drawable.ic_back, "back") { app.back() }, lp(c.dp(Size.round), c.dp(Size.round)))
             addView(c.space(), lp(0, 1, 1f))
-            action?.let { addView(it, lp(WRAP_CONTENT, c.dp(Size.round))) }
+            action?.let { addView(it, lp(WRAP_CONTENT, WRAP_CONTENT)) }
         }
-        content.addView(bar, lp(h = c.dp(Space.s64)))
+        content.addView(bar, lp())
         content.addView(body)
     }
 
