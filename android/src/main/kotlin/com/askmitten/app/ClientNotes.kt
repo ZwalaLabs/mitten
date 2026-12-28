@@ -85,6 +85,7 @@ object ClientNotes {
         working += id
         changed()
         CallService.hold(ctx, "Looking for what's pending") {
+            if (turns[id] != turn) return@hold
             val recent = lines.takeLast(RECENT)
             val made = runCatching {
                 val settled = Clients.find(ctx, id)?.settled.orEmpty().filter { s -> s.note.call == null && recent.any { same(it, s.note.line) } }
@@ -102,6 +103,13 @@ object ClientNotes {
                 true
             }
         }
+    }
+
+    // An answer still on its way is dropped when it comes.
+    fun forget(id: String) {
+        turns.merge(id, 1, Int::plus)
+        failures -= id
+        working -= id
     }
 
     private fun changed() = Handler(Looper.getMainLooper()).post { Agent.onChange?.invoke() }

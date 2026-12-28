@@ -51,11 +51,17 @@ class CallService : Service() {
             // Picked up while the call that used up the allowance was still being sent; that one's notification has said so.
             if (auto && !again && Prefs.callsPaused(ctx)) return
             Agent.cancel(ctx, notice(r))
+            val client = r.who?.let { Clients.of(ctx, it) }?.id
+            // Only a client's call is picked up, and their page can be deleted while it waits here or behind a Try again.
+            if (auto && client == null) return
             var call: Call? = null
             val trouble = Calls.add(ctx, r) { call = it }
             call?.let { CallNotes.read(ctx, it.id) }
-            say(ctx, r, auto, call?.let { Calls.find(ctx, it.id) }, trouble)
+            val kept = call?.let { Calls.find(ctx, it.id) }
             Clients.changed()
+            // Deleted while it was read.
+            if (trouble == null && kept == null || client != null && Clients.find(ctx, client) == null) return
+            say(ctx, r, auto, kept, trouble, kept?.client ?: client)
         }
 
         // One per recording, so the next call's doesn't take away this one's Try again.
@@ -66,7 +72,7 @@ class CallService : Service() {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(EXTRA_FILE, r.file).putExtra(EXTRA_WHO, r.who).putExtra(EXTRA_AUTO, auto)
             .apply { r.at?.let { putExtra(EXTRA_AT, it) } }
 
-        private fun say(ctx: Context, r: Recording, auto: Boolean, call: Call?, trouble: String?) {
+        private fun say(ctx: Context, r: Recording, auto: Boolean, call: Call?, trouble: String?, client: String?) {
             // Nobody asked about a call that holds nothing.
             if (auto && trouble == Calls.EMPTY) return
             call?.takeIf { it.client == null }?.let {
@@ -78,7 +84,7 @@ class CallService : Service() {
             val again = if (trouble == null || trouble in Calls.FINAL || !auto) emptyList()
                 else listOf("Try again" to PendingIntent.getForegroundService(ctx, 0, intent(ctx, r, true).putExtra(EXTRA_AGAIN, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             Agent.notifyUser(ctx, notice(r), if (trouble == null) "Call$with written out" else "Couldn't write out the call$with", sentences(trouble ?: found(call)), again, shown = done,
-                tap = Agent.pageTap(ctx, notice(r), OpenActivity.intent(ctx, call?.client ?: r.who?.let { Clients.of(ctx, it) }?.id)))
+                tap = Agent.pageTap(ctx, notice(r), OpenActivity.intent(ctx, client)), client = client)
         }
 
         private fun found(call: Call?) = when {

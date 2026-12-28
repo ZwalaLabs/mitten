@@ -1882,7 +1882,7 @@ class MittenService : AccessibilityService() {
         if (Agent.halted()) return STOPPED
         if (got == null) return "error: no chat has reached Mitten in this task\n" + freshScreen()
         if (got.said == null) return "done: Mitten has the chat but is still busy with something else, such as a call. A notification will say when the page is ready. Reply now in one sentence with only this"
-        val p = id?.let { Clients.find(this, it) } ?: return "error: no page was made: ${got.said}"
+        val p = id?.let { Clients.find(this, it) } ?: return "error: " + if (id == null) "no page was made: ${got.said}" else "the user deleted that page meanwhile"
         val filled = if (p.unread) ClientNotes.failure(p.id) ?: "Still looking for what's pending."
             else "Pending: ${p.pending.size}. To follow up: ${p.followUp.size}."
         startActivity(OpenActivity.intent(this, p.id))

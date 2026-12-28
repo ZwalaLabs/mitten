@@ -44,6 +44,7 @@ object Agent {
     private const val ACTION_HUSH = "com.askmitten.app.HUSH"
     private const val ACTION_DONT_READ = "com.askmitten.app.DONT_READ"
     private const val EXTRA_CALL = "com.askmitten.app.CALL"
+    private const val EXTRA_CLIENT = "com.askmitten.app.CLIENT"
     private const val ID_CALL_OFFER_BASE = 9100
     private const val ID_MEMORY_BASE = 6000
     private const val ID_HELD_BASE = 9200
@@ -2125,13 +2126,13 @@ object Agent {
     }
 
     // shown is what a lock screen that hides sensitive content may show instead: the title, unless it quotes the task.
-    fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title, tap: PendingIntent? = null) =
-        post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown, tap = tap)
+    fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title, tap: PendingIntent? = null, client: String? = null) =
+        post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown, tap = tap, client = client)
 
     // How a shared chat went: a tap opens the client's page, or the people list when there is none. The lock screen leaves the client's name out.
     fun pageNotice(ctx: Context, client: String?, title: String, text: String) {
         val nid = ID_PAGE_BASE + (client?.let { 1 + (it.hashCode() and 63) } ?: 0)
-        post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, nid, OpenActivity.intent(ctx, client)), shown = if (client == null) title else "A client's page is ready")
+        post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, nid, OpenActivity.intent(ctx, client)), shown = if (client == null) title else "A client's page is ready", client = client)
     }
 
     // False while the user has notifications off, so the version is told once they are on.
@@ -2161,9 +2162,16 @@ object Agent {
     }
 
     // With nothing to say, an older note still in the shade goes too. The lock screen leaves the names out.
-    fun pendingNotice(ctx: Context, note: Pair<String, String>?) {
+    fun pendingNotice(ctx: Context, note: Pair<String, String>?, quiet: Boolean = false) {
         val (title, text) = note ?: return cancel(ctx, ID_PENDING)
-        post(ctx, ID_PENDING, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_PENDING, OpenActivity.intent(ctx)), shown = "Here's what's pending")
+        post(ctx, ID_PENDING, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_PENDING, OpenActivity.intent(ctx)), shown = "Here's what's pending", quiet = quiet)
+    }
+
+    // Their page was deleted: what names them leaves the shade. note: the morning's, without them.
+    fun dropClient(ctx: Context, client: String, note: Pair<String, String>?) {
+        val there = manager(ctx).activeNotifications
+        there.filter { it.notification.extras.getString(EXTRA_CLIENT) == client }.forEach { cancel(ctx, it.id) }
+        if (there.any { it.id == ID_PENDING }) pendingNotice(ctx, note, quiet = true)
     }
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)
@@ -2295,7 +2303,7 @@ object Agent {
     private fun post(
         ctx: Context, id: Int, channel: String, title: String, text: String,
         ongoing: Boolean, actions: List<Pair<String, PendingIntent>>, onSwipe: PendingIntent? = null, quiet: Boolean = false,
-        tap: PendingIntent? = null, shown: String = title, autoCancel: Boolean = false,
+        tap: PendingIntent? = null, shown: String = title, autoCancel: Boolean = false, client: String? = null,
     ) {
         // Tasks, answers and the notifications a rule read can be private; with "hide sensitive content" on, the lock screen shows only
         // this, with the same buttons a lock screen showing everything would show.
@@ -2325,6 +2333,7 @@ object Agent {
                 ),
             )
         onSwipe?.let { b.setDeleteIntent(it) }
+        client?.let { b.addExtras(android.os.Bundle().apply { putString(EXTRA_CLIENT, it) }) }
         for ((label, pi) in actions) b.addAction(Notification.Action.Builder(null, label, pi).build())
         manager(ctx).notify(id, b.build())
     }

@@ -51,7 +51,7 @@ object Calls {
     }
 
     fun forget(ctx: Context, id: String) = synchronized(this) {
-        file(ctx, id).delete()
+        file(ctx, id).let { listOf(it, File(it.path + ".tmp")) }.forEach { it.delete() }
         cache = list(ctx).filter { it.id != id }
     }
 
@@ -59,7 +59,7 @@ object Calls {
 
     // Writes a recording out and keeps it; blocks, so never on the main thread. Null once the whole call is kept, else what to tell the user.
     // A recording already written out is not sent again.
-    // then: gets the call, also one kept before.
+    // then: gets the call, also one kept before, but not one whose client's page was deleted meanwhile.
     fun add(ctx: Context, r: Recording, then: (Call) -> Unit = {}): String? = synchronized(adding) {
         if (r.ms > MAX_MS) return TOO_LONG
         val dir = File(ctx.cacheDir, "call")
@@ -79,6 +79,8 @@ object Calls {
             if (CallFile.empty(source.length(), ms)) return EMPTY
             val sound = File(dir, "sound.ogg")
             if (!CallAudio.convert(source, sound, MAX_MS)) return TOO_LONG
+            fun client() = r.who?.let { Clients.of(ctx, it) }?.id
+            val before = client()
             fun send() = Endpoint.transcribe(ctx, sound.readBytes(), listOfNotNull(r.who?.takeUnless(Contacts::isNumber)))
             var sent = send()
             if (sent.second == Endpoint.OFFLINE) {
@@ -89,9 +91,10 @@ object Calls {
             if (answer == null) return trouble
             // Ringing nobody answered, or a muted line.
             val said = said(answer).ifEmpty { return EMPTY }
-            val call = Call(id, r.file, r.who, r.who?.let { Clients.of(ctx, it) }?.id, r.at, System.currentTimeMillis(), ms, said)
+            val call = Call(id, r.file, r.who, before ?: client(), r.at, System.currentTimeMillis(), ms, said)
             save(ctx, call)
-            then(call)
+            // Looked up once the call is kept, so either this or the deletion of their page sees the other.
+            if (call.client != null && Clients.find(ctx, call.client) == null) forget(ctx, id) else then(call)
             return null
         } catch (e: Exception) {
             Log.w("mitten", "couldn't add a recorded call", e)

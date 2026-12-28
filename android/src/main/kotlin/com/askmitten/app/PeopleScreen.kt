@@ -143,6 +143,13 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         said?.let { body.addView(it, lp { topMargin = c.dp(Space.s24) }) }
         part("what i know", FACTS.mapNotNull { (k, label) -> facts.firstOrNull { it.kind == k }?.let { fact(label, it.what) } })
         body.addView(calls.view)
+        val delete = "delete $who's page"
+        body.addView(c.button(delete, Btn.QUIET, small = true) {
+            app.confirm.show("$delete?", "i'll delete their chat, what's pending and what was said on your calls, for good. your WhatsApp chat stays.", delete) {
+                Clients.delete(c, id)
+                app.back()
+            }
+        }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s32) })
     }
 
     private fun part(label: String, rows: List<View>) {
