@@ -7,14 +7,14 @@ object Sides {
     const val THEM = "them"
     const val UNSURE = "who?"
 
-    // left and right: all a row draws, pictures and ticks included. wordsLeft and wordsRight: its text alone.
-    class Row(val left: Int, val right: Int, val wordsLeft: Int = left, val wordsRight: Int = right)
+    // left and right: all a row draws, pictures and ticks included. wordsLeft and wordsRight: its text alone. wraps: it holds a line too long for the screen.
+    class Row(val left: Int, val right: Int, val wordsLeft: Int = left, val wordsRight: Int = right, val wraps: Boolean = false)
 
     // Distances from the start and end edges, whichever way the app runs.
-    private class Gaps(val start: Int, val end: Int, val words: Int)
+    private class Gaps(val start: Int, val end: Int, val words: Int, val wraps: Boolean)
 
     private fun gaps(r: Row, left: Int, right: Int, rtl: Boolean) =
-        if (rtl) Gaps(right - r.right, r.left - left, right - r.wordsRight) else Gaps(r.left - left, right - r.right, r.wordsLeft - left)
+        if (rtl) Gaps(right - r.right, r.left - left, right - r.wordsRight, r.wraps) else Gaps(r.left - left, right - r.right, r.wordsLeft - left, r.wraps)
 
     // The room each row leaves, and which rows hug the user's edge and the other person's.
     private class Split(rows: List<Row>, left: Int, right: Int, rtl: Boolean) {
@@ -28,8 +28,8 @@ object Sides {
 
         fun centred(g: Gaps) = Math.abs(g.start - g.end) <= width / 40
         fun noOnes(g: Gaps) = centred(g) && g.start > width / 6
-        // Only the user's own can start past the middle.
-        val proven = mine.any { it.start > width / 2 } || theirs.size > 1 && apart.size > 1 && apart.size == mine.size
+        // Only the user's own can start past the middle, and only room kept for the other side makes a long line wrap well before the end.
+        val proven = mine.any { it.start > width / 2 } || theirs.any { it.wraps && it.end > width / 8 } || theirs.size > 1 && apart.size > 1 && apart.size == mine.size
     }
 
     // A date or a short notice leaves the same wide room on both sides; a message that fills the row may do so too, so it stays unsure.

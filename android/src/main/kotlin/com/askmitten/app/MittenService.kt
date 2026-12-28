@@ -299,6 +299,8 @@ class MittenService : AccessibilityService() {
         private const val MAX_DELETE = 300
         private const val MAX_SEND_SHOWN = 500
         private const val MAX_THEIRS = 5
+        // Message text is 14 sp or more, about 7 dp a letter, so a line that wouldn't fit even at this must wrap.
+        private const val NARROW_LETTER_DP = 5
         private const val MIN_SWIPE_ROOM = 0.3
         private const val KEYBOARD_GONE_MS = 1000L
         private const val CALL_POLL_MS = 300L
@@ -3003,14 +3005,18 @@ class MittenService : AccessibilityService() {
             val at = rows.map { it.second }
             if (box && Sides.twoSided(at, lb.left, lb.right, rtl)) Prefs.setTwoSided(this, pkg)
             val marks = rows.map { it.first }.zip(Sides.of(at, lb.left, lb.right, rtl, box, Prefs.twoSided(this, pkg))).toMap()
-            for (p in found) marks[p.sided!!.row]?.let { out[p] = it }
+            for (p in found) {
+                val b = Rect().also { p.n.getBoundsInScreen(it) }
+                if (p.n != p.sided!!.row && !p.n.text.isNullOrBlank() && Sides.centred(b.left, b.right, lb.left, lb.right)) days.add(b.top to p.text)
+                else marks[p.sided.row]?.let { out[p] = it }
+            }
             // Other apps give a date a row of its own.
             for (r in rows.map { it.first }) if (marks[r] == null) found.first { it.sided!!.row == r }.let { p -> days.add(Rect().also { r.getBoundsInScreen(it) }.top to p.text) }
             if (theirs.isEmpty()) theirs = rows.filter { marks[it.first] == Sides.THEM }.map { (r, _) -> r to Rect().also { r.getBoundsInScreen(it) } }
                 .sortedByDescending { it.second.bottom }.take(MAX_THEIRS).map { (r, at) ->
                     val day = days.filter { it.first < at.bottom }.maxByOrNull { it.first }?.let { ", under “${it.second}”" }
                         ?: days.minByOrNull { it.first }?.let { ", before “${it.second}”, on a day the screen doesn't show" }
-                    "“" + clip(found.filter { it.sided!!.row == r }.joinToString(" · ") { it.text }, 80) + "”" + day.orEmpty()
+                    "“" + clip(found.filter { it.sided!!.row == r && it in out }.joinToString(" · ") { it.text }, 80) + "”" + day.orEmpty()
                 }
         }
         return out
@@ -3038,6 +3044,7 @@ class MittenService : AccessibilityService() {
     private fun drawn(row: AccessibilityNodeInfo, list: Rect): Sides.Row? {
         var all: Rect? = null
         var words: Rect? = null
+        var wraps = false
         fun add(n: AccessibilityNodeInfo, depth: Int) {
             if (!n.isVisibleToUser) return
             val text = !n.text.isNullOrBlank()
@@ -3046,6 +3053,7 @@ class MittenService : AccessibilityService() {
                 if (b.width() in 1..list.width() * 9 / 10) {
                     all = all?.apply { union(b) } ?: Rect(b)
                     if (text) words = words?.apply { union(b) } ?: Rect(b)
+                    if (text && n.text.lineSequence().any { it.length * NARROW_LETTER_DP * resources.displayMetrics.density > list.width() }) wraps = true
                 }
             }
             if (depth < 8) for (i in 0 until minOf(n.childCount, MAX_ROW_CHILDREN)) n.getChild(i)?.let { add(it, depth + 1) }
@@ -3053,7 +3061,7 @@ class MittenService : AccessibilityService() {
         add(row, 0)
         val a = all ?: return null
         val w = words ?: a
-        return Sides.Row(a.left, a.right, w.left, w.right)
+        return Sides.Row(a.left, a.right, w.left, w.right, wraps)
     }
 
     // Null unless a control pinned to one edge shows which way the app runs: the send button beside or below the message box
@@ -3212,10 +3220,16 @@ class MittenService : AccessibilityService() {
         if (!chatScreen) return null
         val list = Rect()
         val at = path.indexOfLast { (it.isScrollable || it.collectionInfo != null) && list.run { it.getBoundsInScreen(this); width() > 0 && height() >= width() / 2 } }
-        if (at < 0) return null
+            .takeIf { it >= 0 } ?: 0.takeIf { bareRow(path.getOrNull(1), list.apply { path.firstOrNull()?.getBoundsInScreen(this) }) } ?: return null
         // An icon button beside a message says nothing itself; a label alone counts once it is wide enough to be more than an avatar.
         if (n.text.isNullOrBlank() && Rect().also { n.getBoundsInScreen(it) }.width() < list.width() / 5 && !hasText(n, 0)) return null
         return Sided(path[at], path.getOrNull(at + 1) ?: n)
+    }
+
+    // ColorOS Messages hides its list from accessibility: its rows, as wide as the window, sit straight under it, as does the message box.
+    private fun bareRow(row: AccessibilityNodeInfo?, window: Rect): Boolean {
+        val b = Rect().also { (row ?: return false).getBoundsInScreen(it) }
+        return b.width() > window.width() * 9 / 10 && b.bottom > window.top + window.height() / 8 && b.height() < window.height() && flatten(row!!).none { it.isEditable }
     }
 
     private fun hasText(n: AccessibilityNodeInfo, depth: Int): Boolean = depth <= 6 && (0 until minOf(n.childCount, MAX_ROW_CHILDREN)).any { i ->

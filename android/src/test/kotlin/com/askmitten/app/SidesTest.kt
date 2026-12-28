@@ -43,6 +43,13 @@ class SidesTest {
         assertFalse(Sides.twoSided(theirs + mine.take(1), 0, width, false))
     }
 
+    // An operator's texts in ColorOS Messages, which nobody answers.
+    @Test
+    fun aLongLineThatWrapsEarlyShowsTheRoomKeptForTheOtherSide() {
+        assertEquals("them them", marks(listOf(Row(48, 584, 78, 554, wraps = true), Row(48, 300))))
+        assertEquals("who? who?", marks(listOf(Row(32, 640, 144, 640, wraps = true), Row(144, 300))))
+    }
+
     // Slack and Discord start everyone's messages at one edge, and a long one reaches the other.
     @Test
     fun everyoneAtOneEdgeIsNotTwoSides() {
