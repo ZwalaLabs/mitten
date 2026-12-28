@@ -45,6 +45,18 @@ object Clients {
 
     fun find(ctx: Context, id: String) = list(ctx).firstOrNull { it.id == id }
 
+    // Whose call it is; who: a contact's name or a number, as the dialer wrote it. Numbers decide, as a name alone could be someone
+    // else's. Null when it fits no page, or more than one.
+    fun of(ctx: Context, who: String): Client? {
+        val iso = Contacts.country(ctx)
+        val given = plain(who)
+        val theirs = (if (Contacts.isNumber(given)) listOf(given) else Contacts.numbers(ctx, given)).map { Contacts.e164(it, iso) }
+        if (theirs.isEmpty()) return null
+        return list(ctx).filter { p ->
+            (p.contact?.let { Contacts.numbers(ctx, it) }.orEmpty() + p.number + plain(p.name)).any { Contacts.isNumber(it) && Contacts.e164(it, iso) in theirs }
+        }.singleOrNull()
+    }
+
     fun messages(context: Context, id: String, then: (List<ChatLine>) -> Unit) {
         val ctx = context.applicationContext
         io.execute {

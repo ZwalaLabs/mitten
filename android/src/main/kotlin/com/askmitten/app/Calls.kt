@@ -15,8 +15,8 @@ data class Said(val start: Long, val end: Long, val speaker: Int, val text: Stri
 // said is null until the part is written out. Each part numbers its speakers from 0 on its own, so speaker 0 here may be speaker 1 in the next.
 data class CallPart(val start: Long, val said: List<Said>?)
 
-// at: when the call began, null when nothing says; added: when it came in.
-data class Call(val id: String, val file: String, val who: String?, val at: Long?, val added: Long, val ms: Long, val parts: List<CallPart>) {
+// client: whose page it is on, null while it is nobody's. at: when the call began, null when nothing says; added: when it came in.
+data class Call(val id: String, val file: String, val who: String?, val client: String?, val at: Long?, val added: Long, val ms: Long, val parts: List<CallPart>) {
     val whole get() = parts.all { it.said != null }
 }
 
@@ -39,7 +39,8 @@ object Calls {
 
     // Writes a recording out and keeps it; blocks, so never on the main thread. Null once the whole call is kept, else what to tell the user.
     // Adding the same recording again sends only the parts still missing.
-    fun add(ctx: Context, r: Recording): String? = synchronized(adding) {
+    // then: gets the whole call.
+    fun add(ctx: Context, r: Recording, then: (Call) -> Unit = {}): String? = synchronized(adding) {
         if (r.ms > MAX_MS) return TOO_LONG
         val dir = File(ctx.cacheDir, "call")
         val lock = ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mitten:call").apply { acquire(LOCK_MS) }
@@ -51,12 +52,12 @@ object Calls {
             val id = copy(ctx.contentResolver.openInputStream(r.uri) ?: return UNREADABLE, source)
             val file = File(ctx.filesDir, "call-$id.json")
             val old = load(file)
-            if (old?.whole == true) return null
+            if (old?.whole == true) return null.also { then(old) }
             val ms = CallAudio.length(source) ?: return UNREADABLE
             if (ms > MAX_MS) return TOO_LONG
             if (CallFile.empty(source.length(), ms)) return EMPTY
             val parts = CallAudio.parts(source, dir)
-            var call = old?.takeIf { it.parts.size == parts.size } ?: Call(id, r.file, r.who, r.at, System.currentTimeMillis(), ms, parts.map { CallPart(it.start, null) })
+            var call = old?.takeIf { it.parts.size == parts.size } ?: Call(id, r.file, r.who, r.who?.let { Clients.of(ctx, it) }?.id, r.at, System.currentTimeMillis(), ms, parts.map { CallPart(it.start, null) })
             parts.forEachIndexed { i, p ->
                 if (call.parts[i].said != null) return@forEachIndexed
                 fun send() = Endpoint.transcribe(ctx, p.file.readBytes(), p.format, listOfNotNull(r.who?.takeUnless(Contacts::isNumber)))
@@ -70,6 +71,7 @@ object Calls {
                 call = call.copy(parts = call.parts.toMutableList().also { it[i] = CallPart(p.start, said(answer, p.start)) })
                 save(file, call)
             }
+            then(call)
             return null
         } catch (e: Exception) {
             Log.w("mitten", "couldn't add a recorded call", e)
@@ -103,6 +105,7 @@ object Calls {
         put("id", c.id)
         put("file", c.file)
         c.who?.let { put("who", it) }
+        c.client?.let { put("client", it) }
         c.at?.let { put("at", it) }
         put("added", c.added)
         put("ms", c.ms)
@@ -117,7 +120,7 @@ object Calls {
         val o = JSONObject(file.readText())
         val parts = o.getJSONArray("parts")
         Call(
-            o.getString("id"), o.getString("file"), o.optString("who").ifEmpty { null }, if (o.has("at")) o.getLong("at") else null, o.getLong("added"), o.getLong("ms"),
+            o.getString("id"), o.getString("file"), o.optString("who").ifEmpty { null }, o.optString("client").ifEmpty { null }, if (o.has("at")) o.getLong("at") else null, o.getLong("added"), o.getLong("ms"),
             (0 until parts.length()).map { i ->
                 val p = parts.getJSONObject(i)
                 CallPart(p.getLong("start"), p.optJSONArray("said")?.let { a ->

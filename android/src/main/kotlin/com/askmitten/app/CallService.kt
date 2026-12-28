@@ -30,7 +30,9 @@ class CallService : Service() {
 
         private fun write(ctx: Context, r: Recording, auto: Boolean) {
             Agent.cancel(ctx, notice(r))
-            say(ctx, r, auto, Calls.add(ctx, r))
+            var call: Call? = null
+            val trouble = Calls.add(ctx, r) { call = it }
+            say(ctx, r, auto, call, trouble)
         }
 
         // One per recording, so the next call's doesn't take away this one's Try again.
@@ -41,7 +43,7 @@ class CallService : Service() {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(EXTRA_FILE, r.file).putExtra(EXTRA_WHO, r.who).putExtra(EXTRA_AUTO, auto)
             .apply { r.at?.let { putExtra(EXTRA_AT, it) } }
 
-        private fun say(ctx: Context, r: Recording, auto: Boolean, trouble: String?) {
+        private fun say(ctx: Context, r: Recording, auto: Boolean, call: Call?, trouble: String?) {
             // Nobody asked about a call that holds nothing.
             if (auto && trouble == Calls.EMPTY) return
             val with = r.who?.let { " with $it" }.orEmpty()
@@ -49,7 +51,8 @@ class CallService : Service() {
             // A shared recording can't be read again later, so only the dialer's own gets the button.
             val again = if (trouble == null || trouble in Calls.FINAL || !auto) emptyList()
                 else listOf("Try again" to PendingIntent.getForegroundService(ctx, 0, intent(ctx, r, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-            Agent.notifyUser(ctx, notice(r), if (trouble == null) "Call$with written out" else "Couldn't write out the call$with", sentences(trouble ?: "i've kept what was said."), again, shown = done)
+            Agent.notifyUser(ctx, notice(r), if (trouble == null) "Call$with written out" else "Couldn't write out the call$with", sentences(trouble ?: "i've kept what was said."), again, shown = done,
+                tap = Agent.pageTap(ctx, notice(r), call?.client ?: r.who?.let { Clients.of(ctx, it) }?.id))
         }
 
         // Notifications sit among other apps, so they use sentence case.

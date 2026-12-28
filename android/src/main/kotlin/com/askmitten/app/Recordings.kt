@@ -100,7 +100,7 @@ object Recordings {
     // Picks up a client's recording once it is whole; anyone else's is never opened. who: the one person the call was with, as its
     // notification named them, for a file whose name doesn't say.
     fun callEnded(ctx: Context, start: Long, end: Long, who: String?) {
-        if (!allowed(ctx) || ClientList.all(ctx).isEmpty()) return
+        if (!allowed(ctx) || Clients.list(ctx).isEmpty()) return
         thread(name = "mitten-call-ended") {
             val lock = ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mitten:call-ended").apply { acquire(LOOK_MS + GROW_MS) }
             try {
@@ -115,7 +115,7 @@ object Recordings {
                         // A new file while another call is on may be of that one and not whole yet, and after it one that names nobody may still be.
                         if (r.uri !in sizes && (NotifReader.inCall() || r.who == null && NotifReader.callAt > end)) continue
                         val with = r.who ?: who ?: continue
-                        if (!client(ctx, with)) continue
+                        if (Clients.of(ctx, with) == null) continue
                         val s = sizes[r.uri].orEmpty() + size(ctx, r.uri)
                         sizes[r.uri] = s
                         if (s.size < STILL || s.takeLast(STILL).distinct().size > 1 || CallFile.empty(s.last(), CallFile.MIN_MS) || !taken.add(r.uri)) continue
@@ -133,16 +133,6 @@ object Recordings {
 
     // MediaStore's own size is only as fresh as its last scan.
     private fun size(ctx: Context, uri: Uri): Long = runCatching { ctx.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: 0
-
-    // who: a contact's name or a number, as the dialer wrote it. A name alone could be someone else's, so its contact must hold the client's number.
-    fun client(ctx: Context, who: String): Boolean {
-        val iso = Contacts.country(ctx)
-        val number = Contacts.isNumber(who)
-        val named = ClientList.all(ctx).filter { (name, n) -> n.isNotEmpty() && (number || name.trim().equals(who.trim(), ignoreCase = true)) }
-        if (named.isEmpty()) return false
-        val theirs = (if (number) listOf(who) else Contacts.numbers(ctx, who)).map { Contacts.e164(it, iso) }
-        return named.any { (_, n) -> Contacts.e164(n, iso) in theirs }
-    }
 
     // ended: when the file was last written, which is when the call ended; null for a copy, whose date is its own.
     fun named(uri: Uri, file: String, ms: Long, ended: Long?): Recording {
