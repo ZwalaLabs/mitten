@@ -120,8 +120,10 @@ export const BENCH_MODELS = new Map<string, MaxPrice>([
 	// Anthropic's hosts list $2/$10 for Sonnet and $0.10/$0.50 for Haiku, cache writes at 1.25x the prompt price; Vertex and
 	// Bedrock are their ZDR hosts.
 	["anthropic/claude-sonnet-5.5", { prompt: 3, completion: 15 }],
-	// Google's ZDR route lists $0.75/$3.75 for Gemini 3.8 Flash and $1.50/$7.50 (up to $2.70/$13.50 above 200k) for Gemini 4 Hydrogen.
-	["google/gemini-3.8-flash", { prompt: 1, completion: 5 }],
+	// On 2026-12-29 Vertex, the only ZDR host of Gemini 3.8 Flash, charged $0.75/$3.75, listed as half off. This is the full price: a
+	// max_price below what it charges would fail every read of a client's chat.
+	["google/gemini-3.8-flash", { prompt: 1.5, completion: 7.5 }],
+	// Google's ZDR route lists $1.50/$7.50 (up to $2.70/$13.50 above 200k) for Gemini 4 Hydrogen.
 	["google/gemini-4-hydrogen", { prompt: 3, completion: 15 }],
 	// Its ZDR hosts list $1.20–$1.40/$4–$4.40.
 	["z-ai/glm-5.4", { prompt: 2, completion: 6 }],
@@ -143,6 +145,17 @@ export function benchModel(id: string): Bench | undefined {
 		hosts.length <= 3 &&
 		hosts.every((h) => HOST.test(h));
 	return ok ? { model, price, hosts } : undefined;
+}
+
+// Reads a client's chat or call for what's pending: the one model besides MODEL that production takes.
+export const NOTES_MODEL = "google/gemini-3.8-flash";
+const NOTES: Bench = { model: NOTES_MODEL, price: BENCH_MODELS.get(NOTES_MODEL) };
+
+// Only for one question with its text, as the app sends such a read. A task's turns always have tools and a session.
+export function notesModel(client: ClientBody): Bench | undefined {
+	const roles = Array.isArray(client.messages) ? client.messages.map((m) => m?.role).join() : "";
+	const read = client.tools === undefined && client.session_id === undefined;
+	return client.model === NOTES_MODEL && read && roles === "system,user" ? NOTES : undefined;
 }
 
 // The request OpenRouter gets, rebuilt from the client's, or why the client's is refused. Everything not rebuilt here is
@@ -255,14 +268,17 @@ export function widened(body: Obj): Obj {
 }
 
 // About the most one call can cost at the hold prices: a prompt token per 3 body bytes (Mitten's prompts run 3.4–4) and every allowed output token.
-// Tokenizers can do worse on unusual text, so this bounds Mitten's own traffic rather than every possible body.
+// Tokenizers can do worse on unusual text, so this bounds Mitten's own traffic rather than every possible body. NOTES_MODEL takes one
+// token per digit, and a chat full of numbers came to 1.3 bytes a token, so its hold counts every byte as one.
 export function holdFor(
 	bodyBytes: number,
 	maxTokens: number,
 	inPerM: number,
 	outPerM: number,
+	model = MODEL,
 ): number {
-	return ((bodyBytes / 3) * inPerM + maxTokens * outPerM) / 1e6;
+	const tokens = model === NOTES_MODEL ? bodyBytes : bodyBytes / 3;
+	return (tokens * inPerM + maxTokens * outPerM) / 1e6;
 }
 
 export type Usage = { cost?: number; prompt?: number; completion?: number };

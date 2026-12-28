@@ -7,6 +7,7 @@ import {
 	cacheMarks,
 	outTokens,
 	holdFor,
+	notesModel,
 	upstreamBody,
 	widened,
 	type MaxPrice,
@@ -176,7 +177,10 @@ export async function chat(
 	const maxTokens = num(env.MAX_TOKENS, 1024);
 	const asked = (client as Record<string, unknown>).model;
 	const bench =
-		(env as TraceEnv).BUILD === "dev" && typeof asked === "string" ? benchModel(asked) : undefined;
+		notesModel(client as Record<string, unknown>) ??
+		((env as TraceEnv).BUILD === "dev" && typeof asked === "string"
+			? benchModel(asked)
+			: undefined);
 	const model = bench?.model ?? MODEL;
 	const inPerM = bench?.price?.prompt ?? num(env.HOLD_PRICE_IN_PER_M, 1);
 	const outPerM = bench?.price?.completion ?? num(env.HOLD_PRICE_OUT_PER_M, 4);
@@ -192,7 +196,7 @@ export async function chat(
 		return fail(400, "bad_request", shaped.error);
 	}
 	const body = new TextEncoder().encode(JSON.stringify(cacheMarks(shaped.body)));
-	const amount = holdFor(body.byteLength, outTokens(model, maxTokens), inPerM, outPerM);
+	const amount = holdFor(body.byteLength, outTokens(model, maxTokens), inPerM, outPerM, model);
 
 	// Everything from the first hold to the last charge runs under waitUntil, so a client that hangs up leaves 30 seconds
 	// for the work that settles its holds; one still unsettled later counts as spent (meter.ts).

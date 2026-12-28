@@ -5,6 +5,7 @@ import {
 	BENCH_MODELS,
 	HOSTS,
 	MODEL,
+	NOTES_MODEL,
 	QUANTIZATIONS,
 	THINKING_TOKENS,
 	holdFor,
@@ -314,6 +315,67 @@ it("lets only the dev Worker choose a listed model, and holds at that model's pr
 		expect(d.body.model).toBe(MODEL);
 		expect(d.body.provider.only).toEqual(HOSTS);
 		expect(held.at(-1)).toBe(holdFor(d.bytes, 1024, 1, 4));
+	}
+});
+
+it("lets production read a client's chat with one other model, at its own price and hold, and nothing else with it", async () => {
+	const t = await token();
+	const held: number[] = [];
+	const meter: Meter = {
+		allow: async (_key, _cap, amount) => {
+			held.push(amount);
+			return { ok: true, hold: { id: "h", day: "d" } };
+		},
+		charge: async () => {},
+	};
+	const prod = async (body: Record<string, unknown>) => {
+		const waits: Promise<unknown>[] = [];
+		const req = new Request("https://api.test/v1/chat/completions", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${t}` },
+			body: JSON.stringify(body),
+		});
+		await (await chat(req, env, { waitUntil: (p) => waits.push(p) }, meter)).text();
+		await Promise.all(waits);
+		return sent.at(-1)!.body;
+	};
+	const messages = [
+		{ role: "system", content: "list what is open" },
+		{ role: "user", content: "1 | client | 0123456789" },
+	];
+	const read = { model: NOTES_MODEL, messages, max_tokens: 9999 };
+	const b = await prod(read);
+	const bytes = new TextEncoder().encode(JSON.stringify(b)).byteLength;
+	expect(b.model).toBe(NOTES_MODEL);
+	expect(b.max_tokens).toBe(1024 + THINKING_TOKENS);
+	expect(b.reasoning).toEqual({ effort: "low" });
+	expect(b.provider).toEqual({
+		allow_fallbacks: true,
+		require_parameters: true,
+		quantizations: QUANTIZATIONS,
+		max_price: { prompt: 1.5, completion: 7.5 },
+		zdr: true,
+		data_collection: "deny",
+		ignore: ["morph"],
+	});
+	// One token a byte at the most, on the install and on everyone's total.
+	const most = (bytes * 1.5 + (1024 + THINKING_TOKENS) * 7.5) / 1e6;
+	expect(held).toEqual([most, most]);
+	const phone = { type: "function", function: { name: "phone" } };
+	for (const other of [
+		{ ...read, tools: [phone] },
+		{ ...read, session_id: "s" },
+		{ ...read, messages: messages.slice(1) },
+		{ ...read, messages: [...messages, messages[1]] },
+		{ ...read, model: "google/gemini-4-hydrogen" },
+		{ ...read, model: `${NOTES_MODEL}@google-vertex/global` },
+		{ ...read, model: [NOTES_MODEL] },
+		{ messages },
+	]) {
+		const o = await prod(other);
+		expect(o.model).toBe(MODEL);
+		expect(o.provider.only).toEqual(HOSTS);
+		expect(o.provider.max_price).toEqual({ prompt: 1, completion: 4 });
 	}
 });
 
