@@ -88,6 +88,12 @@ object Type {
     fun answer(chars: Int) = if (chars <= 60) text24 else text18
 }
 
+// The two sets of steps. A page names one where it is built (Screen, PageScreen), and the parts in Parts.kt follow.
+enum class Texts(val section: Text, val row: Text, val line: Text, val pad: Float) {
+    MAIN(Type.text24, Type.text18, Type.text16, Space.s12),
+    SMALL(Type.text16, Type.text14, Type.text14, Space.s8),
+}
+
 object Weight {
     const val text = 500
     const val strong = 600

@@ -1,6 +1,7 @@
 package com.askmitten.app
 
 import android.annotation.SuppressLint
+import android.content.ContextWrapper
 import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
@@ -13,7 +14,8 @@ import android.widget.FrameLayout
 // The one place anything is deleted: Mitten asks, the delete sits on top and "keep it" sits where a second tap lands.
 @SuppressLint("ClickableViewAccessibility")
 class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
-    private val c = app
+    // Wrapped, it keeps the main sizes over any page, since this is a question to decide.
+    private val c = ContextWrapper(app)
     private val head = Head(c).apply { eye.mood = PebbleView.Mood.ASKING }
     private var action: (() -> Unit)? = null
     private var shownAt = 0L

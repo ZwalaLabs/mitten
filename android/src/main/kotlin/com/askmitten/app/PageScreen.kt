@@ -10,7 +10,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 
 // Every page below Home: a back button, an optional action on the right, a title, then the page's own rows.
-abstract class PageScreen(app: MittenActivity, action: View? = null) : Screen(app) {
+abstract class PageScreen(app: MittenActivity, action: View? = null, main: Boolean = false) : Screen(app, if (main) Texts.MAIN else Texts.SMALL) {
     protected val c = app
     val content: LinearLayout = c.column { setPadding(c.dp(Space.s16), 0, c.dp(Space.s16), 0); clipToPadding = false }
     val body: LinearLayout = c.column()
@@ -49,7 +49,7 @@ abstract class PageScreen(app: MittenActivity, action: View? = null) : Screen(ap
         })
         // TalkBack reads a page's name as it arrives.
         if (Build.VERSION.SDK_INT >= 28) view.accessibilityPaneTitle = name
-        line?.let { body.addView(c.text(Type.text18, it, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }) }
+        line?.let { body.addView(c.text(c.texts.row, it, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }) }
     }
 
     override fun inset(top: Int, bottom: Int) {

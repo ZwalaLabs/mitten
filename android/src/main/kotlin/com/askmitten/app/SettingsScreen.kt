@@ -32,8 +32,8 @@ private fun MittenActivity.facts(rows: List<Pair<String, String>>) = card().appl
         if (i > 0) addView(View(context).apply { setBackgroundColor(Look.line) }, lp(MATCH_PARENT, dp(Border.hair)))
         addView(row {
             minimumHeight = dp(Size.touch)
-            addView(text(Type.text16, k, Look.soft), lp(WRAP_CONTENT))
-            addView(text(Type.text18, v, Look.ink, Weight.strong).apply { gravity = Gravity.END }, lp(0, WRAP_CONTENT, 1f) { marginStart = dp(Space.s16) })
+            addView(text(texts.row, k, Look.ink, Weight.strong), lp(WRAP_CONTENT))
+            addView(text(texts.line, v, Look.soft).apply { gravity = Gravity.END }, lp(0, WRAP_CONTENT, 1f) { marginStart = dp(Space.s16) })
         })
     }
 }
@@ -64,7 +64,7 @@ fun MittenActivity.unlockSteps(inSetup: Boolean, redraw: () -> Unit) = column {
         },
         Step("turn me on.", "turn on $app, then tap “Allow”. android warns that i get full control: that's how i tap for you." + if (inSetup) " then i set up the rest myself." else "", "turn on", "still grey? $again", ::openList),
     )
-    addView(text(Type.text18, "android keeps this locked at first. three steps unlock it.", Look.ink, Weight.strong), lp { bottomMargin = dp(Space.s12) })
+    addView(text(texts.row, "android keeps this locked at first. three steps unlock it.", Look.ink, Weight.strong), lp { bottomMargin = dp(Space.s12) })
     steps.forEachIndexed { i, s ->
         addView(row {
             gravity = Gravity.TOP
@@ -72,12 +72,12 @@ fun MittenActivity.unlockSteps(inSetup: Boolean, redraw: () -> Unit) = column {
             addView(FrameLayout(context).apply {
                 background = box(if (i == at) Look.ink else Look.well, Radius.pill(circle))
                 // Earlier steps get no tick: Android doesn't say whether they were done.
-                addView(text(Type.text16, "${i + 1}", if (i == at) Look.paper else Look.soft, Weight.strong), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+                addView(text(texts.line, "${i + 1}", if (i == at) Look.paper else Look.soft, Weight.strong), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
             }, lp(dp(circle), dp(circle)) { marginEnd = dp(Space.s12) })
             addView(column {
-                addView(text(Type.text18, s.title, if (i == at) Look.ink else Look.soft, if (i == at) Weight.strong else Weight.text))
+                addView(text(texts.row, s.title, if (i == at) Look.ink else Look.soft, if (i == at) Weight.strong else Weight.text))
                 if (i != at) return@column
-                addView(text(Type.text16, s.line, Look.soft))
+                addView(text(texts.line, s.line, Look.soft))
                 addView(column {
                     addView(button(s.button, Btn.PRIMARY, small = true) {
                         Analytics.Funnel.unlock(i + 1)
@@ -97,7 +97,7 @@ fun MittenActivity.unlockSteps(inSetup: Boolean, redraw: () -> Unit) = column {
 }
 
 class SettingsScreen(app: MittenActivity) : PageScreen(app) {
-    private val summary = c.text(Type.text18, "", Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }
+    private val summary = c.text(c.texts.row, "", Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }
     private val segments = c.row()
     private val fix = c.column()
     private val rows = c.column()
@@ -185,7 +185,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             linkRow("privacy policy", "https://askmitten.com/privacy/"),
             linkRow("terms", "https://askmitten.com/terms/"),
             installRow(),
-            c.groupRow(null, "version", "", trailing = c.text(Type.text16, version(), Look.soft)),
+            c.groupRow(null, "version", "", trailing = c.text(c.texts.line, version(), Look.soft)),
         )))
         rows.addView(c.section("advanced"))
         rows.addView(c.group(listOfNotNull(
@@ -225,7 +225,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
     // What the records of this install are filed under, so someone can quote it when they ask us to delete them.
     private fun installRow(): View? {
         val id = Analytics.installId(c).ifEmpty { return null }
-        val shown = c.text(Type.text16, id, Look.soft).apply { typeface = Typeface.MONOSPACE }
+        val shown = c.text(c.texts.line, id, Look.soft).apply { typeface = Typeface.MONOSPACE }
         return c.groupRow(null, "install id", "tap to copy it. send it to us to have your records deleted.", trailing = shown).apply {
             contentDescription = "install id ${id.toList().joinToString(" ")}, tap to copy"
             setOnClickListener {
@@ -246,12 +246,11 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
 
     private fun needRow(k: Checks.Check, restricted: Boolean): View = c.row {
         gravity = Gravity.TOP
-        minimumHeight = c.dp(Size.round + 2 * Space.s12)
-        setPadding(0, c.dp(Space.s12), 0, c.dp(Space.s12))
+        setPadding(0, c.dp(c.texts.pad), 0, c.dp(c.texts.pad))
         addView(c.lead(k), lp(c.dp(Size.round), c.dp(Size.round)) { marginEnd = c.dp(Space.s16) })
         addView(c.column {
-            addView(c.text(Type.text18, k.title, Look.ink, Weight.strong))
-            addView(c.text(Type.text16, k.line, if (k.state == Checks.State.OFF) Look.ember else Look.soft))
+            addView(c.text(c.texts.row, k.title, Look.ink, Weight.strong))
+            addView(c.text(c.texts.line, k.line, if (k.state == Checks.State.OFF) Look.ember else Look.soft))
             val label = k.button
             if (label != null && k.state != Checks.State.ON) {
                 val kind = if (k.state == Checks.State.OFF) Btn.PRIMARY else Btn.QUIET
@@ -290,7 +289,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             if (c.large()) orientation = android.widget.LinearLayout.VERTICAL
             listOf(Look.SYSTEM to "same as phone", Look.LIGHT to "light", Look.DARK to "dark").forEach { (m, label) ->
                 val on = m == now
-                addView(c.text(Type.text16, label, if (on) Look.ink else Look.soft, if (on) Weight.strong else Weight.text).apply {
+                addView(c.text(c.texts.line, label, if (on) Look.ink else Look.soft, if (on) Weight.strong else Weight.text).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
                     minHeight = c.dp(SEGMENT)
@@ -308,7 +307,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         }
         return c.column {
             setPadding(0, c.dp(Space.s12), 0, c.dp(Space.s12))
-            addView(c.text(Type.text18, "look", Look.ink, Weight.strong))
+            addView(c.text(c.texts.row, "look", Look.ink, Weight.strong))
             addView(pill, lp { topMargin = c.dp(Space.s8) })
         }
     }
@@ -447,7 +446,7 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
         val now = Prefs.engine(c)
         listOf(Prefs.AUTO to "auto", Prefs.APP to "built in", Prefs.TERMUX to "Termux").forEach { (e, label) ->
             val on = e == now
-            addView(c.text(Type.text16, label, if (on) Look.ink else Look.soft, if (on) Weight.strong else Weight.text).apply {
+            addView(c.text(c.texts.line, label, if (on) Look.ink else Look.soft, if (on) Weight.strong else Weight.text).apply {
                 gravity = Gravity.CENTER
                 maxLines = 1
                 minHeight = c.dp(SEGMENT)
@@ -465,9 +464,9 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
 
     private fun step(line: String, code: String?) {
         body.addView(c.section("one more step"))
-        body.addView(c.text(Type.text18, line).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })
+        body.addView(c.text(c.texts.row, line).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })
         if (code != null) {
-            body.addView(c.text(Type.text16, code).apply {
+            body.addView(c.text(c.texts.line, code).apply {
                 typeface = Typeface.MONOSPACE
                 setTextIsSelectable(true)
                 background = c.box(Look.well, Radius.code)
@@ -545,7 +544,7 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
                 },
         ).forEach { (head, text) ->
             body.addView(c.section(head))
-            body.addView(c.text(Type.text18, text).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })
+            body.addView(c.text(c.texts.row, text).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })
         }
     }
 }

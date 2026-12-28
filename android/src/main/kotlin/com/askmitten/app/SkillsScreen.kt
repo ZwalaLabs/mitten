@@ -66,7 +66,7 @@ class SkillsScreen(app: MittenActivity) : PageScreen(app) {
                         minimumHeight = c.dp(Size.touch)
                         setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0)
                         addView(c.appIcon(pkg, Size.iconFeature, Radius.r8), lp(c.dp(Size.iconFeature), c.dp(Size.iconFeature)) { marginEnd = c.dp(Space.s12) })
-                        addView(c.text(Type.text18, s.title(c, pkg), Look.soft), lp(0, WRAP_CONTENT, 1f))
+                        addView(c.text(c.texts.row, s.title(c, pkg), Look.soft), lp(0, WRAP_CONTENT, 1f))
                         addView(back, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s12) })
                         setOnClickListener { app.push(MittenActivity.Page.SKILL, s.name) }
                         pressable()
@@ -111,7 +111,7 @@ class SkillScreen(app: MittenActivity, private val name: String) : PageScreen(ap
                     added -> "on · i read this when a task uses $title"
                     else -> "removed · i still use $title, just slower"
                 }
-                addView(c.text(Type.text16, line, Look.soft), lp { topMargin = c.dp(Space.s4) })
+                addView(c.text(c.texts.line, line, Look.soft), lp { topMargin = c.dp(Space.s4) })
             }, lp(0, WRAP_CONTENT, 1f))
         }, lp { topMargin = c.dp(Space.s8) })
 
@@ -120,7 +120,7 @@ class SkillScreen(app: MittenActivity, private val name: String) : PageScreen(ap
         }.let { tags -> android.widget.HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(tags) } }, lp { topMargin = c.dp(Space.s16) })
 
         if (skill.verifiedOn.isNotEmpty()) {
-            body.addView(c.text(Type.text16, "checked on ${skill.verifiedOn}", Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s12), c.dp(Space.s4), 0) })
+            body.addView(c.text(c.texts.line, "checked on ${skill.verifiedOn}", Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s12), c.dp(Space.s4), 0) })
         }
 
         body.addView(c.section("the notes i read"))
@@ -144,7 +144,7 @@ class SkillScreen(app: MittenActivity, private val name: String) : PageScreen(ap
     private fun notes(s: String) = TextView(c).apply {
         background = c.box(Look.well, Radius.code)
         setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
-        Look.type(this, Type.text16)
+        Look.type(this, c.texts.line)
         typeface = Typeface.MONOSPACE
         setTextColor(Look.ink)
         setTextIsSelectable(true)
