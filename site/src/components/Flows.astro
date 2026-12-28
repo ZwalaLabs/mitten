@@ -22,17 +22,17 @@ const flows: Flow[] = [
     label: 'Amara’s page',
     name: 'Priya',
     role: 'interior designer, Pune',
-    kind: 'a chat shared from WhatsApp',
-    ask: 'open Amara’s chat, tap “Export chat” and pick Mitten',
+    kind: 'typed',
+    ask: '“set up Amara as a client”',
     time: '14:05',
-    steps: ['reading your chat', 'looking for what’s pending'],
+    steps: ['opening your WhatsApp chat', 'exporting it', 'looking for what’s pending'],
     result: 'Amara’s page is ready. pending: send the quote by friday.',
     apps: 'on Amara’s page',
     got: [
-      { t: '1 pending', d: 'send the quote by friday', k: 's2' },
+      { t: '1 pending', d: 'send the quote by friday', k: 's3' },
       { t: '1 to follow up', d: 'her room measurements', k: 'end' },
     ],
-    start: 'in WhatsApp, Priya opens her chat with Amara, a client, taps Export chat and picks Mitten.',
+    start: 'Priya types to Mitten: “set up Amara as a client”.',
   },
   {
     key: 'hands',
@@ -175,7 +175,7 @@ const clock = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8"
                     <p class="fl-nh">WhatsApp · Amara</p>
                     <p class="fl-nb">you: i’ll send the quote by friday</p>
                     <p class="fl-nb">Amara: great, i’ll measure the room</p>
-                    <span class="fl-tag" data-k="b">Export chat · Mitten</span>
+                    <span class="fl-tag" data-k="b">“set up Amara as a client”</span>
                   </div>
                 )}
 

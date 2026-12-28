@@ -12,7 +12,7 @@ A CRM that lives on your phone, for people who sell on their own. Mitten finds w
 
 ## What it can do
 
-- **A page per client.** Share a client's WhatsApp chat with Mitten and it lists what's pending and what to follow up, each with the message behind it.
+- **A page per client.** Tell Mitten "set up Amara as a client" and it makes her page from your WhatsApp chat: what's pending and what to follow up, each with the message behind it. You can also share the chat with Mitten yourself.
 - **Calls too.** If your phone's own dialer records calls and you let Mitten find them, it writes out the ones with your clients, up to 10 minutes each, and adds what's pending. On some phones, such as those with Google's Phone app, you share the recording with Mitten yourself. It never opens anyone else's calls unless you share one with it.
 - **A morning notification** with what's pending and who to follow up with.
 - **Shows you where to tap.** Ask how to do something and Mitten points at the next thing to tap.
@@ -48,7 +48,7 @@ F9:CF:F2:45:27:DE:63:33:A4:84:26:5F:67:67:E9:02:5C:0B:F9:AE:02:3A:62:77:B9:5A:BC
 - **When you ask:** your words, the text of the screens Mitten opens for you, and the notifications a task needs go to Mitten's server (`proxy/`), which passes them to the AI model through OpenRouter. The app's privacy page ("what leaves your phone") says exactly what is sent and kept for the build you run.
 - **Share usage stats:** a switch in settings. With it off, nothing goes to PostHog and Mitten's server keeps no task records. Builds from source without a PostHog key send no analytics at all.
 - **Your own key:** on a debug build, `scripts/dev-key.sh` puts your own OpenRouter key on the phone, and your words skip Mitten's server entirely.
-- **Chats and calls you share:** a chat's latest messages (up to 600), a recorded call's sound and its words go the same way, to AI models on hosts that don't keep them or train on them. Mitten's server keeps none of it. The chat, the client's page and the call's words stay on your phone, and the sound isn't kept.
+- **Your clients' chats and calls:** a chat's latest messages (up to 600), a recorded call's sound and its words go the same way, to AI models on hosts that don't keep them or train on them. Mitten's server keeps none of it. When Mitten exports the chat for you, that is a task, and its record has the messages that were on the screen. The chat, the client's page and the call's words stay on your phone, and the sound isn't kept.
 - What stays on the phone: your one-time tasks, routines and rules, your settings, what you asked Mitten to remember, and its activity log.
 
 ## Repo map
