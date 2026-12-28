@@ -160,6 +160,10 @@ class MittenService : AccessibilityService() {
         private const val FLATTEN_MAX = 500
         // How far up from the element under a fallback gesture's point the judged element may sit, as a row's text inside its row.
         private const val LANDS_DEPTH = 12
+        private const val MAX_DEPTH = 60
+        // How long after a touch a highlight's target must be gone, and how long after it still counts.
+        private const val LEFT_MS = 600L
+        private const val LEFT_MAX_MS = 3_000L
         private const val POLL_MS = 250L
         private const val OPEN_WAIT_MS = 6000L
         private const val MAX_NEWEST_SCROLLS = 10
@@ -587,6 +591,8 @@ class MittenService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event != null && event.eventType and CHANGES != 0) {
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) aim?.scrolled(event)
+            aim?.box?.look()
             if (event.packageName?.toString() != packageName) {
                 changedAt = SystemClock.uptimeMillis()
                 changedBy = event.packageName?.toString()
@@ -602,6 +608,7 @@ class MittenService : AccessibilityService() {
         // A tap is someone using the phone, which a phone with no lock screen never reports with an unlock. Mitten's own sheet
         // doesn't count: a tap there is for the mic or the keyboard.
         if (event?.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED || event?.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) {
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) aim?.tapped(event)
             if (event.packageName?.toString() != packageName && !Agent.running && !Agent.injectedWithin(OWN_TAP_MS)) Agent.present(this)
             return
         }
@@ -1035,7 +1042,7 @@ class MittenService : AccessibilityService() {
         "/ask" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED
             else if (p.containsKey("pick")) pick(p["q"].orEmpty().trim(), pairs.filter { it.first == "pick" }.map { it.second }, run)
             else ask(p["q"].orEmpty().trim(), p["kind"], p["who"].orEmpty(), run)
-        "/turn" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING else yourTurn(p["text"].orEmpty(), run).also { endHandBack(run) }
+        "/turn" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING else yourTurn(p["text"].orEmpty(), run, p["sel"]).also { endHandBack(run) }
         // pi exits non-zero when it never got going (no key, no network); 124 and 143 are the timeout and the stop, worded already.
         // The Termux engine's `phone fail`; the in-app loop ends the run itself.
         // After a no the ending is the user's choice, not a failure, as in the in-app loop.
@@ -1121,17 +1128,40 @@ class MittenService : AccessibilityService() {
 
     // The run waits with the screen as it is while the user does a step only they may do, then goes on from the screen they
     // left. With no answer it ends as the hand-back did before there was a wait: "Your turn: …" with the app to reopen.
-    private fun yourTurn(raw: String, run: Int): String {
+    // sel: what on the screen the step is a tap on, boxed while the run waits (`phone highlight`).
+    private fun yourTurn(raw: String, run: Int, sel: String? = null): String {
         var step = clip(raw.trim().lineSequence().firstOrNull().orEmpty().replace(Regex("\\s+"), " ").trim().removePrefix("Your turn:").removePrefix("your turn:").trim().trimEnd('.', '!'), MAX_TURN)
+        if (sel != null) {
+            typingHold()?.let { return it }
+            if (!moveSheet()) return TYPING
+            synchronized(nodes) {
+                val t = target(sel)
+                val i = locate(t, exactOnly = false).let { it as? Int ?: return if (t.num > 0) "$it" else "$it\n$shown" }
+                if (!fresh(nodes[i])) return SCREEN_CHANGED
+                blocked(nodes[i])?.let { return it }
+                val dm = realMetrics()
+                if (nowAt(nodes[i])?.let { it.width().toLong() * it.height() > dm.widthPixels.toLong() * dm.heightPixels / 2 } != false) return "error: [${i + 1}] fills most of the screen; highlight the one thing to tap"
+                if (step.isEmpty()) step = texts[i].let { if (it.isEmpty()) "tap here" else "tap \u201c${clip(it, MAX_CALLEE)}\u201d" }
+                aim = Aim(nodes[i])
+            }
+        }
         if (step.isEmpty()) return "error: say what the user must do, such as phone wait \"type the code from the SMS\""
         val app = turnApp(runCatching { topApp()?.packageName?.toString() }.getOrNull() ?: lastApp)
         val seconds = if (Agent.alone()) TURN_ALONE_S else TURN_S
         // A Continue tapped while a PIN or password is still asked for gets the step handed back once more, in the guard's words.
         var again = true
         while (true) {
-            val a = Agent.yourTurn(this, step, seconds, run)
+            val at = aim
+            val a = try {
+                at?.show(step)
+                Agent.yourTurn(this, step, seconds, run, pointed = at?.oneTap == true)
+            } finally {
+                aim = null
+                at?.box?.end()
+            }
             when {
-                a == Agent.CONTINUE -> {
+                a == Agent.CONTINUE || a == Agent.TAPPED -> {
+                    if (a == Agent.TAPPED) settle()
                     // Taps chained before the turn and a refused change belong to a screen the user has since changed.
                     Agent.breakTaps()
                     Agent.dropChangeRefusal()
@@ -1143,7 +1173,7 @@ class MittenService : AccessibilityService() {
                         step = back.first.removePrefix("Your turn:").trim().trimEnd('.')
                         continue
                     }
-                    return "continue: the user says they did it. Check the screen below that it worked before going on; " +
+                    return "continue: the user ${if (a == Agent.TAPPED) "tapped, and the screen moved on" else "says they did it"}. Check the screen below that it worked before going on; " +
                         "if it didn't, hand it to them once more or say so and finish.\n" + out
                 }
                 a.startsWith("no answer") -> {
@@ -1153,6 +1183,91 @@ class MittenService : AccessibilityService() {
                 a.startsWith("stopped") -> return STOPPED
                 else -> return ENDED
             }
+        }
+    }
+
+    @Volatile
+    private var aim: Aim? = null
+
+    // What a highlight points at. A list hands a row's view to another row as it scrolls, and a re-render replaces it, so the
+    // element is known by its words and its row's, and looked for again by them.
+    private inner class Aim(@Volatile private var n: AccessibilityNodeInfo) {
+        val oneTap = !n.isEditable && !isSlider(n)
+        private val words = words(n)
+        private val mark = mark(n)
+        private val lists = generateSequence(n) { it.parent }.take(MAX_DEPTH).filter { it.isScrollable }.toList()
+        private var hit = false
+        private var soughtAt = -1L
+
+        @Volatile
+        private var touchedAt = 0L
+
+        @Volatile
+        private var scrolledAt = 0L
+
+        @Volatile
+        var box: Highlight? = null
+            private set
+
+        fun show(step: String) {
+            box = Highlight(this@MittenService, step, { touchedAt = SystemClock.uptimeMillis() }) { now() ?: null.also { left() } }.also { it.start() }
+        }
+
+        private fun words(n: AccessibilityNodeInfo) = flatten(n).map { label(it) }.filter { it.isNotEmpty() }
+
+        private fun mark(n: AccessibilityNodeInfo): List<String> {
+            val up = generateSequence(n) { it.parent }.take(MAX_DEPTH).toList()
+            val row = up.getOrNull(up.indexOfFirst { it.isScrollable } - 1)?.takeIf { r -> Rect().also { r.getBoundsInScreen(it) }.height() < realMetrics().heightPixels / 5 }
+            return listOf(n.viewIdResourceName.orEmpty(), n.className?.toString().orEmpty()) + words(row ?: n)
+        }
+
+        // Null while a tap there would land on anything else: another app, a menu, the shade, Mitten's sheet.
+        private fun now(): Rect? {
+            if (Agent.halted()) return null
+            if (Build.VERSION.SDK_INT >= 33) clearCache()
+            if (!n.refresh() || mark(n) != mark) n = again() ?: return null
+            val r = nowAt(n) ?: return null
+            val at = tapAt(r.centerX(), r.centerY()).let { it.under ?: it.node } ?: return null
+            if (at.windowId != n.windowId) return null
+            // Some apps lay out boxes that a hit test misses; those are trusted until it has found the target once.
+            if (generateSequence(at) { it.parent }.any { it == n }) hit = true else if (hit) return null
+            return r
+        }
+
+        private fun again(): AccessibilityNodeInfo? {
+            if (soughtAt == changedAt) return null
+            soughtAt = changedAt
+            val root = topApp()?.takeIf { it.packageName == n.packageName } ?: return null
+            return flatten(root).filter { it.isVisibleToUser && it.viewIdResourceName.orEmpty() == mark[0] && mark(it) == mark }.singleOrNull()
+        }
+
+        // Many menus never report the tap on their item (Google's Phone), so a touch, no scroll and then no target to be
+        // seen in the same app counts as the step taken; the run reads the screen it left either way.
+        private fun left() {
+            val since = SystemClock.uptimeMillis() - touchedAt
+            if (since in LEFT_MS..LEFT_MAX_MS && scrolledAt < touchedAt && Agent.sheet == null && shade() == null && topApp()?.packageName == n.packageName) done("gone after a touch")
+        }
+
+        // A new page reports its lists scrolling as it opens, so only the lists around the target count.
+        fun scrolled(e: AccessibilityEvent) {
+            if (lists.isNotEmpty() && e.source in lists) scrolledAt = SystemClock.uptimeMillis()
+        }
+
+        // A menu can be gone before its item's tap is heard, so without a source the event's own words decide.
+        fun tapped(e: AccessibilityEvent) {
+            val src = e.source
+            val mine = if (src == null) words.isNotEmpty() && e.packageName == n.packageName && e.text.map { it.toString().trim() }.containsAll(words)
+                else generateSequence(src) { it.parent }.take(LANDS_DEPTH).any { it == n } || generateSequence(n) { it.parent }.take(LANDS_DEPTH).firstOrNull { it.isClickable } == src
+            if (mine) done("tapped")
+        }
+
+        private fun done(why: String) {
+            if (aim !== this) return
+            Log.i("mitten", "highlight: $why")
+            aim = null
+            box?.end()
+            actedAt = maxOf(touchedAt, SystemClock.uptimeMillis() - LEFT_MAX_MS)
+            if (oneTap) Agent.carryOn(Agent.TAPPED)
         }
     }
 

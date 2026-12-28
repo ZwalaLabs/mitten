@@ -30,7 +30,7 @@ object PhoneCommand {
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "replied", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
-        "remember", "search", "look", "done", "fail", "wait", "help", "plan",
+        "remember", "search", "look", "done", "fail", "wait", "highlight", "help", "plan",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
     )
@@ -183,6 +183,11 @@ object PhoneCommand {
                     ?: throw Rejected("wait needs a number of seconds up to $MAX_WAIT_S, such as `phone wait 5`, or the user's step in words, such as `phone wait \"type the code from the SMS\"`")
                 Call.Wait(s)
             }
+            // A wait for the user's step with that element boxed, so the box can't outlive the wait.
+            "highlight" -> args.indexOf(SAY).let { i ->
+                val a = if (i < 0) args else args.take(i) + args.drop(i + 2)
+                route("/turn", "text" to (if (i < 0) a.drop(2).joinToString(" ") else args.getOrNull(i + 1).orEmpty()), "sel" to a.getOrElse(1) { "" })
+            }
             else -> Call.Help()
         }
     }
@@ -248,7 +253,7 @@ object PhoneCommand {
     // Without spoken answers, the --say lines go. The brief keeps one line per command; the detail lives here, where the agent
     // looks it up (`phone help once`), and in each command's own errors.
     fun help(topic: String = ""): String {
-        val all = (if (Features.SPEECH) FULL_HELP else FULL_HELP.lines().filterNot { SAY in it }.joinToString("\n")).lines()
+        val all = (if (Features.SPEECH) FULL_HELP else FULL_HELP.lines().filterNot { SAY in it && !it.startsWith("phone highlight") }.joinToString("\n")).lines()
         val t = topic.trim().removePrefix("phone ").trim().lowercase()
         if (t.isEmpty()) return all.joinToString("\n") + "\n" + SAVED_NOTE
         val out = ArrayList<String>()
@@ -397,6 +402,9 @@ phone wait "STEP"       hand the user a step only they may do (sign in, a captch
                         5 minutes (3 in a task nobody watches) it ends as your turn. STEP is only the step, short and plain,
                         for someone who may not read well: "type the code from the SMS", "pay ₹349 by UPI"; Mitten
                         adds how to carry on, so never say continue in it. To wait for a page to load or an SMS to arrive, use phone wait N
+phone highlight T --say "STEP"   phone wait for a step that is one tap on this screen: a box and STEP point at T (a target as in phone tap)
+                        on top of the app, to show someone where to tap; it goes on by itself once they tap it, and prints
+                        continue with the new screen. STEP is a few words: "tap the three dots"; T must be on the screen now
 phone fail "why"        end the task as not done: what went wrong and what the user can do about it
 phone done --say "answer"   end the task with this answer, all of it read aloud, when the user asked to hear it"""
 
