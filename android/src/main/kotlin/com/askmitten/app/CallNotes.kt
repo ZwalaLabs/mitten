@@ -67,30 +67,33 @@ object CallNotes {
         Clients.changed()
     }
 
-    // The user says who they are on this call: the same answer is read again with the sides that gives.
-    fun me(ctx: Context, id: String, speakers: Set<Int>) {
-        Calls.change(ctx, id) { it.copy(me = speakers) }?.let { Clients.hear(ctx, it) }
+    // The user says who they are on this call: the same answer is read again with the sides that gives. Null when the one voice is both people.
+    fun me(ctx: Context, id: String, speakers: Set<Int>?) {
+        Calls.change(ctx, id) { it.copy(me = speakers, both = speakers == null) }?.let { Clients.hear(ctx, it) }
     }
 
     // Null for nobody: the call then asks again whose it is.
     fun give(ctx: Context, id: String, client: String?) {
         val old = Calls.find(ctx, id) ?: return
-        Calls.change(ctx, id) { it.copy(client = client, me = null, answer = null) } ?: return
+        Calls.change(ctx, id) { it.copy(client = client, me = null, answer = null, both = false) } ?: return
         failures -= id
         Clients.hear(ctx, old.copy(answer = null))
         if (client != null) start(ctx, id)
     }
 
     // Whether knowing who is who would put anything on the page.
-    fun asks(call: Call) = call.me == null && found(call)
+    fun asks(call: Call) = call.me == null && !call.both && found(call)
 
     // Whether the answer holds an item, whoever is who.
-    fun found(call: Call) = call.answer?.let { a -> listOf(emptySet(), call.speakers.toSet()).any { !ClientNotes.read(a, lines(call, it)).isNullOrEmpty() } } == true
+    fun found(call: Call) = notes(call.copy(both = true)).isNotEmpty()
 
-    // Nothing until it is known who is who, as every item takes a side.
+    // Nothing until it is known who is who, as every item takes a side; when one voice is both people, none does.
     fun notes(call: Call): List<ClientNote> {
-        val me = call.me ?: return emptyList()
-        return call.answer?.let { ClientNotes.read(it, lines(call, me)) }.orEmpty().map { it.copy(call = call.id) }
+        fun read(me: Set<Int>) = call.answer?.let { ClientNotes.read(it, lines(call, me)) }.orEmpty().map { it.copy(call = call.id) }
+        if (!call.both) return call.me?.let(::read).orEmpty()
+        // What was wanted or can be paid only the client says, and only the seller names a price.
+        return read(emptySet()).map { if (it.kind == NoteKind.OWE || it.kind == NoteKind.WAIT) it.copy(kind = NoteKind.OPEN) else it } +
+            read(call.speakers.toSet()).filter { it.kind == NoteKind.PRICE }
     }
 
     // Null when the answer isn't sure, or doesn't say.

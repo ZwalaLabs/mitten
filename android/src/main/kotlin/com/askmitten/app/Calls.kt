@@ -16,8 +16,8 @@ data class Said(val start: Long, val end: Long, val speaker: Int, val text: Stri
 data class CallPart(val start: Long, val said: List<Said>?)
 
 // client: whose page it is on, null while it is nobody's. me: the speakers who are the user, null until that is known. answer: what
-// the model found in it, kept as it came so that another me needs no second call. at: when the call began, null when nothing says; added: when it came in.
-data class Call(val id: String, val file: String, val who: String?, val client: String?, val at: Long?, val added: Long, val ms: Long, val parts: List<CallPart>, val me: Set<Int>? = null, val answer: String? = null) {
+// the model found in it, kept as it came so that another me needs no second call. both: the user says one voice here is two people. at: when the call began, null when nothing says; added: when it came in.
+data class Call(val id: String, val file: String, val who: String?, val client: String?, val at: Long?, val added: Long, val ms: Long, val parts: List<CallPart>, val me: Set<Int>? = null, val answer: String? = null, val both: Boolean = false) {
     val whole get() = parts.all { it.said != null }
     val said get() = parts.flatMap { it.said.orEmpty() }
     val speakers get() = said.map { it.speaker }.distinct()
@@ -136,6 +136,7 @@ object Calls {
         c.at?.let { put("at", it) }
         c.me?.let { put("me", JSONArray(it)) }
         c.answer?.let { put("answer", it) }
+        if (c.both) put("both", true)
         put("added", c.added)
         put("ms", c.ms)
         put("parts", JSONArray(c.parts.map { p ->
@@ -156,7 +157,7 @@ object Calls {
                     (0 until a.length()).map { j -> a.getJSONObject(j).let { Said(it.getLong("start"), it.getLong("end"), it.getInt("speaker"), it.getString("text")) } }
                 })
             },
-            o.optJSONArray("me")?.let { a -> (0 until a.length()).map(a::getInt).toSet() }, o.optString("answer").ifEmpty { null },
+            o.optJSONArray("me")?.let { a -> (0 until a.length()).map(a::getInt).toSet() }, o.optString("answer").ifEmpty { null }, o.optBoolean("both"),
         )
     }.onFailure { Log.w("mitten", "a written-out call is unreadable: $it") }.getOrNull()
 }

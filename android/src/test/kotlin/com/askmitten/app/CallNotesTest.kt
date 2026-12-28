@@ -26,6 +26,13 @@ class CallNotesTest {
     }
 
     @Test
+    fun oneVoiceThatIsBothPeopleGivesItemsNoSide() {
+        val one = call(null, listOf(0, 0, 0))
+        assertEquals(listOf(NoteKind.OPEN to "pay the deposit", NoteKind.OPEN to "send the floor plan", NoteKind.WANTS to "a two bedroom flat"), CallNotes.notes(one.copy(both = true)).map { it.kind to it.what })
+        assertEquals(listOf(true, false, false), listOf(one, one.copy(both = true), one.copy(answer = "seller | not sure\nnone")).map(CallNotes::asks))
+    }
+
+    @Test
     fun theSellerIsKnownOnlyWhenTheAnswerNamesASpeaker() {
         fun seller(said: String) = CallNotes.seller(said, call(null))
         assertEquals(setOf(4), seller("Seller | A"))

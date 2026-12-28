@@ -11,7 +11,8 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 // Stored by name in clients.json: add names, never rename one.
-enum class NoteKind { OWE, WAIT, WANTS, BUDGET, PRICE }
+// OPEN: promised or asked, but by whom is not known.
+enum class NoteKind { OWE, WAIT, WANTS, BUDGET, PRICE, OPEN }
 
 // line is the message it came from, as the chat has it, or what was said on the call with this id.
 data class ClientNote(val kind: NoteKind, val what: String, val quote: String, val line: ChatLine, val call: String? = null)

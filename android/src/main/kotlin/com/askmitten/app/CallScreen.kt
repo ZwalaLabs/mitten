@@ -110,7 +110,7 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
             addView(app.button("look for what's pending", Btn.QUIET, small = true) { CallNotes.start(app, call.id); refresh() }, lp(WRAP_CONTENT, WRAP_CONTENT) { bottomMargin = app.dp(Space.s8) })
         }
         if (open) addView(words(app, call.said, call.me))
-        if (open && call.me != null) addView(which(call), lp { topMargin = app.dp(Space.s12) })
+        if (open && (call.me != null || call.both)) addView(which(call), lp { topMargin = app.dp(Space.s12) })
         if (open) addView(app.button("not their call", Btn.QUIET, small = true) {
             CallNotes.give(app, call.id, null)
             app.push(MittenActivity.Page.CALL, call.id)
@@ -121,7 +121,7 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
     private fun which(call: Call) = app.column {
         val alone = call.speakers.size == 1
         addView(app.text(Type.text16, if (alone) "is this you?" else "which one is you?", Look.ink, Weight.strong).apply { heading() })
-        if (call.me == null) addView(app.text(Type.text14, "from your call, ${app.name(call)}. then i can tell what's pending.", Look.soft))
+        if (CallNotes.asks(call)) addView(app.text(Type.text14, "from your call, ${app.name(call)}. then i can tell what's pending.", Look.soft))
         call.speakers.forEach { s ->
             val said = call.said.filter { it.speaker == s }.map { it.text }
             val line = said.firstOrNull { it.length >= TELLING } ?: said.maxBy { it.length }
@@ -136,7 +136,10 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
                     lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = app.dp(Space.s12) })
             })
         }
-        if (alone && call.me?.isEmpty() != true) addView(app.button("that's them", Btn.QUIET, small = true) { CallNotes.me(app, call.id, emptySet()) }, lp(WRAP_CONTENT, WRAP_CONTENT))
+        if (alone) addView(app.row {
+            if (call.me?.isEmpty() != true) addView(app.button("that's them", Btn.QUIET, small = true) { CallNotes.me(app, call.id, emptySet()) }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginEnd = app.dp(Space.s12) })
+            if (!call.both) addView(app.button("both of us", Btn.QUIET, small = true) { CallNotes.me(app, call.id, null) }, lp(WRAP_CONTENT, WRAP_CONTENT))
+        })
     }
 
     private companion object {
