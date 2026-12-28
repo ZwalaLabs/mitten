@@ -114,6 +114,7 @@ class ClientNotesTest {
         val said = (1..10).joinToString("\n") { "$it | promised | send a paper | will send paper $it\n$it | price | $it lakh | Price is $it lakh" }
         val notes = ClientNotes.left(ClientNotes.read(said, many)!!, emptyList())
         assertEquals((10 downTo 3).toList(), notes.filter { it.kind == NoteKind.OWE }.map { (it.line.at / 60_000).toInt() })
+        assertEquals(10, ClientNotes.left(ClientNotes.read(said, many)!!.map { it.copy(call = "c") }, emptyList()).count { it.kind == NoteKind.OWE })
         assertEquals(listOf("Price is 10 lakh"), notes.filter { it.kind == NoteKind.PRICE }.map { it.quote })
     }
 

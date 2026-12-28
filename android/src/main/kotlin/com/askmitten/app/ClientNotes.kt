@@ -153,10 +153,10 @@ object ClientNotes {
         return pending + FACTS.values.mapNotNull { k -> kept.firstOrNull { it.kind == k } }
     }
 
-    // What the page shows of a reading: nothing the user settled, and not too much.
+    // What the page shows of a reading: nothing the user settled, and not too much of a chat. A call is read only once, so what is left out of it would never show.
     fun left(notes: List<ClientNote>, settled: List<Settled>): List<ClientNote> {
         val (pending, facts) = open(notes, settled).partition(::pending)
-        return pending.take(MAX_PENDING) + facts
+        return pending.filterIndexed { i, n -> i < MAX_PENDING || n.call != null } + facts
     }
 
     private fun open(notes: List<ClientNote>, settled: List<Settled>) = notes.filterNot { n -> pending(n) && settled.any { covers(it, n) } }

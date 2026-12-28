@@ -50,10 +50,9 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
     }
 
     private fun unread(p: Client, calls: List<Call>) = when {
-        ClientNotes.working(p.id) -> LOOKING
-        p.unread -> NOT_LOOKED
-        calls.any { CallNotes.working(it.id) } -> LOOKING_AT_CALL
         calls.any(CallNotes::asks) -> "which one is you on your call?"
+        ClientNotes.working(p.id) -> LOOKING
+        calls.any { CallNotes.working(it.id) } -> LOOKING_AT_CALL
         else -> NOT_LOOKED
     }
 
@@ -164,7 +163,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
 
     private inner class Item(val note: ClientNote, who: String) {
         // The mark keeps "Layla, yesterday, 12:00" in that order when the name is in Arabic.
-        private val source = "\u200e" + listOfNotNull(if (note.kind == NoteKind.OPEN) null else if (note.line.mine) "you" else who, note.call?.let { onCall(app, it) },
+        private val source = "\u200e" + listOfNotNull(if (note.kind == NoteKind.OPEN) "one of you" else if (note.line.mine) "you" else who, note.call?.let { onCall(app, it) },
             at(c, note.call?.let { Calls.find(c, it) }?.began ?: note.line.at)).joinToString(", ")
         private val title = c.text(Type.text16, note.what, Look.ink, Weight.strong).apply { gravity = Gravity.LEFT }
         private val line = c.text(Type.text14, source, Look.soft).apply {

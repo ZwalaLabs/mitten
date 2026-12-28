@@ -40,16 +40,16 @@ data class Client(
     val top get() = (pending + followUp).firstOrNull()
 }
 
-// Each client once: with something pending, else with something to follow up, else with nothing. Newest first.
+// Each client once: with something not looked through or a call to answer for, else with something pending, else to follow up, else with nothing. Newest first.
 class People(private val all: List<Client>, calls: List<Call> = emptyList()) {
     private val calls = calls.groupBy { it.client }
-    private val by = all.sortedByDescending { it.top?.line?.at ?: heard(it) }.groupBy { p -> p.top?.let { it.kind == NoteKind.WAIT } }
+    // A call that waits comes before what is known already: what was promised on it shows nowhere else.
+    private val split = all.partition { p -> p.top == null && p.unread || calls(p).any(CallNotes::waits) }
+    val unread = split.first.sortedByDescending(::heard)
+    private val by = split.second.sortedByDescending { it.top?.line?.at ?: heard(it) }.groupBy { p -> p.top?.let { it.kind == NoteKind.WAIT } }
     val pending = by[false].orEmpty()
     val followUp = by[true].orEmpty()
-    // Nothing is known to be pending until a chat or a call has been looked through, which is not the same as nothing pending.
-    private val rest = by[null].orEmpty().partition { it.unread || calls(it).any(CallNotes::waits) }
-    val unread = rest.first
-    val nothing = rest.second
+    val nothing = by[null].orEmpty()
 
     fun calls(p: Client) = calls[p.id].orEmpty()
 
