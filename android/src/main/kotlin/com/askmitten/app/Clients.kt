@@ -21,16 +21,51 @@ data class Client(
     // The phone's contact, only when exactly one has this name.
     val contact: Long? = null,
     val number: String = "",
-    // When the chat's last message was sent, and each side's.
+    // When the chat's last message was sent, 0 without a chat, and their own last one.
     val upTo: Long,
     val theirs: Long? = null,
-    val mine: Long? = null,
-    val last: ChatLine,
     // Null until they are first made.
     val notes: List<ClientNote>? = null,
     // Messages came in after the notes were made.
     val stale: Boolean = false,
-)
+    val settled: List<Settled> = emptyList(),
+) {
+    // An item nobody is sure whose it is stands with what the user has to do, where it is seen first.
+    val pending get() = notes.orEmpty().filter { it.kind == NoteKind.OWE || it.kind == NoteKind.OPEN }
+    val followUp get() = notes.orEmpty().filter { it.kind == NoteKind.WAIT }
+
+    val unread get() = upTo > 0 && (notes == null || stale)
+
+    // The one thing the list shows for them.
+    val top get() = (pending + followUp).firstOrNull()
+}
+
+// Each client once: with something pending, else with something to follow up, else with nothing. Newest first.
+class People(private val all: List<Client>, calls: List<Call> = emptyList()) {
+    private val calls = calls.groupBy { it.client }
+    private val by = all.sortedByDescending { it.top?.line?.at ?: heard(it) }.groupBy { p -> p.top?.let { it.kind == NoteKind.WAIT } }
+    val pending = by[false].orEmpty()
+    val followUp = by[true].orEmpty()
+    // Nothing is known to be pending until a chat or a call has been looked through, which is not the same as nothing pending.
+    private val rest = by[null].orEmpty().partition { it.unread || calls(it).any(CallNotes::waits) }
+    val unread = rest.first
+    val nothing = rest.second
+
+    fun calls(p: Client) = calls[p.id].orEmpty()
+
+    // The last there was from either side, in the chat or on a call.
+    fun heard(p: Client) = maxOf(p.upTo, calls(p).maxOfOrNull { it.began } ?: 0)
+
+    fun names(some: List<Client>) = if (some.size > 2) "${some.size} people" else some.joinToString(" and ", transform = ::short)
+
+    // "Mei", unless that is part of a number, a title like "Dr." or the first name of two clients.
+    fun short(p: Client): String {
+        val first = first(p)
+        return if (first.any(Char::isDigit) || first.endsWith('.') || all.count { first(it).equals(first, ignoreCase = true) } > 1) p.name else first
+    }
+
+    private fun first(p: Client) = p.name.trim().substringBefore(' ')
+}
 
 // The people whose chats were shared with Mitten: clients.json lists them, client-ID.json holds each one's messages.
 object Clients {
@@ -62,14 +97,6 @@ object Clients {
         }.singleOrNull()
     }
 
-    fun messages(context: Context, id: String, then: (List<ChatLine>) -> Unit) {
-        val ctx = context.applicationContext
-        io.execute {
-            val l = lines(ctx, id)
-            main.post { then(l) }
-        }
-    }
-
     fun note(context: Context, id: String) {
         val ctx = context.applicationContext
         io.execute { ClientNotes.make(ctx, id, lines(ctx, id)) }
@@ -78,17 +105,33 @@ object Clients {
     // current: false when a newer reading of the chat has started, whose notes these would overwrite.
     fun keep(ctx: Context, id: String, notes: List<ClientNote>?, current: () -> Boolean) = io.execute {
         if (!current()) return@execute
-        if (notes != null) runCatching { save(ctx, list(ctx).map { if (it.id == id) it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), notes, null), stale = false) else it }) }
-            .onFailure { Log.w("mitten", "client notes not kept: ${it.javaClass.simpleName}") }
+        if (notes != null) change(ctx, id) { it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), ClientNotes.left(notes, it.settled), null), stale = false) }
         changed()
     }
 
     // Puts a call's items on its client's page, in place of those it gave before.
-    fun hear(ctx: Context, call: Call) = io.execute {
+    fun hear(ctx: Context, call: Call) = edit(ctx, call.client) {
         // A page whose chat hasn't been read yet stays marked as such.
-        runCatching { save(ctx, list(ctx).map { if (it.id == call.client) it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), CallNotes.notes(call), call.id), stale = it.stale || it.notes == null) else it }) }
-            .onFailure { Log.w("mitten", "call notes not kept: ${it.javaClass.simpleName}") }
-        changed()
+        it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), ClientNotes.left(CallNotes.notes(call), it.settled), call.id), stale = it.stale || it.notes == null)
+    }
+
+    // What was settled holds the words of its call.
+    fun forget(ctx: Context, call: String) = list(ctx).forEach { p -> if (p.settled.any { it.note.call == call }) edit(ctx, p.id) { it.copy(settled = it.settled.filter { s -> s.note.call != call }) } }
+
+    fun settle(context: Context, id: String, note: ClientNote, done: Boolean) = edit(context, id) { ClientNotes.settle(it, note, done) }
+
+    fun putBack(context: Context, id: String, note: ClientNote) = edit(context, id) { p -> p.settled.lastOrNull { it.note == note }?.let { ClientNotes.putBack(p, it) } ?: p }
+
+    private fun edit(context: Context, id: String?, how: (Client) -> Client) {
+        val ctx = context.applicationContext
+        io.execute {
+            change(ctx, id, how)
+            changed()
+        }
+    }
+
+    private fun change(ctx: Context, id: String?, how: (Client) -> Client) {
+        runCatching { save(ctx, list(ctx).map { if (it.id == id) how(it) else it }) }.onFailure { Log.w("mitten", "client not kept: ${it.javaClass.simpleName}") }
     }
 
     fun changed() = main.post { Agent.onChange?.invoke() }
@@ -117,7 +160,7 @@ object Clients {
                 Agent.pageNotice(ctx, null, "I couldn't keep that chat", "The file may be too big, or your phone may be out of space. Export it again without media.")
             }
             shared.forEach { (_, s) -> runCatching { s.close() } }
-            main.post { Agent.onChange?.invoke() }
+            changed()
         }
     }
 
@@ -171,11 +214,13 @@ object Clients {
         val id = old?.id ?: UUID.randomUUID().toString().take(8)
         val kept = if (old == null) emptyList() else lines(ctx, id)
         val lines = ChatExport.merge(kept, chat.lines)
+        val timed = ChatExport.timed(kept, chat.lines)
+        fun now(n: ClientNote) = ClientNotes.moved(n, kept, timed)
         val last = lines.last()
         // An older export may still go by the number the client had no name for.
         val name = if (old != null && chat.lines.last().at < old.upTo) old.name else chat.name
-        val client = Client(id, name, contact, who?.number.orEmpty(), last.at, lines.lastOrNull { !it.mine }?.at, lines.lastOrNull { it.mine }?.at, last,
-            old?.notes, old != null && (old.stale || old.notes != null && lines != kept))
+        val client = Client(id, name, contact, who?.number.orEmpty(), last.at, lines.lastOrNull { !it.mine }?.at,
+            old?.notes?.map(::now), old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty().map { it.copy(note = now(it.note)) })
         write(ctx, "client-$id.json", JSONArray(lines.map(::json)))
         save(ctx, (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo })
         if (client.notes == null || client.stale) ClientNotes.make(ctx, id, lines)
@@ -241,18 +286,22 @@ object Clients {
         put("number", c.number)
         put("upTo", c.upTo)
         c.theirs?.let { put("theirs", it) }
-        c.mine?.let { put("mine", it) }
-        put("last", json(c.last))
+        c.notes?.let { l -> put("notes", JSONArray(l.map(::json))) }
         put("stale", c.stale)
-        c.notes?.let { l -> put("notes", JSONArray(l.map { JSONObject().put("kind", it.kind.name).put("what", it.what).put("quote", it.quote).put("line", json(it.line)).put("call", it.call) })) }
+        put("settled", JSONArray(c.settled.map { json(it.note).put("done", it.done).put("beside", JSONArray(it.beside)) }))
     }
 
     private fun client(o: JSONObject) = Client(
         o.getString("id"), o.getString("name"), if (o.has("contact")) o.getLong("contact") else null, o.optString("number"), o.getLong("upTo"),
-        if (o.has("theirs")) o.getLong("theirs") else null, if (o.has("mine")) o.getLong("mine") else null, line(o.getJSONObject("last")),
-        o.optJSONArray("notes")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { ClientNote(NoteKind.valueOf(it.getString("kind")), it.getString("what"), it.getString("quote"), line(it.getJSONObject("line")), it.optString("call").ifEmpty { null }) } },
+        if (o.has("theirs")) o.getLong("theirs") else null,
+        o.optJSONArray("notes")?.let { a -> (0 until a.length()).map { note(a.getJSONObject(it)) } },
         o.optBoolean("stale"),
+        o.optJSONArray("settled")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { s -> Settled(note(s), s.getBoolean("done"), s.getJSONArray("beside").let { b -> (0 until b.length()).map(b::getString) }) } }.orEmpty(),
     )
+
+    private fun json(n: ClientNote) = JSONObject().put("kind", n.kind.name).put("what", n.what).put("quote", n.quote).put("line", json(n.line)).put("call", n.call)
+
+    private fun note(o: JSONObject) = ClientNote(NoteKind.valueOf(o.getString("kind")), o.getString("what"), o.getString("quote"), line(o.getJSONObject("line")), o.optString("call").ifEmpty { null })
 
     private fun json(l: ChatLine) = JSONObject().apply {
         put("at", l.at)

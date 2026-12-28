@@ -35,6 +35,13 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         gravity = Gravity.CENTER
         balanced()
     }
+    private val open = c.text(Type.text16, "", Look.ink, Weight.strong).apply {
+        gravity = Gravity.CENTER
+        balanced()
+        minimumHeight = c.dp(Size.touch)
+        setOnClickListener { people() }
+        pressable()
+    }
     private val step = c.ellipsized(Type.text14, Look.soft).apply { gravity = Gravity.CENTER }
 
     private val needTitle = c.text(Type.text16, "", Look.ink, Weight.strong).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
@@ -69,6 +76,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         gravity = Gravity.CENTER_HORIZONTAL
         addView(title)
         addView(line, lp { topMargin = c.dp(Space.s8) })
+        addView(open, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s4) })
         addView(step, lp { topMargin = c.dp(Space.s16) })
         addView(need, lp { topMargin = c.dp(Space.s24) })
         addView(fix, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s24) })
@@ -283,7 +291,15 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
             else -> {
                 eye.mood = PebbleView.Mood.IDLE
                 title.say("what should i do?")
+                val who = People(Clients.list(c))
+                if (who.pending.isNotEmpty()) {
+                    val said = "pending with ${who.names(who.pending)}."
+                    open.text = "$said\u00a0›"
+                    open.contentDescription = said
+                    visible += open
+                }
                 line.text = when {
+                    open in visible -> ""
                     runs.isEmpty() -> "try “set an alarm for 7”, “text Kenji i'm running late” or “what's the weather in Lisbon?”"
                     Checks.one(c, Checks.Id.POWER)?.state == Checks.State.ON -> "tap the mic and say it, or hold the power button from anywhere."
                     else -> "tap the mic and say it. i'll use your apps for you."
@@ -293,7 +309,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         }
         line.visibility = if (line.text.isNullOrBlank()) View.GONE else View.VISIBLE
         // Set once, never hidden and shown again, which would drop TalkBack's focus from stop on every step of a run.
-        listOf(step, need, fix, stop).forEach { v -> (if (v in visible) View.VISIBLE else View.GONE).let { if (v.visibility != it) v.visibility = it } }
+        listOf(open, step, need, fix, stop).forEach { v -> (if (v in visible) View.VISIBLE else View.GONE).let { if (v.visibility != it) v.visibility = it } }
         // Hidden, never gone, so Mitten doesn't jump when a state takes the mic away.
         controls.visibility = if (talk) View.VISIBLE else View.INVISIBLE
         val problem = Checks.problems(c).firstOrNull()
@@ -323,6 +339,11 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         fix.relabel(label)
         fixGo = go
         visible += fix
+    }
+
+    private fun people() {
+        val one = People(Clients.list(c)).pending.singleOrNull() ?: return app.push(MittenActivity.Page.PEOPLE)
+        app.push(MittenActivity.Page.CLIENT, one.id, under = MittenActivity.Page.PEOPLE)
     }
 
     private fun listen() = c.startActivity(AskActivity.open(c, AskActivity.OPEN_LISTEN))

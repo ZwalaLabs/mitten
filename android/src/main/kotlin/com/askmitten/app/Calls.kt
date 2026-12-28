@@ -140,6 +140,8 @@ object Calls {
     private fun load(file: File): Call? = runCatching {
         val o = JSONObject(file.readText())
         val said = o.getJSONArray("said")
+        // An earlier debug build could keep a call with no words, which has nothing to show or to look through.
+        if (said.length() == 0) return null
         Call(
             o.getString("id"), o.getString("file"), o.optString("who").ifEmpty { null }, o.optString("client").ifEmpty { null }, if (o.has("at")) o.getLong("at") else null, o.getLong("added"), o.getLong("ms"),
             (0 until said.length()).map { i -> said.getJSONObject(i).let { Said(it.getLong("start"), it.getLong("end"), it.getInt("speaker"), it.getString("text")) } },

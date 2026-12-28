@@ -84,8 +84,7 @@ object ChatExport {
 
     // Everything kept, brought up to date by the file: a cleared chat, disappearing messages or WhatsApp's export limit leave gaps in it.
     fun merge(kept: List<ChatLine>, shared: List<ChatLine>): List<ChatLine> {
-        // The same messages at other dates: with no day above 12 yet, the first file may have been read month first.
-        if (shared.size >= kept.size && kept.indices.all { i -> kept[i].copy(at = shared[i].at) == shared[i] && (kept[i].at - shared[i].at) % QUARTER_MS == 0L }) return shared
+        if (redated(kept, shared)) return shared
         // The one that ends later knows of edits and deletions the other doesn't.
         val by = moved(kept, shared)
         val (old, new) = if (shared.last().at - by < kept.last().at) later(shared, -by) to kept else later(kept, by) to shared
@@ -101,6 +100,17 @@ object ChatExport {
         }
         return if (missing.isEmpty()) new else (missing + new).sortedBy { it.at }
     }
+
+    // The kept messages, each at the time it has once merged.
+    fun timed(kept: List<ChatLine>, shared: List<ChatLine>): List<ChatLine> {
+        if (redated(kept, shared)) return shared.take(kept.size)
+        val by = moved(kept, shared)
+        return if (shared.last().at - by < kept.last().at) kept else later(kept, by)
+    }
+
+    // The same messages at other dates: with no day above 12 yet, the first file may have been read month first.
+    private fun redated(kept: List<ChatLine>, shared: List<ChatLine>) =
+        shared.size >= kept.size && kept.indices.all { i -> kept[i].copy(at = shared[i].at) == shared[i] && (kept[i].at - shared[i].at) % QUARTER_MS == 0L }
 
     // One offer goes out to many clients in the same minute, so once a client has written, only their own messages tell whose chat it is.
     fun shares(kept: List<ChatLine>, shared: List<ChatLine>): Boolean {

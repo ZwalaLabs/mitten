@@ -50,4 +50,45 @@ class CallNotesTest {
         assertEquals(listOf("a", "new", "c"), ClientNotes.merged(old, listOf(note("new", 2, "c1")), "c1").map { it.what })
         assertEquals(listOf("a", "c"), ClientNotes.merged(old, emptyList(), "c1").map { it.what })
     }
+
+    private val twoOnOneLine = """
+        seller | B
+        2 | promised | send the floor plan | send you the floor plan tonight | open
+        2 | promised | ask about the kitchen | ask about the kitchen | open
+        4 | promised | send the floor plan | send you the floor plan tonight | open
+    """.trimIndent()
+
+    private fun told(me: Set<Int>?) = Call("c", "file", null, "p", 60_000, 0, 1, listOf(
+        Said(0, 1, 4, "Is it still free?"), Said(1_000, 2, 1, "I'll send you the floor plan tonight and ask about the kitchen"),
+        Said(3_000, 4, 4, "Thanks"), Said(5_000, 6, 1, "I'll send you the floor plan tonight and ask about the kitchen"),
+    ), me, twoOnOneLine)
+
+    private fun client(notes: List<ClientNote>) = Client("p", "Kenji", upTo = 1, notes = notes)
+
+    @Test
+    fun whatIsSettledOnACallStaysAwayWhoeverTheUserIs() {
+        val all = CallNotes.notes(told(setOf(1)))
+        val plan = all.single { it.what == "send the floor plan" && it.line.at == 61_000L }
+        val p = ClientNotes.settle(client(all), plan, done = true)
+        assertEquals(all - plan, p.notes)
+        for (now in listOf(told(setOf(1)), told(setOf(4)), told(setOf(1, 4)), told(emptySet()), told(null).copy(both = true)))
+            assertEquals(listOf("send the floor plan" to 65_000L, "ask about the kitchen" to 61_000L), ClientNotes.left(CallNotes.notes(now), p.settled).map { it.what to it.line.at })
+        assertEquals(3, ClientNotes.left(CallNotes.notes(told(setOf(1)).copy(id = "d")), p.settled).size)
+        assertEquals(all.toSet(), ClientNotes.putBack(p, p.settled.single()).notes!!.toSet())
+    }
+
+    @Test
+    fun aCallAndAChatDontSettleEachOther() {
+        val line = ChatLine(60_000, true, "I'll send you the floor plan")
+        val (chat, call) = listOf(null, "c").map { ClientNote(NoteKind.OWE, "send the floor plan", "send you the floor plan", line, it) }
+        assertEquals(listOf(call), ClientNotes.settle(client(listOf(chat, call)), chat, done = true).notes)
+        assertEquals(listOf(chat), ClientNotes.settle(client(listOf(chat, call)), call, done = true).notes)
+        assertEquals(call, ClientNotes.moved(call, listOf(line), listOf(line.copy(at = 0))))
+    }
+
+    @Test
+    fun settlingOneOfManyKeepsAllTheOthers() {
+        val many = (1..12).map { ClientNote(NoteKind.OWE, "item $it", "item number $it", ChatLine(it.toLong(), true, "item number $it"), if (it > 6) "c" else null) }
+        assertEquals(many.drop(1), ClientNotes.settle(client(many), many[0], done = true).notes)
+    }
 }

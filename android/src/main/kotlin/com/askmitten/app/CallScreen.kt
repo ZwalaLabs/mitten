@@ -9,7 +9,7 @@ private fun MittenActivity.name(call: Call) = (if (call.at == null) "shared " el
 // Enough of a turn to tell one call, or one person, from another.
 private fun short(said: String) = if (said.length > 120) said.take(120) + "…" else said
 
-// Beside the words of an item that came from a call. One that was shared doesn't say when it was, only when it came in.
+// Beside an item that came from a call. One that was shared doesn't say when it was, only when it came in.
 fun onCall(app: MittenActivity, id: String) = if (Calls.find(app, id)?.at == null) "on a call you shared" else "on a call"
 
 // On top of the people list, null when every call has its client.
@@ -52,6 +52,7 @@ class CallScreen(app: MittenActivity, private val callId: String) : PageScreen(a
         body.addView(c.button("forget this call", Btn.QUIET, small = true) {
             app.confirm.show("forget this call?", "i'll delete what was said. the recording itself stays where it is.", "forget it") {
                 Calls.forget(c, callId)
+                Clients.forget(c, callId)
                 app.back()
             }
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s24) })

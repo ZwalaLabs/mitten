@@ -54,7 +54,8 @@ object CallNotes {
         failures -= id
         Clients.changed()
         runCatching {
-            val said = Endpoint.said(ctx, listOf(INTRO + "\n\n" + ClientNotes.RULES + "\n\n" + who(client.name.takeUnless { Contacts.isNumber(Clients.plain(it)) }), numbered(call)), MAX_TOKENS, RunSource.USER, whole = true, what = "call notes",
+            val settled = client.settled.filter { it.note.call == id }
+            val said = Endpoint.said(ctx, listOf(INTRO + "\n\n" + ClientNotes.rules(settled.size) + "\n\n" + who(client.name.takeUnless { Contacts.isNumber(Clients.plain(it)) }), numbered(call, settled)), MAX_TOKENS, RunSource.USER, whole = true, what = "call notes",
                 deadlineMs = DEADLINE_MS, owned = false, traced = false)
             // Whether the answer can be used doesn't depend on who is who.
             ClientNotes.read(said, lines(call, emptySet())) ?: error("no usable line in the answer")
@@ -88,6 +89,9 @@ object CallNotes {
     // Whether the answer holds an item, whoever is who.
     fun found(call: Call) = notes(call.copy(both = true)).isNotEmpty()
 
+    // Whether something may be pending after it that the page doesn't show yet.
+    fun waits(call: Call) = call.answer == null || asks(call)
+
     // Nothing until it is known who is who, as every item takes a side; when one voice is both people, none does.
     fun notes(call: Call): List<ClientNote> {
         fun read(me: Set<Int>) = call.answer?.let { ClientNotes.read(it, lines(call, me)) }.orEmpty().map { it.copy(call = call.id) }
@@ -105,9 +109,12 @@ object CallNotes {
         return if (named.isEmpty() || null in named) null else named.filterNotNull().toSet()
     }
 
-    private fun lines(call: Call, me: Set<Int>) = call.said.map { ChatLine(call.began, it.speaker in me, it.text) }
+    // Each at its own time, as people say the same words twice on one call.
+    private fun lines(call: Call, me: Set<Int>) = call.said.map { ChatLine(call.began + it.start, it.speaker in me, it.text) }
 
-    private fun numbered(call: Call) = call.said.mapIndexed { i, s -> "${i + 1} | ${letter(call, s.speaker)} | ${s.text.replace('\n', ' ')}" }.joinToString("\n")
+    private fun numbered(call: Call, settled: List<Settled>) = call.said.mapIndexed { i, s ->
+        "${i + 1} | ${letter(call, s.speaker)}${ClientNotes.marks(settled.filter { it.note.line.at == call.began + s.start && it.note.line.text == s.text })} | ${s.text.replace('\n', ' ')}"
+    }.joinToString("\n")
 
     private fun letter(call: Call, speaker: Int) = ('A' + call.speakers.indexOf(speaker)).toString()
 }

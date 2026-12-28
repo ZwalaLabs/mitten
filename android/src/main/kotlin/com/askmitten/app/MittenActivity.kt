@@ -156,7 +156,9 @@ class MittenActivity : Activity() {
         if (!isChangingConfigurations) SelfSetup.stopped()
     }
 
-    fun push(page: Page, arg: Any? = null) {
+    // under: the page back leads to, when the way here skips it.
+    fun push(page: Page, arg: Any? = null, under: Page? = null) {
+        under?.let { stack.add(Entry(it)) }
         stack.add(Entry(page, arg))
         show(1)
     }
