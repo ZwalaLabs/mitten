@@ -18,7 +18,8 @@ object CallNotes {
     // name: null when the page goes by the client's number, which says nothing about who is speaking.
     private fun who(name: String?) = """
         On a call both sides promise things, often at the end of an answer to something else. Look at every message for one: "All right, I'll pay on Friday" is promised.
-        "I'll ask and tell you" is a promise, open. The question before it is closed by that promise, so write its number there.
+        "I'll ask and tell you" is a promise, open, and the question before it goes in its also.
+        "I'll bring it on Friday" is open too: "Friday works" only agrees to it. "See you Friday" is no promise and gets no line.
         "Please ask them if it's new" is asked, by whoever says it.
 
         Before those lines, write one line about the whole call:
@@ -56,7 +57,7 @@ object CallNotes {
         runCatching {
             val settled = client.settled.filter { it.note.call == id }
             val said = Endpoint.said(ctx, listOf(INTRO + "\n\n" + ClientNotes.rules(settled.size) + "\n\n" + who(client.name.takeUnless { Contacts.isNumber(Clients.plain(it)) }), numbered(call, settled)), MAX_TOKENS, RunSource.USER, whole = true, what = "call notes",
-                deadlineMs = DEADLINE_MS, owned = false, traced = false)
+                deadlineMs = DEADLINE_MS, owned = false, traced = false, model = Chat.NOTES_MODEL)
             // Whether the answer can be used doesn't depend on who is who.
             ClientNotes.read(said, lines(call, emptySet())) ?: error("no usable line in the answer")
             // The user may have moved the call to someone else meanwhile.

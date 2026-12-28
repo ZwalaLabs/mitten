@@ -8,8 +8,8 @@ class CallNotesTest {
     private val answer = """
         seller | B
         1 | wants | a two bedroom flat | the two bedroom flat
-        2 | promised | send the floor plan | send you the floor plan | open
-        3 | promised | pay the deposit | pay the deposit on Monday | open
+        2 | promised | send the floor plan | none | none | open | send you the floor plan
+        3 | promised | pay the deposit | none | none | open | pay the deposit on Monday
     """.trimIndent()
 
     private fun call(me: Set<Int>?, speakers: List<Int> = listOf(4, 1, 4)) = Call(
@@ -38,7 +38,7 @@ class CallNotesTest {
         assertEquals(setOf(4), seller("Seller | A"))
         assertEquals(setOf(1), seller("**seller** | b."))
         assertEquals(setOf(4), seller("1 | A\n2 | wants | a flat | the two bedroom flat"))
-        assertEquals(setOf(4, 1), seller("2 | asked | x | y | open\nseller | A, B"))
+        assertEquals(setOf(4, 1), seller("2 | asked | x | none | none | open | y\nseller | A, B"))
         listOf("seller | not sure", "seller | C", "seller |", "A is the seller", "2 | promised | a | b | open").forEach { assertNull(it, seller(it)) }
     }
 
@@ -53,9 +53,9 @@ class CallNotesTest {
 
     private val twoOnOneLine = """
         seller | B
-        2 | promised | send the floor plan | send you the floor plan tonight | open
-        2 | promised | ask about the kitchen | ask about the kitchen | open
-        4 | promised | send the floor plan | send you the floor plan tonight | open
+        2 | promised | send the floor plan | none | none | open | send you the floor plan tonight
+        2 | promised | ask about the kitchen | none | none | open | ask about the kitchen
+        4 | promised | send the floor plan | none | none | open | send you the floor plan tonight
     """.trimIndent()
 
     private fun told(me: Set<Int>?) = Call("c", "file", null, "p", 60_000, 0, 1, listOf(

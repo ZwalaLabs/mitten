@@ -8,7 +8,10 @@ import java.util.TreeMap
 object Chat {
     // The -1017 suffix matters: without it OpenRouter serves the older 0910 snapshot.
     const val MODEL = "deepseek/deepseek-v4.1-flash-1017"
+    // Reads a client's chat or call. On six invented chats, five times each, it found 123 of 125 open items, and MODEL with a prompt of its own 98 for a tenth of the price.
+    const val NOTES_MODEL = "google/gemini-3.8-flash"
     const val MAX_TOKENS = 1024
+    private const val THINKING_TOKENS = 1024
     // Excludes fp4 hosts, which default routing picked for about 1 run in 3; "unknown" keeps hosts that don't say. Routing stays OpenRouter's default.
     val QUANTIZATIONS = listOf("fp8", "bf16", "fp16", "fp32", "int8", "unknown")
 
@@ -46,8 +49,9 @@ object Chat {
         .put("model", model)
         .put("messages", JSONArray().put(system(prompt[0])).put(user(prompt[1])))
         .put("stream", true)
-        .put("max_tokens", maxTokens)
-        .put("reasoning", JSONObject().put("effort", "none"))
+        // Google's hosts refuse a request with thinking off, and what is thought counts towards the limit.
+        .put("max_tokens", if (model == NOTES_MODEL) maxTokens + THINKING_TOKENS else maxTokens)
+        .put("reasoning", JSONObject().put("effort", if (model == NOTES_MODEL) "low" else "none"))
         .put("provider", JSONObject().put("require_parameters", true).put("quantizations", JSONArray(QUANTIZATIONS)))
 
     fun system(text: String): JSONObject = JSONObject().put("role", "system").put("content", text)

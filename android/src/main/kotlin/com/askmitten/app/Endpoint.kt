@@ -332,20 +332,21 @@ object Endpoint {
     // The same short request, for a check that answers in a few words.
     // whole: an answer cut off at maxTokens throws, so a name cut short never counts as one.
     // traced: false for a client's own words, which the proxy must never keep, whatever "share usage stats" says.
-    fun said(ctx: Context, prompt: List<String>, maxTokens: Int = 5, source: RunSource = RunSource.RULE, whole: Boolean = false, what: String = "rule check", deadlineMs: Int? = null, owned: Boolean = true, traced: Boolean = true): String {
+    // model: the only one whose answer counts. A proxy from before it was allowed runs its own, which gets more wrong with a prompt made for this one.
+    fun said(ctx: Context, prompt: List<String>, maxTokens: Int = 5, source: RunSource = RunSource.RULE, whole: Boolean = false, what: String = "rule check", deadlineMs: Int? = null, owned: Boolean = true, traced: Boolean = true, model: String? = null): String {
         val ep = load(ctx)
-        val body = Chat.verdict(prompt, ep.model, maxTokens).toString().toByteArray()
+        val body = Chat.verdict(prompt, model ?: ep.model, maxTokens).toString().toByteArray()
         // The check runs while the screen may be off; a short wake lock keeps the phone from dozing mid-request.
         val lock = ctx.getSystemService(android.os.PowerManager::class.java)
             .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:rule-check").apply { acquire(maxOf(40_000L, deadlineMs?.toLong() ?: 0)) }
         try {
             val bearer = ep.bearer ?: token(ctx, ep)
             return try {
-                ask(ctx, ep, bearer, body, source, whole, what, deadlineMs, owned, traced)
+                ask(ctx, ep, bearer, body, source, whole, what, deadlineMs, owned, traced, model)
             } catch (e: Http) {
                 if (e.code != 401 || !ep.proxy || ep.bearer != null) throw e
                 Log.w(AgentLoop.TAG, "$what: the proxy refused this install's token; getting a new one")
-                ask(ctx, ep, renew(ctx, ep, bearer), body, source, whole, what, deadlineMs, owned, traced)
+                ask(ctx, ep, renew(ctx, ep, bearer), body, source, whole, what, deadlineMs, owned, traced, model)
             }
         } finally {
             if (lock.isHeld) lock.release()
@@ -354,7 +355,7 @@ object Endpoint {
 
     // Opened like a model turn and not disconnected after a whole answer, so it reuses the warmed connection: a new
     // connection on a lossy link took this check 5–8 s while the proxy answered it in 0.3 s.
-    private fun ask(ctx: Context, ep: Config, bearer: String, body: ByteArray, source: RunSource, whole: Boolean, what: String, deadlineMs: Int?, owned: Boolean, traced: Boolean): String {
+    private fun ask(ctx: Context, ep: Config, bearer: String, body: ByteArray, source: RunSource, whole: Boolean, what: String, deadlineMs: Int?, owned: Boolean, traced: Boolean, model: String?): String {
         val t0 = SystemClock.elapsedRealtime()
         val owner = if (owned) AgentLoop.owner() else null
         val c = open(ctx, "${ep.base}/chat/completions")
@@ -399,6 +400,7 @@ object Endpoint {
             Log.i(AgentLoop.TAG, "$what · ${r.model ?: "?"} · ${r.provider ?: "?"} · connect $connected ms, all ${SystemClock.elapsedRealtime() - t0} ms · ${u?.prompt ?: "?"} in, ${u?.completion ?: "?"} out" +
                 (u?.cost?.let { " · $" + "%.6f".format(java.util.Locale.ROOT, it) } ?: "") + " · said " + r.text.trim().lowercase().let { if (it.startsWith("yes")) "yes" else if (it.startsWith("no")) "no" else "other" } +
                 if (r.finish == "length") ", cut off" else "")
+            if (model != null && r.model?.startsWith(model) != true) throw IOException("another model answered")
             if (whole && r.finish == "length") throw IOException("the check's answer was cut off")
             return r.text
         } finally {
