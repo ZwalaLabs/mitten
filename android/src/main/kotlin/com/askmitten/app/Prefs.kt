@@ -105,4 +105,12 @@ object Prefs {
     @Synchronized
     fun markDeleted(ctx: Context, key: String) =
         prefs(ctx).edit().putString(DELETED, JSONArray(RunLog.addGone(deleted(ctx), key)).toString()).apply()
+
+    private const val CALLS_BACK = "calls_back_at"
+    private const val DAY_MS = 86_400_000L
+
+    // Whether the allowance ran out while writing out a call and isn't back yet. It is back within a day, so a longer wait means the phone's clock was changed.
+    fun callsPaused(ctx: Context) = prefs(ctx).getLong(CALLS_BACK, 0) - System.currentTimeMillis() in 1..DAY_MS
+
+    fun setCallsBackAt(ctx: Context, at: Long) = prefs(ctx).edit().putLong(CALLS_BACK, at).apply()
 }

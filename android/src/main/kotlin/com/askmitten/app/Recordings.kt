@@ -100,7 +100,7 @@ object Recordings {
     // Picks up a client's recording once it is whole; anyone else's is never opened. who: the one person the call was with, as its
     // notification named them, for a file whose name doesn't say.
     fun callEnded(ctx: Context, start: Long, end: Long, who: String?) {
-        if (!allowed(ctx) || ClientList.all(ctx).isEmpty()) return
+        if (!allowed(ctx) || ClientList.all(ctx).isEmpty() || Prefs.callsPaused(ctx)) return
         thread(name = "mitten-call-ended") {
             val lock = ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mitten:call-ended").apply { acquire(LOOK_MS + GROW_MS) }
             try {

@@ -17,6 +17,17 @@ object CallAudio {
     // How far a recording may run past the length its file gives.
     private const val SPARE_MS = 1_000L
 
+    // The recording itself is damaged or of a kind this phone can't decode, so trying again can't help.
+    class Unreadable(e: Exception) : Exception(e)
+
+    private inline fun <T> reading(f: () -> T): T = try {
+        f()
+    } catch (e: Exception) {
+        // Other apps can hold every decoder the phone has for a while.
+        val busy = e is MediaCodec.CodecException && (e.errorCode == MediaCodec.CodecException.ERROR_INSUFFICIENT_RESOURCE || e.errorCode == MediaCodec.CodecException.ERROR_RECLAIMED)
+        throw if (busy) e else Unreadable(e)
+    }
+
     // Null for a file with no sound this phone can read.
     fun length(source: File): Long? = runCatching { open(source) { _, f -> f.getLong(MediaFormat.KEY_DURATION) / 1000 } }.getOrNull()
 
@@ -34,11 +45,13 @@ object CallAudio {
 
     // False for a recording that runs over maxMs, whatever length its file gives.
     fun convert(source: File, to: File, maxMs: Long): Boolean = open(source) { x, f ->
-        val dec = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!)
+        val dec = reading { MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!) }
         var enc: Opus? = null
         try {
-            dec.configure(f, null, null, 0)
-            dec.start()
+            reading {
+                dec.configure(f, null, null, 0)
+                dec.start()
+            }
             val info = MediaCodec.BufferInfo()
             var fed = false
             var from = 0
@@ -50,15 +63,10 @@ object CallAudio {
             var due = 0
             var moved = SystemClock.elapsedRealtime()
             while (true) {
-                while (!fed) {
-                    val i = dec.dequeueInputBuffer(0)
-                    if (i < 0) break
-                    val size = x.readSampleData(dec.getInputBuffer(i)!!, 0)
-                    fed = size < 0
-                    dec.queueInputBuffer(i, 0, size.coerceAtLeast(0), x.sampleTime.coerceAtLeast(0), if (fed) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
-                    x.advance()
+                val o = reading {
+                    if (!fed) fed = feed(x, dec)
+                    dec.dequeueOutputBuffer(info, WAIT_US)
                 }
-                val o = dec.dequeueOutputBuffer(info, WAIT_US)
                 if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     from = dec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                     channels = dec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
@@ -89,11 +97,24 @@ object CallAudio {
                 if (done > (maxMs + SPARE_MS) * rate / 1000) return@open false
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }
-            checkNotNull(enc) { "no sound" }.finish()
+            (enc ?: throw Unreadable(IllegalStateException("no sound"))).finish()
             true
         } finally {
             enc?.release()
             dec.release()
+        }
+    }
+
+    // True once the whole recording is in.
+    private fun feed(x: MediaExtractor, dec: MediaCodec): Boolean {
+        while (true) {
+            val i = dec.dequeueInputBuffer(0)
+            if (i < 0) return false
+            val size = x.readSampleData(dec.getInputBuffer(i)!!, 0)
+            val end = size < 0
+            dec.queueInputBuffer(i, 0, size.coerceAtLeast(0), x.sampleTime.coerceAtLeast(0), if (end) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+            x.advance()
+            if (end) return true
         }
     }
 

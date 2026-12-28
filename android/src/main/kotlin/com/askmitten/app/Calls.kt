@@ -44,7 +44,7 @@ object Calls {
             dir.mkdirs()
             val source = File(dir, "source")
             // The sound names the call, so a recording shared twice, or found and shared, is one call.
-            val id = copy(ctx.contentResolver.openInputStream(r.uri) ?: return UNREADABLE, source)
+            val id = copy(runCatching { ctx.contentResolver.openInputStream(r.uri) }.getOrNull() ?: return UNREADABLE, source)
             val file = File(ctx.filesDir, "call-$id.json")
             if (load(file) != null) return null
             val ms = CallAudio.length(source) ?: return UNREADABLE
@@ -64,7 +64,7 @@ object Calls {
             return null
         } catch (e: Exception) {
             Log.w("mitten", "couldn't add a recorded call", e)
-            return UNREADABLE
+            return if (e is CallAudio.Unreadable) UNREADABLE else Endpoint.CALL_FAILED
         } finally {
             dir.deleteRecursively()
             if (lock.isHeld) lock.release()

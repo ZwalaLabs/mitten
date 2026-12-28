@@ -17,6 +17,7 @@ class CallService : Service() {
         private const val EXTRA_WHO = "who"
         private const val EXTRA_AT = "at"
         private const val EXTRA_AUTO = "auto"
+        private const val EXTRA_AGAIN = "again"
 
         // auto: picked up after a call, not handed over by the user.
         fun start(ctx: Context, r: Recording, auto: Boolean) {
@@ -28,7 +29,9 @@ class CallService : Service() {
             }
         }
 
-        private fun write(ctx: Context, r: Recording, auto: Boolean) {
+        private fun write(ctx: Context, r: Recording, auto: Boolean, again: Boolean = false) {
+            // Picked up while the call that used up the allowance was still being sent; that one's notification has said so.
+            if (auto && !again && Prefs.callsPaused(ctx)) return
             Agent.cancel(ctx, notice(r))
             say(ctx, r, auto, Calls.add(ctx, r))
         }
@@ -48,7 +51,7 @@ class CallService : Service() {
             val done = if (trouble == null) "Call written out" else "Couldn't write out the call"
             // A shared recording can't be read again later, so only the dialer's own gets the button.
             val again = if (trouble == null || trouble in Calls.FINAL || !auto) emptyList()
-                else listOf("Try again" to PendingIntent.getForegroundService(ctx, 0, intent(ctx, r, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                else listOf("Try again" to PendingIntent.getForegroundService(ctx, 0, intent(ctx, r, true).putExtra(EXTRA_AGAIN, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             Agent.notifyUser(ctx, notice(r), if (trouble == null) "Call$with written out" else "Couldn't write out the call$with", sentences(trouble ?: "i've kept what was said."), again, shown = done)
         }
 
@@ -68,9 +71,10 @@ class CallService : Service() {
             if (intent.hasExtra(EXTRA_AT)) intent.getLongExtra(EXTRA_AT, 0) else null, 0,
         )
         val auto = intent.getBooleanExtra(EXTRA_AUTO, false)
+        val again = intent.getBooleanExtra(EXTRA_AGAIN, false)
         if (flags and START_FLAG_REDELIVERY != 0) Log.i("mitten", "going on with a call that was cut off")
         work.execute {
-            write(this, r, auto)
+            write(this, r, auto, again)
             stopSelf(startId)
         }
         return START_REDELIVER_INTENT
