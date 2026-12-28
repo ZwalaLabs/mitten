@@ -3065,8 +3065,10 @@ class MittenService : AccessibilityService() {
         var all: Rect? = null
         var words: Rect? = null
         var wraps = false
+        var pressable = false
         fun add(n: AccessibilityNodeInfo, depth: Int) {
             if (!n.isVisibleToUser) return
+            if (n.isClickable || n.isLongClickable) pressable = true
             val text = !n.text.isNullOrBlank()
             if (text || !n.contentDescription.isNullOrBlank() || n.isClickable) {
                 val b = Rect().also { n.getBoundsInScreen(it) }
@@ -3085,10 +3087,8 @@ class MittenService : AccessibilityService() {
     }
 
     // Null unless a control pinned to one edge shows which way the app runs: the send button beside or below the message box
-        var pressable = false
     // sits at the end, the top bar's first icon (back) at the start. Only clickable controls outside any scrolling list count,
     // so a message's own words never decide it.
-            if (n.isClickable || n.isLongClickable) pressable = true
     private fun rtl(root: AccessibilityNodeInfo): Boolean? {
         val w = Rect().also { root.getBoundsInScreen(it) }
         fun box(n: AccessibilityNodeInfo) = Rect().also { n.getBoundsInScreen(it) }
@@ -3121,6 +3121,7 @@ class MittenService : AccessibilityService() {
     private fun walk(n: AccessibilityNodeInfo?, absorbed: Boolean, out: MutableList<Printed>, path: ArrayList<AccessibilityNodeInfo>, depth: Int, within: Int = 0) {
         if (n == null || depth > 60) return
         var childAbsorbed = absorbed
+        var childWithin = within
         if (n.isVisibleToUser) {
             // Quick settings are the phone's own; a notification row under them is someone else's words.
             if (inShade && n.viewIdResourceName?.let { NOTIFICATION_ROW.containsMatchIn(it) } == true) effect { Agent.readThirdParty() }
@@ -3130,6 +3131,7 @@ class MittenService : AccessibilityService() {
             if (tappable || n.isEditable || slider) {
                 var text = if (slider && own.isEmpty()) sliderName(n) else own
                 childAbsorbed = false
+                val pieces = ArrayList<String>()
                 if (text.isEmpty() && tappable) {
                     collect(n, pieces, 0, described = true)
                     val day = dayLine(n, path)?.takeIf { (d, _) -> pieces.remove(label(d, described = true)) }
@@ -3140,7 +3142,6 @@ class MittenService : AccessibilityService() {
                         childAbsorbed = true
                         day?.let { (d, at) ->
                             out.add(Printed(d, label(d, described = true), plain = true))
-        var childWithin = within
                             days.add(at.top to out.last().text)
                         }
                     }
@@ -3152,7 +3153,6 @@ class MittenService : AccessibilityService() {
                 out.add(Printed(n, own))
                 childAbsorbed = false
             } else if (own.isNotEmpty() && !absorbed) {
-                val pieces = ArrayList<String>()
                 out.add(Printed(n, label(n, MAX_TEXT, described = true), plain = true, sided = if (within == 2) null else side(n, path)))
             }
         }
