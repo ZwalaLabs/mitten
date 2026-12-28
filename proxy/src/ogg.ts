@@ -41,7 +41,11 @@ export function oggSeconds(b: Uint8Array): number | null {
 		at += 27 + b[at + 26];
 		for (const size of sizes) {
 			if (!open) {
-				if (packets === 0 && (size < 19 || tag(b, at) !== "OpusHead" || b[at + 9] !== 1))
+				if (
+					packets === 0 &&
+					// Version 1, one channel. The speech service can't open other versions.
+					(size < 19 || tag(b, at) !== "OpusHead" || b[at + 8] !== 1 || b[at + 9] !== 1)
+				)
 					return null;
 				if (packets === 1 && (size < 8 || tag(b, at) !== "OpusTags")) return null;
 				if (packets > 1) {

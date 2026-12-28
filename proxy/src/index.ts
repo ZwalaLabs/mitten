@@ -781,6 +781,16 @@ export const TRANSCRIBE_PER_SECOND = 0.00007;
 const CALLS = "calls";
 const MAX_TERMS = 100;
 
+// Over in seconds or minutes, so it names no reset: the phone picks up no calls until the reset of a limit.
+const busy = () =>
+	fail(
+		429,
+		"busy",
+		"Too much is going on right now; try again in a minute.",
+		{},
+		{ "Retry-After": "60" },
+	);
+
 type Heard = {
 	text?: string;
 	language?: string;
@@ -910,25 +920,19 @@ export async function transcribe(
 		let status = 0;
 		let seconds: number | undefined;
 		try {
-			const cap = num(env.DAILY_CAP_USD, 0.5);
-			const mine = await meter.allow(id, cap, amount);
-			if (!mine.ok) {
-				status = 429;
-				return limit("daily_limit", mine.resetsAt);
+			for (const [key, cap, code] of [
+				[id, num(env.DAILY_CAP_USD, 0.5), "daily_limit"],
+				[CALLS, num(env.CALLS_DAILY_USD, 5), "calls_limit"],
+				[GLOBAL, num(env.GLOBAL_DAILY_USD, 20), "global_limit"],
+			] as const) {
+				const room = await meter.allow(key, cap, amount);
+				if (!room.ok) {
+					status = 429;
+					// Under the cap, only money held for requests still running is in the way.
+					return room.spent < cap ? busy() : limit(code, room.resetsAt);
+				}
+				holds.push([key, room.hold]);
 			}
-			holds.push([id, mine.hold]);
-			const calls = await meter.allow(CALLS, num(env.CALLS_DAILY_USD, 5), amount);
-			if (!calls.ok) {
-				status = 429;
-				return limit("calls_limit", calls.resetsAt);
-			}
-			holds.push([CALLS, calls.hold]);
-			const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
-			if (!all.ok) {
-				status = 429;
-				return limit("global_limit", all.resetsAt);
-			}
-			holds.push([GLOBAL, all.hold]);
 			const deadline = AbortSignal.timeout(TRANSCRIBE_DEADLINE_MS);
 			let heard: Heard;
 			try {

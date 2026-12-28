@@ -413,7 +413,10 @@ it("answers a look at a screenshot with the pinned vision model, and returns its
 });
 
 // An Ogg Opus file of these packets, up to 200 a page. A packet of [0x48] plays 20 ms and one of [0x1b, 2] plays 120.
-function ogg(packets: number[][], { time = 0n, flags = 0, tail = [] as number[] } = {}): string {
+function ogg(
+	packets: number[][],
+	{ time = 0n, flags = 0, tail = [] as number[], version = 1 } = {},
+): string {
 	const text = (s: string) => s.split("").map((c) => c.charCodeAt(0));
 	const page = (list: number[][], flag: number) => {
 		const head = new Uint8Array(27 + list.length);
@@ -423,7 +426,7 @@ function ogg(packets: number[][], { time = 0n, flags = 0, tail = [] as number[] 
 		return [...head, ...list.flat()];
 	};
 	const out = [
-		...page([[...text("OpusHead"), 1, 1, 0, 0, 0x80, 0x3e, 0, 0, 0, 0, 0]], 2),
+		...page([[...text("OpusHead"), version, 1, 0, 0, 0x80, 0x3e, 0, 0, 0, 0, 0]], 2),
 		...page([[...text("OpusTags"), 0, 0, 0, 0, 0, 0, 0, 0]], 0),
 	];
 	for (let i = 0; i < packets.length; i += 200) out.push(...page(packets.slice(i, i + 200), flags));
@@ -523,17 +526,24 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 	expect((await hear({ audio: "A".repeat(6 * 1024 * 1024), format: "ogg" })).status).toBe(413);
 	const full: Meter = {
 		...meter,
-		allow: async () => ({ ok: false, spent: 1, resetsAt: new Date().toISOString() }),
+		allow: async (_key, cap) => ({ ok: false, spent: cap, resetsAt: new Date().toISOString() }),
 	};
 	expect((await hear({ audio, format: "ogg" }, t, full)).json.error.code).toBe("daily_limit");
-	const busy: Meter = {
+	const callsAt = (part: number): Meter => ({
 		...meter,
 		allow: async (key, cap, amount) =>
 			key === "calls"
-				? { ok: false, spent: 1, resetsAt: new Date().toISOString() }
+				? { ok: false, spent: cap * part, resetsAt: new Date().toISOString() }
 				: meter.allow(key, cap, amount),
-	};
-	expect((await hear({ audio, format: "ogg" }, t, busy)).json.error.code).toBe("calls_limit");
+	});
+	expect((await hear({ audio, format: "ogg" }, t, callsAt(1))).json.error.code).toBe("calls_limit");
+	// Money only held is back once those calls end, so the phone must not take it for the day's limit.
+	const soon = await hear({ audio, format: "ogg" }, t, callsAt(0.99));
+	expect([soon.status, soon.json.error.code, soon.json.error.resets_at]).toEqual([
+		429,
+		"busy",
+		undefined,
+	]);
 	// What is held is the whole length, however small the file and whatever its pages say.
 	const hour = Array<number[]>(30_000).fill([0x1b, 2]);
 	for (const [sound, code] of [
@@ -543,6 +553,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 		[ogg(quiet(1), { flags: 1 }), "bad_audio"],
 		[ogg([[0x48, 0x4f, 0x67, 0x67, 0x53, 0]]), "bad_audio"],
 		[ogg(quiet(1), { tail: [0] }), "bad_audio"],
+		[ogg(quiet(1), { version: 16 }), "bad_audio"],
 		["AAAAGGZ0eXBNNEEg", "bad_audio"],
 	] as const)
 		expect((await hear({ audio: sound, format: "ogg" })).json.error.code).toBe(code);
