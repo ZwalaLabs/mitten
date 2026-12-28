@@ -28,7 +28,7 @@ object PhoneCommand {
     // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask send`, `phone ask change`.
     private val KIND_ASKS = setOf("call", "join", "delete", "send", "change")
     private val VERBS = setOf(
-        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "back", "home", "recents",
+        "screen", "apps", "brief", "ping", "client", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "replied", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
         "remember", "search", "look", "done", "fail", "wait", "highlight", "help", "plan",
         // Old verbs, kept working but no longer taught.
@@ -123,7 +123,7 @@ object PhoneCommand {
         fun route(path: String, vararg pairs: Pair<String, String>) = Call.Route(path, pairs.toList())
         val n = args.size
         return when (val verb = args[0]) {
-            "screen", "apps", "brief", "ping", "saved", "rules", "schedules" -> route("/$verb")
+            "screen", "apps", "brief", "ping", "client", "saved", "rules", "schedules" -> route("/$verb")
             "skill" -> route("/skill", "name" to rest(2))
             "tap" -> route("/tap", "sel" to arg(2))
             "tapxy" -> route("/tapxy", "x" to arg(2), "y" to arg(3))
@@ -340,6 +340,8 @@ phone call "NAME" --app APP   a call in another app (WhatsApp, Telegram…) to a
                         for video): tap its call button; otherwise it opens the person's chat: tap its voice or video call button
 phone who "NAME"        the contact a name the user gave matches, with their numbers and the chat apps they're on; for any question about a contact
                         (WhatsApp, Telegram…, from those apps' own entries in the contacts), before picking how to reach them
+phone client            right after exporting a chat: picks Mitten in the share list, waits until that person's page is filled, opens it
+                        for the user and says what it holds, or why there is no page
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone look "question"   only when phone screen shows too little (a game, map, drawing or canvas page): a quick
                         look at a screenshot answers the question, such as phone look "where is the Start button?",

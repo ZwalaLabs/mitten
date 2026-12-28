@@ -200,6 +200,14 @@ class GateTest {
     }
 
     @Test
+    fun onlyMittensOwnRowInAShareListIsItsOwn() {
+        assertTrue(Gate.ownRow(listOf("Mitten"), "Mitten"))
+        assertTrue(Gate.ownRow(listOf("Mitten Dev", " Mitten Dev "), "Mitten Dev"))
+        for (other in listOf(emptyList(), listOf("Amara Okafor"), listOf("WhatsApp"), listOf("Mitten Dev"), listOf("Mitten Patel"), listOf("Mitten", "WhatsApp"), listOf("Mitten", "Mitten  Telegram"), listOf("Mitten", "Telegram", "Gmail")))
+            assertFalse(other.toString(), Gate.ownRow(other, "Mitten"))
+    }
+
+    @Test
     fun alarmRingsAtTheNextSuchTime() {
         fun t(y: Int, mo: Int, d: Int, h: Int, mi: Int) = java.time.LocalDateTime.of(y, mo, d, h, mi)
         // Just after midnight, "7:15 tomorrow" rings this morning; Clock has no date to set.

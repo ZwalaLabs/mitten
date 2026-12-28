@@ -1,7 +1,6 @@
 package com.askmitten.app
 
 import android.content.Context
-import android.content.Intent
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.File
@@ -9,7 +8,6 @@ import java.io.File
 // Debug builds only: while files/test-recipients exists (scripts/test-recipients.sh), a send goes only where the screen proves it's to someone listed.
 object TestRecipients {
     private val TELEGRAM = setOf("org.telegram.messenger", "org.telegram.messenger.web")
-    private val SHARE_SHEETS = setOf("com.android.intentresolver", "android")
     private val ADDRESS = Regex("[^\\s<>,;:\"()]+@[^\\s<>,;:\"()]+")
     private val NUMBER = Regex("[+(\\d][\\d\\s().-]{2,}")
     private const val WHATSAPP_PREFIX = "whatsapp: "
@@ -20,10 +18,6 @@ object TestRecipients {
     private fun file(ctx: Context) = File(ctx.filesDir, "test-recipients")
 
     fun on(ctx: Context) = file(ctx).exists()
-
-    // Tapping a person in the share sheet can send at once; a phone maker's own sheet is whatever answers ACTION_CHOOSER.
-    fun shareSheet(ctx: Context, pkg: String?) = pkg != null && (pkg in SHARE_SHEETS ||
-        pkg == runCatching { ctx.packageManager.resolveActivity(Intent(Intent.ACTION_CHOOSER), 0)?.activityInfo?.packageName }.getOrNull())
 
     // box: a message box shows. Telegram's START sends without one; an email goes only with Send, after the taps that add its recipients.
     fun chatOpen(pkg: String?, nodes: List<AccessibilityNodeInfo>, box: Boolean) =

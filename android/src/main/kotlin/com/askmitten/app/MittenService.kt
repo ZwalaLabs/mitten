@@ -165,6 +165,13 @@ class MittenService : AccessibilityService() {
         private const val LEFT_MS = 600L
         private const val LEFT_MAX_MS = 3_000L
         private const val POLL_MS = 250L
+        // WhatsApp writes the whole chat out before the share list opens.
+        private const val SHARE_LIST_MS = 30_000L
+        private const val SHARE_LIST_SWIPES = 5
+        private val SHARE_LISTS = setOf("com.android.intentresolver", "android")
+        private const val SHARED_MS = 15_000L
+        // Notes took about 5 s; their own deadline is 90 s, too long to keep someone waiting on a run.
+        private const val NOTES_MS = 45_000L
         private const val OPEN_WAIT_MS = 6000L
         private const val MAX_NEWEST_SCROLLS = 10
         private val CLOCK = Regex("\\b\\d{1,2}[:.]\\d{2}\\b")
@@ -313,7 +320,7 @@ class MittenService : AccessibilityService() {
         private const val ENDED = "error: this task has ended"
         const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
-        private val RUN_SCOPED = setOf("/ask", "/turn", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/replied", "/screenshot")
+        private val RUN_SCOPED = setOf("/ask", "/turn", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/replied", "/client", "/screenshot")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
         private const val SHOT_SETTLE_MS = 500L
@@ -1058,6 +1065,8 @@ class MittenService : AccessibilityService() {
         "/when" -> if (!Agent.running) NO_RUN else addRule(p, run)
         "/remember" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else remember(p["text"].orEmpty(), p["replace"], run)
         "/who" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else who(p["who"].orEmpty())
+        "/client" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING
+            else (typingHold() ?: ringHold() ?: laterHold(run) ?: sharedClient(run)).also { endHandBack(run) }
         "/replied" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else replied(p).also {
             Agent.readThirdParty()
             Log.i("mitten", "phone replied ${p["app"]}: ${it.substringBefore(':')}")
@@ -1128,8 +1137,9 @@ class MittenService : AccessibilityService() {
 
     // The run waits with the screen as it is while the user does a step only they may do, then goes on from the screen they
     // left. With no answer it ends as the hand-back did before there was a wait: "Your turn: …" with the app to reopen.
-    // sel: what on the screen the step is a tap on, boxed while the run waits (`phone highlight`).
-    private fun yourTurn(raw: String, run: Int, sel: String? = null): String {
+    // sel: what on the screen the step is a tap on, boxed while the run waits (`phone highlight`). done: the step shows by
+    // itself, so the run goes on without Continue.
+    private fun yourTurn(raw: String, run: Int, sel: String? = null, done: () -> Boolean = { false }): String {
         // A code is masked before a cut can leave half of it.
         var step = clip(Agent.mask(raw).trim().lineSequence().firstOrNull().orEmpty().replace(Regex("\\s+"), " ").trim().removePrefix("Your turn:").removePrefix("your turn:").trim().trimEnd('.', '!'), MAX_TURN)
         if (sel != null) {
@@ -1155,7 +1165,7 @@ class MittenService : AccessibilityService() {
             val at = aim
             val a = try {
                 at?.show(step)
-                Agent.yourTurn(this, step, seconds, run, pointed = at?.oneTap == true)
+                Agent.yourTurn(this, step, seconds, run, pointed = at?.oneTap == true, done)
             } finally {
                 aim = null
                 at?.box?.end()
@@ -1810,6 +1820,70 @@ class MittenService : AccessibilityService() {
             else -> ""
         }
         return lines.joinToString("\n") + note + "\nan app that doesn't share its contacts with the phone isn't listed, even if they are on it"
+    }
+
+    // A phone maker's own share list is whatever answers ACTION_CHOOSER.
+    private fun shareList(pkg: String?) = pkg != null && (pkg in SHARE_LISTS ||
+        pkg == runCatching { packageManager.resolveActivity(Intent(Intent.ACTION_CHOOSER), 0)?.activityInfo?.packageName }.getOrNull())
+
+    private fun shareRow(): AccessibilityNodeInfo? {
+        if (Build.VERSION.SDK_INT >= 33) clearCache()
+        val root = topApp()?.takeIf { shareList(it.packageName?.toString()) } ?: return null
+        return flatten(root).firstOrNull { it.isClickable && it.isVisibleToUser && ownRow(it) }
+    }
+
+    // A tap on any other row sends the chat to someone at once, so the model never picks one here.
+    private fun tapShareRow(): Boolean {
+        for (i in 0..SHARE_LIST_SWIPES) {
+            val until = SystemClock.elapsedRealtime() + if (i == 0) TARGET_WAIT_MS else SETTLE_MS
+            do {
+                if (Agent.halted()) return false
+                val row = shareRow()
+                // The rows move while the people load; a view that came to stand for someone else no longer reads as Mitten's.
+                if (row != null) {
+                    Thread.sleep(POLL_MS)
+                    if (row.refresh() && ownRow(row)) {
+                        injected()
+                        if (row.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                    }
+                }
+                Thread.sleep(POLL_MS)
+            } while (SystemClock.elapsedRealtime() < until)
+            if (i < SHARE_LIST_SWIPES) swipe("up")
+        }
+        return false
+    }
+
+    private fun sharedClient(run: Int): String {
+        fun wait(ms: Long, done: () -> Boolean) {
+            val until = SystemClock.elapsedRealtime() + ms
+            while (!done() && SystemClock.elapsedRealtime() < until && !Agent.halted()) Thread.sleep(POLL_MS)
+        }
+        fun shared() = Clients.arrival?.takeIf { it.run == Agent.logId }
+        fun listed() = shareList(topApp()?.packageName?.toString())
+        if (!moveSheet()) return TYPING
+        wait(SHARE_LIST_MS) { shared() != null || listed() }
+        if (shared() == null && listed()) {
+            val tapped = tapShareRow()
+            Log.i("mitten", "share list: ${if (tapped) "tapped Mitten's row" else "Mitten's row not found"}")
+            if (Agent.halted()) return STOPPED
+            if (!tapped) {
+                yourTurn("tap ${Skills.label(this, packageName)} in the list", run) { shared() != null }.takeUnless { it.startsWith("continue:") }?.let { return it }
+                // With Do Not Disturb on, Mitten's sheet covers the list until Continue.
+                wait(SHARE_LIST_MS) { shared() != null || !listed() }
+            }
+            wait(SHARED_MS) { shared() != null }
+        }
+        val got = shared()
+        val id = got?.client
+        if (id != null) wait(NOTES_MS) { Clients.find(this, id)?.unread != true || ClientNotes.failure(id) != null }
+        if (Agent.halted()) return STOPPED
+        if (got == null) return "error: no chat has reached Mitten in this task\n" + freshScreen()
+        val p = id?.let { Clients.find(this, it) } ?: return "error: no page was made: ${got.said}"
+        val filled = if (p.unread) ClientNotes.failure(p.id) ?: "Still looking for what's pending."
+            else "Pending: ${p.pending.size}. To follow up: ${p.followUp.size}."
+        startActivity(OpenActivity.intent(this, p.id))
+        return "done: ${got.said} $filled The user is looking at the page now. It is Mitten's own, so you can't read it, and any other command takes it off their screen. Reply now in one sentence with only this, nothing from the chat and no \"Your turn\""
     }
 
     // Whether someone wrote after the user's last message, without opening the chat; "can't tell" sends the agent to phone chat.
@@ -3873,8 +3947,13 @@ class MittenService : AccessibilityService() {
         // The shade's suggested replies send their own words at once; measured on the Android 15 emulator only: Buttons without an id in a notification.
         val smart = pkg == SYSTEM_UI && n?.viewIdResourceName == null && n?.className == "android.widget.Button" &&
             generateSequence(n.parent) { it.parent }.any { it.viewIdResourceName?.endsWith("expandableNotificationRow") == true }
-        if (n != null && (!ime || lookup) && !chat && !smart && !TestRecipients.shareSheet(this, pkg) && !sends() && (n.isEditable || !sendControl(n))) return null
+        if (n != null && (!ime || lookup) && !chat && !smart && !shareList(pkg) && !sends() && (n.isEditable || !sendControl(n))) return null
         return TestRecipients.refusal(this, pkg, pkg == smsApp(), root?.let(::chatTitle), nodes)
+    }
+
+    private fun ownRow(n: AccessibilityNodeInfo): Boolean {
+        val (row, own) = tapLabels(n)
+        return Gate.ownRow(own.toMutableList().also { collect(row, it, 0) }, Skills.label(this, packageName))
     }
 
     private fun sendControl(n: AccessibilityNodeInfo): Boolean {

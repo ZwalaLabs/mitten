@@ -85,7 +85,7 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
         setPadding(c.dp(Space.s16), c.dp(Space.s64), c.dp(Space.s16), 0)
         addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
         addView(c.text(c.texts.section, "no one yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
-        addView(c.text(c.texts.row, "in WhatsApp, open a client's chat, tap Export chat and pick me. i'll make their page.", Look.soft).apply {
+        addView(c.text(c.texts.row, "tap add a client and tell me who. i'll make their page from your WhatsApp chat.", Look.soft).apply {
             gravity = Gravity.CENTER
             balanced()
             maxWidth = c.dp(Space.s256)

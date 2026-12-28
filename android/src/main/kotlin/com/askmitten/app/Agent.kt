@@ -1929,7 +1929,8 @@ object Agent {
     // Holds the run while the user does a step only they may do, with the screen left as it is. Returns CONTINUE once they
     // tap Continue, or why it ended: stopped, the run ended, or no answer within timeoutSeconds. pointed: a highlight shows the
     // step in place, so until the first reminder nothing else pops up over it, and TAPPED or LEFT can come instead of CONTINUE.
-    fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int, pointed: Boolean = false): String {
+    // done: the step shows by itself, so the run goes on without Continue.
+    fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int, pointed: Boolean = false, done: () -> Boolean = { false }): String {
         val step = Memory.maskSeen(raw, HashMap(seenCodes))
         val log: String?
         val p = synchronized(this) {
@@ -1967,6 +1968,7 @@ object Agent {
                     halted() -> "stopped by the user"
                     !running || runId != run -> "the task has ended"
                     left <= 0 -> "no answer within $timeoutSeconds seconds"
+                    done() -> CONTINUE
                     else -> p.slot.poll(minOf(left, 1000L), TimeUnit.MILLISECONDS)
                 }
                 // A heads-up is gone in seconds and the prompt is said once, so someone slow, or who can't read, is shown and told
@@ -1999,7 +2001,7 @@ object Agent {
         if (did || a.startsWith("stopped")) Speaker.stop(ctx)
         if (did && synchronized(this) { running && runId == run }) {
             answeredAt = SystemClock.elapsedRealtime()
-            log?.let { Runs.step(ctx, it, if (a == CONTINUE) "you tapped continue" else "you tapped", asked = true) }
+            if (!done()) log?.let { Runs.step(ctx, it, if (a == CONTINUE) "you tapped continue" else "you tapped", asked = true) }
             note("carrying on", log = false)
         }
         return a

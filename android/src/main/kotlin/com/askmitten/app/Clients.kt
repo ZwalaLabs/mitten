@@ -86,6 +86,13 @@ object Clients {
     private val main = Handler(Looper.getMainLooper())
     private var cache: List<Client>? = null
 
+    // How the last shared chat went, and the run it came in during: that run can't see Mitten's own pages, so it asks here.
+    class Arrival(val run: String?, val client: String?, val said: String)
+
+    @Volatile
+    var arrival: Arrival? = null
+        private set
+
     fun list(ctx: Context): List<Client> = synchronized(this) { load(ctx) }
 
     fun find(ctx: Context, id: String) = list(ctx).firstOrNull { it.id == id }
@@ -149,6 +156,11 @@ object Clients {
     // Each stream comes with the names it was shared under, and is already open, so the sender's short-lived grant no longer matters. Closes them.
     fun receive(context: Context, shared: List<Pair<List<String>, InputStream>>) {
         val ctx = context.applicationContext
+        val run = Agent.logId.takeIf { Agent.running }
+        fun tell(client: String?, title: String, text: String) {
+            arrival = Arrival(run, client, "$title. $text")
+            Agent.pageNotice(ctx, client, title, text)
+        }
         held(ctx) {
             runCatching {
                 val reads = ArrayList<ChatExport.Read>()
@@ -160,14 +172,14 @@ object Clients {
                 val r = reads.firstOrNull { it is ChatExport.Read.Chat } ?: reads.firstOrNull { it != ChatExport.Read.NotAChat } ?: broken?.let { throw it }
                 if (r !is ChatExport.Read.Chat) Log.i("mitten", "shared chat turned down: ${r?.javaClass?.simpleName ?: "no chat in it"}")
                 when (r) {
-                    is ChatExport.Read.Chat -> put(ctx, r)
-                    ChatExport.Read.Group -> Agent.pageNotice(ctx, null, "That's a group chat", "I only make pages for one person at a time. Export your chat with that person instead.")
-                    ChatExport.Read.Unsure -> Agent.pageNotice(ctx, null, "I couldn't tell who wrote what", "It may be a group, a renamed file, or a chat only one of you has written in. Export a chat with one person where you've both written. If they have the same name as you, save them under a fuller one first.")
-                    else -> Agent.pageNotice(ctx, null, "I found no chat in that", "In WhatsApp, open the person's chat, tap Export chat and pick me.")
+                    is ChatExport.Read.Chat -> put(ctx, r, ::tell)
+                    ChatExport.Read.Group -> tell(null, "That's a group chat", "I only make pages for one person at a time. Export your chat with that person instead.")
+                    ChatExport.Read.Unsure -> tell(null, "I couldn't tell who wrote what", "It may be a group, a renamed file, or a chat only one of you has written in. Export a chat with one person where you've both written. If they have the same name as you, save them under a fuller one first.")
+                    else -> tell(null, "I found no chat in that", "In WhatsApp, open the person's chat, tap Export chat and pick me.")
                 }
             }.onFailure {
                 Log.w("mitten", "shared chat not kept: ${it.javaClass.simpleName}", it.takeIf { BuildConfig.DEBUG })
-                Agent.pageNotice(ctx, null, "I couldn't keep that chat", "The file may be too big, or your phone may be out of space. Export it again without media.")
+                tell(null, "I couldn't keep that chat", "The file may be too big, or your phone may be out of space. Export it again without media.")
             }
             shared.forEach { (_, s) -> runCatching { s.close() } }
             changed()
@@ -213,7 +225,7 @@ object Clients {
         }
     }
 
-    private fun put(ctx: Context, chat: ChatExport.Read.Chat) {
+    private fun put(ctx: Context, chat: ChatExport.Read.Chat, tell: (String?, String, String) -> Unit) {
         val called = plain(chat.name)
         val saved = if (Contacts.isNumber(called)) emptyList() else Contacts.exactly(ctx, called)
         val ids = saved.map { it.id }.distinct()
@@ -238,8 +250,8 @@ object Clients {
         val new = lines.size - kept.size
         Log.i("mitten", "client page kept: ${lines.size} messages, $new new, contact ${if (contact != null) "linked" else "not linked"}")
         val upTo = "From your chat up to ${Wording.at(ctx, last.at)}."
-        if (old == null) Agent.pageNotice(ctx, id, "$name's page is ready", upTo)
-        else Agent.pageNotice(ctx, id, "$name's page is up to date", (if (new == 1) "1 new message. " else if (new > 0) "$new new messages. " else if (lines == kept) "Nothing new. " else "") + upTo)
+        if (old == null) tell(id, "$name's page is ready", upTo)
+        else tell(id, "$name's page is up to date", (if (new == 1) "1 new message. " else if (new > 0) "$new new messages. " else if (lines == kept) "Nothing new. " else "") + upTo)
     }
 
     private fun save(ctx: Context, all: List<Client>) {
