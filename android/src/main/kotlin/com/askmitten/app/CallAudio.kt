@@ -1,37 +1,35 @@
 package com.askmitten.app
 
 import android.media.MediaCodec
-import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.SystemClock
 import java.io.File
 
-// Turns a recorded call into files the speech service takes: it refuses the .amr many dialers save.
+// Turns a recorded call into the one kind of file the proxy takes: mono Ogg Opus, whose length can be counted from its packets.
 object CallAudio {
-    // The longest call Mitten takes, in one part: the speech service numbers the speakers anew in each.
-    const val PART_MS = Calls.MAX_MS
-    // The proxy takes 8 MB of base64, which is a third larger than the file.
-    private const val MAX_BYTES = 6_000_000L
-    // Speech needs no more, and the encoder sounds better at this rate for so few bits.
-    private const val RATE = 16_000
-    private const val BITS = 32_000
+    // Speech needs no more. Opus takes only a few rates, and a call saved below 16,000 keeps the nearest one under its own.
+    private val RATES = listOf(16_000, 12_000, 8_000)
+    private const val BITS = 24_000
     private const val WAIT_US = 5_000L
     private const val STUCK_MS = 10_000L
+    // How far a recording may run past the length its file gives.
+    private const val SPARE_MS = 1_000L
 
-    class Part(val file: File, val format: String, val start: Long)
+    // The recording itself is damaged or of a kind this phone can't decode, so trying again can't help.
+    class Unreadable(e: Exception) : Exception(e)
+
+    private inline fun <T> reading(f: () -> T): T = try {
+        f()
+    } catch (e: Exception) {
+        // Other apps can hold every decoder the phone has for a while.
+        val busy = e is MediaCodec.CodecException && (e.errorCode == MediaCodec.CodecException.ERROR_INSUFFICIENT_RESOURCE || e.errorCode == MediaCodec.CodecException.ERROR_RECLAIMED)
+        throw if (busy) e else Unreadable(e)
+    }
 
     // Null for a file with no sound this phone can read.
     fun length(source: File): Long? = runCatching { open(source) { _, f -> f.getLong(MediaFormat.KEY_DURATION) / 1000 } }.getOrNull()
-
-    // Equal parts, so a call just over the limit doesn't end in a scrap; the same file always splits the same way.
-    fun parts(source: File, dir: File): List<Part> = open(source) { x, f ->
-        val ms = f.getLong(MediaFormat.KEY_DURATION) / 1000
-        val asIs = ready(source, f.getString(MediaFormat.KEY_MIME))
-        if (asIs != null && ms <= PART_MS && source.length() <= MAX_BYTES) listOf(Part(source, asIs, 0))
-        else convert(x, f, ms, ((ms + PART_MS - 1) / PART_MS).toInt().coerceAtLeast(1), dir)
-    }
 
     private fun <T> open(source: File, use: (MediaExtractor, MediaFormat) -> T): T {
         val x = MediaExtractor()
@@ -45,49 +43,34 @@ object CallAudio {
         }
     }
 
-    // By the file's first bytes, not its name: .m4a files also hold other codecs, and loose AAC has no container.
-    private fun ready(source: File, mime: String?): String? {
-        val head = ByteArray(8).also { b -> source.inputStream().use { it.read(b) } }
-        return when {
-            mime == MediaFormat.MIMETYPE_AUDIO_MPEG -> "mp3"
-            mime == MediaFormat.MIMETYPE_AUDIO_AAC && String(head, 4, 4, Charsets.ISO_8859_1) == "ftyp" -> "m4a"
-            else -> null
-        }
-    }
-
-    private fun convert(x: MediaExtractor, f: MediaFormat, ms: Long, count: Int, dir: File): List<Part> {
-        val out = mutableListOf<Part>()
-        val dec = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!)
-        var enc: M4a? = null
+    // False for a recording that runs over maxMs, whatever length its file gives.
+    fun convert(source: File, to: File, maxMs: Long): Boolean = open(source) { x, f ->
+        val dec = reading { MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!) }
+        var enc: Opus? = null
         try {
-            dec.configure(f, null, null, 0)
-            dec.start()
+            reading {
+                dec.configure(f, null, null, 0)
+                dec.start()
+            }
             val info = MediaCodec.BufferInfo()
             var fed = false
+            var from = 0
+            var channels = 1
             var rate = 0
-            // How many samples, over all channels, become one.
-            var step = 1
-            var perPart = 0L
             var done = 0L
             var sum = 0
             var n = 0
+            var due = 0
             var moved = SystemClock.elapsedRealtime()
             while (true) {
-                while (!fed) {
-                    val i = dec.dequeueInputBuffer(0)
-                    if (i < 0) break
-                    val size = x.readSampleData(dec.getInputBuffer(i)!!, 0)
-                    fed = size < 0
-                    dec.queueInputBuffer(i, 0, size.coerceAtLeast(0), x.sampleTime.coerceAtLeast(0), if (fed) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
-                    x.advance()
+                val o = reading {
+                    if (!fed) fed = feed(x, dec)
+                    dec.dequeueOutputBuffer(info, WAIT_US)
                 }
-                val o = dec.dequeueOutputBuffer(info, WAIT_US)
-                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && rate == 0) {
-                    val from = dec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                    val thin = (from / RATE).coerceAtLeast(1)
-                    step = dec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) * thin
-                    rate = from / thin
-                    perPart = (ms * rate / 1000 + count - 1) / count
+                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    from = dec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    channels = dec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    if (rate == 0) rate = RATES.first { it <= from }
                 }
                 if (o < 0) {
                     check(SystemClock.elapsedRealtime() - moved < STUCK_MS) { "the decoder stopped" }
@@ -95,43 +78,49 @@ object CallAudio {
                 }
                 moved = SystemClock.elapsedRealtime()
                 val pcm = dec.getOutputBuffer(o)!!.order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
-                val mono = ShortArray(pcm.remaining() / step + 1)
+                val mono = ShortArray(pcm.remaining() / channels + 1)
                 var size = 0
+                // Each sample out is the average of those that came in since the last one, over all channels.
                 while (pcm.hasRemaining()) {
                     sum += pcm.get()
-                    if (++n < step) continue
-                    mono[size++] = (sum / step).toShort()
+                    if (++n % channels != 0) continue
+                    due += rate
+                    if (due < from) continue
+                    due -= from
+                    mono[size++] = (sum / n).toShort()
                     sum = 0
                     n = 0
                 }
                 dec.releaseOutputBuffer(o, false)
-                var at = 0
-                while (at < size) {
-                    if (enc == null || done == out.size * perPart && out.size < count) {
-                        enc?.finish()
-                        val part = Part(File(dir, "${out.size}.m4a"), "m4a", done * 1000 / rate)
-                        enc = M4a(part.file, rate)
-                        out += part
-                    }
-                    val take = if (out.size == count) size - at else minOf((size - at).toLong(), out.size * perPart - done).toInt()
-                    enc.write(mono, at, take)
-                    at += take
-                    done += take
-                }
+                if (size > 0) (enc ?: Opus(to, rate).also { enc = it }).write(mono, 0, size)
+                done += size
+                if (done > (maxMs + SPARE_MS) * rate / 1000) return@open false
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }
-            enc?.finish()
-            check(out.isNotEmpty()) { "no sound" }
-            return out
+            (enc ?: throw Unreadable(IllegalStateException("no sound"))).finish()
+            true
         } finally {
             enc?.release()
             dec.release()
         }
     }
 
-    private class M4a(file: File, private val rate: Int) {
-        private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-        private val muxer = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    // True once the whole recording is in.
+    private fun feed(x: MediaExtractor, dec: MediaCodec): Boolean {
+        while (true) {
+            val i = dec.dequeueInputBuffer(0)
+            if (i < 0) return false
+            val size = x.readSampleData(dec.getInputBuffer(i)!!, 0)
+            val end = size < 0
+            dec.queueInputBuffer(i, 0, size.coerceAtLeast(0), x.sampleTime.coerceAtLeast(0), if (end) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+            x.advance()
+            if (end) return true
+        }
+    }
+
+    private class Opus(file: File, private val rate: Int) {
+        private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+        private val muxer = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
         private val info = MediaCodec.BufferInfo()
         private var track = -1
         private val held = ShortArray(8 * 1024)
@@ -142,10 +131,7 @@ object CallAudio {
 
         init {
             codec.configure(
-                MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 1).apply {
-                    setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                    setInteger(MediaFormat.KEY_BIT_RATE, BITS)
-                },
+                MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, rate, 1).apply { setInteger(MediaFormat.KEY_BIT_RATE, BITS) },
                 null, null, MediaCodec.CONFIGURE_FLAG_ENCODE,
             )
             codec.start()
@@ -170,7 +156,7 @@ object CallAudio {
         }
 
         fun finish() {
-            // The encoder runs two frames behind and drops what doesn't fill the last one, which cut a third of a second of speech.
+            // An encoder runs a little behind and can drop what doesn't fill its last frame, which would cut the last word.
             write(ShortArray(3 * 1024), 0, 3 * 1024)
             flush()
             feed(held, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)

@@ -162,13 +162,16 @@ object Endpoint {
     }
 
     // The proxy's spending limits; neither is worth retrying before the reset.
-    fun limited(e: Http) = e.code == 429 && (e.kind == "daily_limit" || e.kind == "global_limit")
+    fun limited(e: Http) = e.code == 429 && e.kind in setOf("daily_limit", "global_limit", "calls_limit")
 
     // What the user reads when a limit stops a task, with the reset in the phone's own time.
     fun limitText(e: Http, zone: ZoneId, can: String = "take new tasks", clock: (LocalTime) -> String): String {
         val at = e.resetsAt?.let { clock(it.atZone(zone).toLocalTime()) } ?: "midnight UTC"
-        return if (e.kind == "global_limit") "Mitten's free AI has reached its limit for everyone today. It's back at $at."
-        else "You've used today's free allowance. I can $can again at $at."
+        return when (e.kind) {
+            "global_limit" -> "Mitten's free AI has reached its limit for everyone today. It's back at $at."
+            "calls_limit" -> "I've written out as many calls as I can for everyone today. I can $can again at $at."
+            else -> "You've used today's free allowance. I can $can again at $at."
+        }
     }
 
     // `phone search`, answered by the proxy: a few web results read by the model, in one call. True with the answer, false
@@ -223,24 +226,27 @@ object Endpoint {
     }
 
     const val OFFLINE = "i couldn't send this call. check the internet connection and try again."
+    const val CALL_FAILED = "writing out this call didn't work. try again in a few minutes."
 
-    // One part of a recorded call, written out by the proxy: its answer, or null and what to tell the user.
-    fun transcribe(ctx: Context, sound: ByteArray, format: String, terms: List<String>): Pair<JSONObject?, String> {
+    // A recorded call as CallAudio converts it, written out by the proxy: its answer, or null and what to tell the user.
+    fun transcribe(ctx: Context, sound: ByteArray, terms: List<String>): Pair<JSONObject?, String> {
         val audio = android.util.Base64.encodeToString(sound, android.util.Base64.NO_WRAP)
         val t0 = SystemClock.elapsedRealtime()
         // The proxy itself gives up after 75 seconds.
-        val (code, text) = ask(ctx, "transcribe", JSONObject().put("audio", audio).put("format", format).put("terms", JSONArray(terms)), 90_000)
+        val (code, text) = ask(ctx, "transcribe", JSONObject().put("audio", audio).put("format", "ogg").put("terms", JSONArray(terms)), 90_000)
             ?: return null to "writing out calls needs Mitten's server, which this setup doesn't use."
-        Log.i(AgentLoop.TAG, "transcribe · ${sound.size / 1024} KB $format · HTTP $code · ${SystemClock.elapsedRealtime() - t0} ms")
+        Log.i(AgentLoop.TAG, "transcribe · ${sound.size / 1024} KB · HTTP $code · ${SystemClock.elapsedRealtime() - t0} ms")
         if (code == 0) return null to OFFLINE
         // A server from before calls answers 404 for the route.
         if (code == 404) return null to "writing out calls isn't available yet."
         if (code !in 200..299) {
             val e = http(code, text)
-            return null to if (limited(e)) limitText(e, ZoneId.systemDefault(), "write out calls") { Wording.clockText(ctx, it) }.lowercase() else "writing out this call didn't work. try again in a few minutes."
+            if (!limited(e)) return null to CALL_FAILED
+            e.resetsAt?.let { Prefs.setCallsBackAt(ctx, it.toEpochMilli()) }
+            return null to limitText(e, ZoneId.systemDefault(), "write out calls") { Wording.clockText(ctx, it) }.lowercase() + " until then i won't pick up new calls by myself."
         }
         return runCatching { JSONObject(text).also { it.getJSONArray("segments") } }.getOrNull()?.let { it to "" }
-            ?: (null to "writing out this call didn't work. try again in a few minutes.")
+            ?: (null to CALL_FAILED)
     }
 
     // POSTs JSON to one of the proxy's own routes with this install's token, renewing it once on a 401. Null when this setup

@@ -77,7 +77,7 @@ class ClientCalls(private val app: MittenActivity, private val client: String) {
     private var drawn: Any? = null
 
     fun refresh() {
-        val calls = Calls.list(app).filter { it.client == client && it.whole }
+        val calls = Calls.list(app).filter { it.client == client }
         val key = listOf(calls, calls.map { CallNotes.working(it.id) to CallNotes.failure(it.id) }, opened.toSet(), LocalDate.now())
         if (key == drawn) return
         drawn = key

@@ -12,7 +12,7 @@ import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 // Writes out recorded calls, and does the other work on clients that a model answers, behind a visible notification: without one,
-// Android freezes Mitten about 10 seconds after it leaves the screen. Android starts it again with the same call if Mitten is killed, and Calls.add then sends only what is missing.
+// Android freezes Mitten about 10 seconds after it leaves the screen. Android starts it again with the same call if Mitten is killed.
 class CallService : Service() {
     companion object {
         private const val EXTRA_FILE = "file"
@@ -21,6 +21,7 @@ class CallService : Service() {
         private const val EXTRA_AUTO = "auto"
         private const val EXTRA_HELD = "held"
         private const val EXTRA_TITLE = "title"
+        private const val EXTRA_AGAIN = "again"
 
         // Work whose open files or question can't travel in an intent. It doesn't come back after Mitten is killed.
         private val held = ConcurrentHashMap<String, () -> Unit>()
@@ -46,7 +47,9 @@ class CallService : Service() {
             }
         }
 
-        private fun write(ctx: Context, r: Recording, auto: Boolean) {
+        private fun write(ctx: Context, r: Recording, auto: Boolean, again: Boolean = false) {
+            // Picked up while the call that used up the allowance was still being sent; that one's notification has said so.
+            if (auto && !again && Prefs.callsPaused(ctx)) return
             Agent.cancel(ctx, notice(r))
             var call: Call? = null
             val trouble = Calls.add(ctx, r) { call = it }
@@ -73,7 +76,7 @@ class CallService : Service() {
             val done = if (trouble == null) "Call written out" else "Couldn't write out the call"
             // A shared recording can't be read again later, so only the dialer's own gets the button.
             val again = if (trouble == null || trouble in Calls.FINAL || !auto) emptyList()
-                else listOf("Try again" to PendingIntent.getForegroundService(ctx, 0, intent(ctx, r, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                else listOf("Try again" to PendingIntent.getForegroundService(ctx, 0, intent(ctx, r, true).putExtra(EXTRA_AGAIN, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             Agent.notifyUser(ctx, notice(r), if (trouble == null) "Call$with written out" else "Couldn't write out the call$with", sentences(trouble ?: found(call)), again, shown = done,
                 tap = Agent.pageTap(ctx, notice(r), MittenActivity.openClient(ctx, call?.client ?: r.who?.let { Clients.of(ctx, it) }?.id)))
         }
@@ -108,9 +111,10 @@ class CallService : Service() {
             if (intent.hasExtra(EXTRA_AT)) intent.getLongExtra(EXTRA_AT, 0) else null, 0,
         )
         val auto = intent.getBooleanExtra(EXTRA_AUTO, false)
+        val again = intent.getBooleanExtra(EXTRA_AGAIN, false)
         if (flags and START_FLAG_REDELIVERY != 0) Log.i("mitten", "going on with a call that was cut off")
         work.execute {
-            write(this, r, auto)
+            write(this, r, auto, again)
             stopSelf(startId)
         }
         return START_REDELIVER_INTENT

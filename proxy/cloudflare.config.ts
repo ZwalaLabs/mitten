@@ -54,6 +54,8 @@ export default defineConfig(({ mode }) => {
 				DAILY_CAP_USD: bindings.text(dev ? "15" : "0.5"),
 				// A sideloaded app can't prove it is genuine, so anyone can mint tokens and a reinstall gets a fresh allowance; this bounds all of it.
 				GLOBAL_DAILY_USD: bindings.text(dev ? "15" : "50"),
+				// The part of that total recorded calls may use, so tasks always keep the rest. A 10-minute call costs about $0.04.
+				CALLS_DAILY_USD: bindings.text(dev ? "5" : "10"),
 				MAX_TOKENS: bindings.text("1024"),
 				// Must stay under the meter's 5-minute hold expiry.
 				UPSTREAM_DEADLINE_MS: bindings.text("240000"),

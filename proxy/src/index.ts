@@ -12,6 +12,7 @@ import {
 	type MaxPrice,
 } from "./chat.ts";
 import { DurableObjectMeter, type Hold, type Meter } from "./meter.ts";
+import { oggSeconds } from "./ogg.ts";
 import { idHash, mint, verify } from "./token.ts";
 import {
 	exportRun,
@@ -97,13 +98,15 @@ async function install(req: Request, env: Cloudflare.Env): Promise<Response> {
 	return Response.json({ token }, { status: 201, headers: { "Cache-Control": "no-store" } });
 }
 
-function limit(code: "daily_limit" | "global_limit", resetsAt: string): Response {
-	const message =
-		code === "daily_limit"
-			? "You've used today's free allowance. New tasks can start again at 00:00 UTC."
-			: "Mitten's free AI has reached its limit for today. It's back at 00:00 UTC.";
+const LIMITS = {
+	daily_limit: "You've used today's free allowance. New tasks can start again at 00:00 UTC.",
+	global_limit: "Mitten's free AI has reached its limit for today. It's back at 00:00 UTC.",
+	calls_limit: "Mitten has written out all the calls it can today. It can again at 00:00 UTC.",
+};
+
+function limit(code: keyof typeof LIMITS, resetsAt: string): Response {
 	const retry = Math.max(1, Math.ceil((Date.parse(resetsAt) - Date.now()) / 1000));
-	return fail(429, code, message, { resets_at: resetsAt }, { "Retry-After": String(retry) });
+	return fail(429, code, LIMITS[code], { resets_at: resetsAt }, { "Retry-After": String(retry) });
 }
 
 // The body up to `max` bytes, counted as they arrive, or null once it is longer.
@@ -762,26 +765,49 @@ export async function look(
 	return work;
 }
 
-// A recorded phone call, or a part of one, written out with who spoke when. Like a look, nothing here is traced or logged
+// A recorded phone call, written out with who spoke when. Like a look, nothing here is traced or logged
 // but sizes, seconds and cost: the audio and the words go back to the phone and stay there.
 export const TRANSCRIBE_MODEL = "elevenlabs/scribe-v3";
-// The phone converts anything else, such as the .amr many dialers save.
-const AUDIO_FORMATS = ["m4a", "mp3", "wav", "aac", "flac", "ogg", "webm"];
-// Five minutes is about 1.6 MB of base64 as 32 kbit/s AAC and 6.4 MB as a dialer's own 128 kbit/s MP3. Each request is held
-// in memory several times over, and an isolate has 128 MB.
-const MAX_AUDIO_BODY = 8 * 1024 * 1024;
+// Ten minutes of steady talk came to 3.3 MB as the phone sends it.
+const MAX_AUDIO_BODY = 4 * 1024 * 1024;
+// Bodies waiting for the speech service at once, in bytes. Each keeps about three times its size in memory, and an isolate has
+// 128 MB for these and everyone's tasks.
+const MAX_WAITING = 20 * 1024 * 1024;
+// The phone's files come to about 4,300 bytes a second. A far denser one would take up that room and hold next to no money.
+const MAX_BYTES_PER_SECOND = 12_000;
+// The phone sends at most 10 minutes; encoding adds a little silence at the end.
+const MAX_CALL_SECONDS = 605;
 // OpenRouter's upstream gives up after 60 seconds; the rest is for the upload.
 const TRANSCRIBE_DEADLINE_MS = 75_000;
-// Held for each 1.6 MB of base64 begun: seven minutes at $0.00007 a second with terms (December 2026), the length of that much
-// sound at 24 kbit/s. Its real length isn't known before the answer.
-export const TRANSCRIBE_HOLD = 0.03;
-const HOLD_CHARS = 1.6 * 1024 * 1024;
+// Just above the service's price with terms (December 2026). It bills by length alone.
+export const TRANSCRIBE_PER_SECOND = 0.00007;
+// The meter key for what everyone's calls cost, held apart so that calls can't use up the day for tasks.
+const CALLS = "calls";
 const MAX_TERMS = 100;
+
+// Counted for this isolate alone, since its memory is what runs out.
+let waiting = 0;
+
+// Over in seconds or minutes, so it names no reset: the phone picks up no calls until the reset of a limit.
+const busy = () =>
+	fail(
+		429,
+		"busy",
+		"Too much is going on right now; try again in a minute.",
+		{},
+		{ "Retry-After": "60" },
+	);
 
 type Heard = {
 	text?: string;
 	language?: string;
-	words?: { word: string; start: number; end: number; speaker?: number | string }[];
+	words?: {
+		word: string;
+		start: number;
+		end: number;
+		speaker?: number | string;
+		speaker_label?: string;
+	}[];
 	usage?: { seconds?: number; cost?: number };
 };
 export type Said = { start: number; end: number; speaker: number; text: string };
@@ -805,14 +831,16 @@ export function turns({ text = "", words = [] }: Heard): Said[] {
 	const out: Said[] = [];
 	const speakers: unknown[] = [];
 	let at = 0;
+	let who: unknown;
 	for (const w of words) {
 		const word = w.word.trim();
 		if (!word) continue;
 		const found = text.indexOf(word, at);
 		const gap = found === at ? "" : " ";
 		if (found >= 0) at = found + word.length;
-		if (!speakers.includes(w.speaker)) speakers.push(w.speaker);
-		const speaker = speakers.indexOf(w.speaker);
+		who = w.speaker ?? w.speaker_label ?? who;
+		if (!speakers.includes(who)) speakers.push(who);
+		const speaker = speakers.indexOf(who);
 		const last = out.at(-1);
 		if (last?.speaker === speaker) {
 			last.text += gap + word;
@@ -820,6 +848,17 @@ export function turns({ text = "", words = [] }: Heard): Said[] {
 		} else out.push({ start: w.start, end: w.end, speaker, text: word });
 	}
 	return out;
+}
+
+function decode(base64: string): Uint8Array | null {
+	try {
+		const s = atob(base64);
+		const out = new Uint8Array(s.length);
+		for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+		return out;
+	} catch {
+		return null;
+	}
 }
 
 export async function transcribe(
@@ -840,6 +879,11 @@ export async function transcribe(
 	if (Number(req.headers.get("Content-Length") ?? 0) > MAX_AUDIO_BODY) return tooLarge();
 	const raw = await readBody(req, MAX_AUDIO_BODY);
 	if (!raw) return tooLarge();
+	const size = raw.byteLength;
+	if (waiting + size > MAX_WAITING) {
+		log({ at: "transcribe", install: who, status: 429, waiting });
+		return busy();
+	}
 	let client: Record<string, unknown>;
 	try {
 		client = JSON.parse(new TextDecoder().decode(raw)) ?? {};
@@ -847,11 +891,15 @@ export async function transcribe(
 		return fail(400, "bad_request", "The body is not JSON.");
 	}
 	const { audio, format, terms = [] } = client;
-	if (typeof format !== "string" || !AUDIO_FORMATS.includes(format))
-		return fail(400, "bad_format", `format must be one of ${AUDIO_FORMATS.join(", ")}.`);
-	// Looks for one wrong character rather than matching the whole string, which can overflow the regex stack at this size.
-	if (typeof audio !== "string" || !audio || /[^A-Za-z0-9+/]/.test(audio.replace(/={1,2}$/, "")))
-		return fail(400, "bad_request", "audio must be base64.");
+	if (format !== "ogg") return fail(400, "bad_format", "format must be ogg.");
+	const sound = typeof audio === "string" ? decode(audio) : null;
+	if (typeof audio !== "string" || !sound) return fail(400, "bad_request", "audio must be base64.");
+	const length = oggSeconds(sound);
+	if (!length) return fail(400, "bad_audio", "audio must be a mono Ogg Opus recording.");
+	if (length > MAX_CALL_SECONDS)
+		return fail(413, "too_long", "The recording must be at most 10 minutes.");
+	if (sound.length > MAX_BYTES_PER_SECOND * Math.ceil(length))
+		return fail(400, "bad_audio", "audio has too many bytes for its length.");
 	if (
 		!Array.isArray(terms) ||
 		terms.length > MAX_TERMS ||
@@ -876,7 +924,8 @@ export async function transcribe(
 			},
 		});
 
-	const amount = TRANSCRIBE_HOLD * Math.ceil(audio.length / HOLD_CHARS);
+	const amount = TRANSCRIBE_PER_SECOND * Math.ceil(length);
+	waiting += size;
 
 	// Charged before it answers. This can outlast the 30 seconds waitUntil gives once a client hangs up; its holds then count as
 	// spent (meter.ts).
@@ -886,19 +935,19 @@ export async function transcribe(
 		let status = 0;
 		let seconds: number | undefined;
 		try {
-			const cap = num(env.DAILY_CAP_USD, 0.5);
-			const mine = await meter.allow(id, cap, amount);
-			if (!mine.ok) {
-				status = 429;
-				return limit("daily_limit", mine.resetsAt);
+			for (const [key, cap, code] of [
+				[id, num(env.DAILY_CAP_USD, 0.5), "daily_limit"],
+				[CALLS, num(env.CALLS_DAILY_USD, 5), "calls_limit"],
+				[GLOBAL, num(env.GLOBAL_DAILY_USD, 20), "global_limit"],
+			] as const) {
+				const room = await meter.allow(key, cap, amount);
+				if (!room.ok) {
+					status = 429;
+					// Under the cap, only money held for requests still running is in the way.
+					return room.spent < cap ? busy() : limit(code, room.resetsAt);
+				}
+				holds.push([key, room.hold]);
 			}
-			holds.push([id, mine.hold]);
-			const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
-			if (!all.ok) {
-				status = 429;
-				return limit("global_limit", all.resetsAt);
-			}
-			holds.push([GLOBAL, all.hold]);
 			const deadline = AbortSignal.timeout(TRANSCRIBE_DEADLINE_MS);
 			let heard: Heard;
 			try {
@@ -914,15 +963,21 @@ export async function transcribe(
 						body: body(keyterms),
 						signal: deadline,
 					});
+				// Why the service refused. Dev only: it can repeat a contact's name.
+				const refused = async (up: Response) => {
+					if ((env as TraceEnv).BUILD !== "dev") return up.body?.cancel();
+					const why = (await up.text().catch(() => "")).slice(0, 200);
+					log({ at: "transcribe", install: who, refused: up.status, why });
+				};
 				let up = await post(keyterms);
 				// Terms only help with names, so one it still refuses must not cost the call.
 				if (up.status === 400 && keyterms.length) {
-					await up.body?.cancel();
+					await refused(up);
 					up = await post([]);
 				}
 				status = up.status;
 				if (!up.ok) {
-					await up.body?.cancel();
+					await refused(up);
 					if (up.status === 401 || up.status === 403)
 						return fail(
 							502,
@@ -976,6 +1031,7 @@ export async function transcribe(
 			});
 			return fail(500, "internal", "Something went wrong in Mitten's AI service.");
 		} finally {
+			waiting -= size;
 			const charged = await Promise.all(holds.map(([key, h]) => meter.charge(key, h, cost))).then(
 				() => true,
 				() => false,

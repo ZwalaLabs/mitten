@@ -12,8 +12,8 @@ import {
 import worker, {
 	LOOK_HOSTS,
 	LOOK_MODEL,
-	TRANSCRIBE_HOLD,
 	TRANSCRIBE_MODEL,
+	TRANSCRIBE_PER_SECOND,
 	chat,
 	look,
 	search,
@@ -412,20 +412,44 @@ it("answers a look at a screenshot with the pinned vision model, and returns its
 	expect(sent).toHaveLength(2);
 });
 
+// An Ogg Opus file of these packets, up to 200 a page. A packet of [0x48] plays 20 ms and one of [0x1b, 2] plays 120.
+function ogg(
+	packets: number[][],
+	{ time = 0n, flags = 0, tail = [] as number[], version = 1 } = {},
+): string {
+	const text = (s: string) => s.split("").map((c) => c.charCodeAt(0));
+	const page = (list: number[][], flag: number) => {
+		const head = new Uint8Array(27 + list.length);
+		head.set([...text("OggS"), 0, flag]);
+		new DataView(head.buffer).setBigInt64(6, time, true);
+		head.set([list.length, ...list.map((p) => p.length)], 26);
+		return [...head, ...list.flat()];
+	};
+	const out = [
+		...page([[...text("OpusHead"), version, 1, 0, 0, 0x80, 0x3e, 0, 0, 0, 0, 0]], 2),
+		...page([[...text("OpusTags"), 0, 0, 0, 0, 0, 0, 0, 0]], 0),
+	];
+	for (let i = 0; i < packets.length; i += 200) out.push(...page(packets.slice(i, i + 200), flags));
+	return btoa([...out, ...tail].map((c) => String.fromCharCode(c)).join(""));
+}
+const quiet = (seconds: number) => Array<number[]>(seconds * 50).fill([0x48]);
+
 it("writes out a call with the pinned speech model, charges its real cost, and traces and logs none of it", async () => {
 	const t = await token();
 	const held: number[] = [];
+	const caps: number[] = [];
 	const charged: number[] = [];
 	const meter: Meter = {
-		allow: async (_key, _cap, amount) => {
+		allow: async (_key, cap, amount) => {
 			held.push(amount);
+			caps.push(cap);
 			return { ok: true, hold: { id: "h", day: "d" } };
 		},
 		charge: async (_key, _hold, amount) => {
 			charged.push(amount);
 		},
 	};
-	const hear = async (body: unknown, bearer = t, m = meter) => {
+	const hear = async (body: unknown, bearer = t, m = meter, e = env) => {
 		const waits: Promise<unknown>[] = [];
 		const r = await transcribe(
 			new Request("https://api.test/v1/transcribe", {
@@ -433,7 +457,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 				headers: { Authorization: `Bearer ${bearer}`, "X-Mitten-Version": "0.0.2" },
 				body: JSON.stringify(body),
 			}),
-			env,
+			e,
 			{ waitUntil: (p) => waits.push(p) },
 			m,
 		);
@@ -441,7 +465,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 		return { status: r.status, json: (await r.json()) as any };
 	};
 	const logged = vi.spyOn(console, "log");
-	const audio = "AAAAGGZ0eXBNNEEg";
+	const audio = ogg(quiet(2));
 	const w = (word: string, start: number, end: number, speaker: number) => ({
 		word,
 		start,
@@ -459,7 +483,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 		],
 		usage: { seconds: 2, cost: 0.004 },
 	};
-	const ok = await hear({ audio, format: "m4a", terms: ["Aisha [Lakeview]", " "], model: "x" });
+	const ok = await hear({ audio, format: "ogg", terms: ["Aisha [Lakeview]", " "], model: "x" });
 	expect(ok.status).toBe(200);
 	expect(ok.json).toEqual({
 		language: "en",
@@ -471,7 +495,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 	});
 	expect(sent[0].body).toEqual({
 		model: TRANSCRIBE_MODEL,
-		input_audio: { data: audio, format: "m4a" },
+		input_audio: { data: audio, format: "ogg" },
 		response_format: "verbose_json",
 		diarize: true,
 		keyterms: ["Aisha Lakeview"],
@@ -482,32 +506,62 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 			options: { elevenlabs: { num_speakers: 2, tag_audio_events: false } },
 		},
 	});
-	expect(held).toEqual([TRANSCRIBE_HOLD, TRANSCRIBE_HOLD]);
-	expect(charged).toEqual([0.004, 0.004]);
+	expect(held).toEqual(Array(3).fill(2 * TRANSCRIBE_PER_SECOND));
+	// The install's day, then the calls' own part of everyone's, then everyone's.
+	expect(caps).toEqual([env.DAILY_CAP_USD, env.CALLS_DAILY_USD, env.GLOBAL_DAILY_USD].map(Number));
+	expect(charged).toEqual(Array(3).fill(0.004));
 	expect(traced).toHaveLength(0);
 	const lines = JSON.stringify(logged.mock.calls);
 	expect(lines).toContain("transcribe");
 	for (const secret of ["Saturday", "Perfect", "Aisha", audio]) expect(lines).not.toContain(secret);
-	expect((await hear({ audio, format: "m4a" }, "nonsense")).json.error.code).toBe("bad_token");
-	for (const format of ["amr", undefined])
+	expect((await hear({ audio, format: "ogg" }, "nonsense")).json.error.code).toBe("bad_token");
+	for (const format of ["m4a", undefined])
 		expect((await hear({ audio, format })).json.error.code).toBe("bad_format");
 	for (const bad of [
-		{ format: "m4a" },
-		{ audio: "not base64!", format: "m4a" },
-		{ audio, format: "m4a", terms: "Aisha" },
+		{ format: "ogg" },
+		{ audio: "not base64!", format: "ogg" },
+		{ audio, format: "ogg", terms: "Aisha" },
 	])
 		expect((await hear(bad)).status).toBe(400);
-	const mb = 1024 * 1024;
-	expect((await hear({ audio: "A".repeat(8 * mb), format: "m4a" })).status).toBe(413);
+	expect((await hear({ audio: "A".repeat(4 * 1024 * 1024), format: "ogg" })).status).toBe(413);
 	const full: Meter = {
 		...meter,
-		allow: async () => ({ ok: false, spent: 1, resetsAt: new Date().toISOString() }),
+		allow: async (_key, cap) => ({ ok: false, spent: cap, resetsAt: new Date().toISOString() }),
 	};
-	expect((await hear({ audio, format: "m4a" }, t, full)).json.error.code).toBe("daily_limit");
+	expect((await hear({ audio, format: "ogg" }, t, full)).json.error.code).toBe("daily_limit");
+	const callsAt = (part: number): Meter => ({
+		...meter,
+		allow: async (key, cap, amount) =>
+			key === "calls"
+				? { ok: false, spent: cap * part, resetsAt: new Date().toISOString() }
+				: meter.allow(key, cap, amount),
+	});
+	expect((await hear({ audio, format: "ogg" }, t, callsAt(1))).json.error.code).toBe("calls_limit");
+	// Money only held is back once those calls end, so the phone must not take it for the day's limit.
+	const soon = await hear({ audio, format: "ogg" }, t, callsAt(0.99));
+	expect([soon.status, soon.json.error.code, soon.json.error.resets_at]).toEqual([
+		429,
+		"busy",
+		undefined,
+	]);
+	// What is held is the whole length, however small the file and whatever its pages say.
+	const hour = Array<number[]>(30_000).fill([0x1b, 2]);
+	for (const [sound, code] of [
+		[ogg(hour), "too_long"],
+		[ogg(quiet(1), { time: 48_000n * 3600n }), "too_long"],
+		[ogg(quiet(1), { time: -(48_000n * 3600n) }), "bad_audio"],
+		[ogg(quiet(1), { flags: 1 }), "bad_audio"],
+		[ogg([[0x48, 0x4f, 0x67, 0x67, 0x53, 0]]), "bad_audio"],
+		[ogg(quiet(1), { tail: [0] }), "bad_audio"],
+		[ogg(Array<number[]>(50).fill([0x48, ...Array<number>(250).fill(1)])), "bad_audio"],
+		[ogg(quiet(1), { version: 16 }), "bad_audio"],
+		["AAAAGGZ0eXBNNEEg", "bad_audio"],
+	] as const)
+		expect((await hear({ audio: sound, format: "ogg" })).json.error.code).toBe(code);
 	expect(sent).toHaveLength(1);
 	held.length = 0;
-	expect((await hear({ audio: "A".repeat(7.9 * mb), format: "m4a" })).status).toBe(200);
-	expect(held).toEqual(Array(2).fill(5 * TRANSCRIBE_HOLD));
+	expect((await hear({ audio: ogg(quiet(600)), format: "ogg" })).status).toBe(200);
+	expect(held).toEqual(Array(3).fill(600 * TRANSCRIBE_PER_SECOND));
 	// Refused by the service, a call costs nothing, and its own 401 never looks like the install's token failing.
 	charged.length = 0;
 	for (const [no, status, code] of [
@@ -517,14 +571,21 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 		[504, 504, "too_slow"],
 	] as const) {
 		refuse = [no];
-		const r = await hear({ audio, format: "m4a" });
+		const r = await hear({ audio, format: "ogg" });
 		expect([r.status, r.json.error.code]).toEqual([status, code]);
 	}
-	expect(charged).toEqual(Array(8).fill(0));
+	expect(charged).toEqual(Array(12).fill(0));
+	// Why it refused is logged on dev only, since it can repeat a contact's name.
+	for (const BUILD of ["prod", "dev"]) {
+		logged.mockClear();
+		refuse = [404];
+		await hear({ audio, format: "ogg" }, t, meter, { ...env, BUILD } as typeof env);
+		expect(JSON.stringify(logged.mock.calls).includes("No endpoints found")).toBe(BUILD === "dev");
+	}
 	// A name the service refuses costs the name, not the call. It may count more words in one than its spaces show.
 	refuse = [400];
 	const names = ["Lucía Anne-Marie de la Cruz-Santos", "प्रिया नायर", "+55 11 98765-4321"];
-	expect((await hear({ audio, format: "m4a", terms: names })).status).toBe(200);
+	expect((await hear({ audio, format: "ogg", terms: names })).status).toBe(200);
 	expect(sent.at(-2)?.body.keyterms).toEqual([
 		"Lucía Anne-Marie de la",
 		"प्रिया नायर",
@@ -532,11 +593,55 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 	]);
 	expect(sent.at(-1)?.body.keyterms).toBeUndefined();
 	heard = { text: "", usage: { seconds: 3, cost: 0.0002 } };
-	expect((await hear({ audio, format: "m4a" })).json).toEqual({ seconds: 3, segments: [] });
+	expect((await hear({ audio, format: "ogg" })).json).toEqual({ seconds: 3, segments: [] });
 	heard = { text: "Hello.", usage: { cost: 0.0002 } };
-	expect((await hear({ audio, format: "m4a" })).json.error.code).toBe("transcribe_failed");
+	expect((await hear({ audio, format: "ogg" })).json.error.code).toBe("transcribe_failed");
+	const unsure = [
+		{ word: "Hi", start: 0, end: 1, speaker_label: "a" },
+		{ word: "Mei", start: 1, end: 2 },
+		{ word: "Hello", start: 2, end: 3, speaker_label: "b" },
+	];
+	expect(turns({ text: "Hi Mei Hello", words: unsure }).map((x) => [x.speaker, x.text])).toEqual([
+		[0, "Hi Mei"],
+		[1, "Hello"],
+	]);
 	const kenji = [w("土曜", 0, 1, 0), w("の", 1, 1.2, 0), w("十一時", 1.2, 2, 0), w("OK", 2, 3, 0)];
 	expect(turns({ text: "土曜の十一時 OK", words: kenji })[0].text).toBe("土曜の十一時 OK");
+});
+
+it("turns a call away while too much sound is already waiting, and takes it once that is done", async () => {
+	const t = await token();
+	// Each body is 3.5 MB, so five fit in the 20 MB that may wait at once.
+	const body = JSON.stringify({ audio: ogg(quiet(2)), format: "ogg" }).padEnd(3_500_000);
+	heard = { text: "" };
+	let answer!: () => void;
+	const open = new Promise<void>((ok) => (answer = ok));
+	const meter: Meter = {
+		allow: async () => {
+			await open;
+			return { ok: true, hold: { id: "h", day: "d" } };
+		},
+		charge: async () => {},
+	};
+	const hear = () =>
+		transcribe(
+			new Request("https://api.test/v1/transcribe", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${t}` },
+				body,
+			}),
+			env,
+			{ waitUntil: () => {} },
+			meter,
+		);
+	const calls = Array.from({ length: 7 }, hear);
+	const refused = await Promise.race(calls);
+	expect(refused.status).toBe(429);
+	expect(((await refused.json()) as any).error.code).toBe("busy");
+	answer();
+	const all = (await Promise.all(calls)).filter((r) => r.status === 200);
+	expect(all).toHaveLength(5);
+	expect((await hear()).status).toBe(200);
 });
 
 it("counts a hold nobody settled as spent, once", async () => {

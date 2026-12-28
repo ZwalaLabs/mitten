@@ -14,7 +14,7 @@ class CallNotesTest {
 
     private fun call(me: Set<Int>?, speakers: List<Int> = listOf(4, 1, 4)) = Call(
         "c", "file", null, "p", 60_000, 0, 1,
-        listOf(CallPart(0, listOf("I saw the two bedroom flat", "I'll send you the floor plan", "And I'll pay the deposit on Monday").mapIndexed { i, t -> Said(0, 0, speakers[i], t) })), me, answer,
+        listOf("I saw the two bedroom flat", "I'll send you the floor plan", "And I'll pay the deposit on Monday").mapIndexed { i, t -> Said(0, 0, speakers[i], t) }, me, answer,
     )
 
     @Test
