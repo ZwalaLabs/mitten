@@ -6,14 +6,14 @@ metadata:
   covers: chats, send a message, read messages, send a photo, calls, export a chat
   rom: any
   verified-on: Oppo A5 2020, ColorOS 7.1, WhatsApp Business 2.26.49.78
-  version: 12
+  version: 13
 ---
 
 ## Fast paths
 
 - A person: `phone chat whatsapp "Mei Lin" "On my way"` opens her chat with the text typed, unsent; then `phone tap "Send"` alone (not in a `phone do`), under the sending rules.
 - A call: `phone call "Mei Lin" --app WhatsApp` (`--video` if asked), then the dialog's "Voice call"; if her chat opens instead, its call button, "Voice call", "Call".
-- A voice note is the user's: open the chat, `phone highlight "Voice message" --say "hold this and talk, then let go to send"`. Never tap it.
+- A voice note is the user's: open the chat, `phone highlight "Voice message" --hold --say "hold this, talk, let go to send"`. Never tap it.
 - Their own chat ("myself"): not `phone chat`; `phone open --fresh WhatsApp`, `phone do 'tap N' 'type "Message" "…"'` (N: the "… (You)" row), then "Send" under the sending rules.
 - A group, anyone `phone chat` can't open, or an unlisted own chat: `phone open --fresh WhatsApp`, tap its row, or tap "Search…", type the name by the box's number (not in a `phone do`) and tap its row; then `phone type "Message" "…"`.
 

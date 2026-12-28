@@ -185,8 +185,9 @@ object PhoneCommand {
             }
             // A wait for the user's step with that element boxed, so the box can't outlive the wait.
             "highlight" -> args.indexOf(SAY).let { i ->
-                val a = if (i < 0) args else args.take(i) + args.drop(i + 2)
-                route("/turn", "text" to (if (i < 0) a.drop(2).joinToString(" ") else args.getOrNull(i + 1).orEmpty()), "sel" to a.getOrElse(1) { "" })
+                val a = (if (i < 0) args else args.take(i) + args.drop(i + 2)).filter { it != HOLD }
+                val step = listOf("text" to (if (i < 0) a.drop(2).joinToString(" ") else args.getOrNull(i + 1).orEmpty()), "sel" to a.getOrElse(1) { "" })
+                Call.Route("/turn", if (HOLD in args) step + ("hold" to "1") else step)
             }
             else -> Call.Help()
         }
@@ -247,6 +248,7 @@ object PhoneCommand {
 
     // --say, anywhere after the verb: read the answer aloud. On a save it is the user's request, kept with the rule or schedule.
     private const val SAY = "--say"
+    private const val HOLD = "--hold"
 
     private fun said(words: List<String>) = if (SAY in words) listOf("say" to "1") else emptyList()
 
@@ -407,7 +409,7 @@ phone wait "STEP"       hand the user a step only they may do (sign in, a captch
 phone highlight T --say "STEP"   phone wait for a step that is one tap on this screen: a box and STEP point at T (a target as in phone tap)
                         on top of the app, to show someone where to tap; it goes on by itself once they tap it, and prints
                         continue with the new screen. STEP is a few words, what it looks like but never where it is: "tap the three dots"; T must be on the screen now;
-                        a field to type in and something to press and hold work too: it goes on once they pause or let go
+                        a field to type in works too, and goes on once they pause; for a press and hold add --hold, and it goes on once they let go
 phone fail "why"        end the task as not done: what went wrong and what the user can do about it
 phone done --say "answer"   end the task with this answer, all of it read aloud, when the user asked to hear it"""
 

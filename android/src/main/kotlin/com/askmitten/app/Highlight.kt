@@ -32,8 +32,8 @@ import kotlin.math.sin
 
 // A box around the one thing the user is asked to tap, with a few words beside it, for as long as the run waits for them.
 class Highlight(private val svc: MittenService, private val say: String, private val touched: (Long) -> Unit, private val where: () -> Aimed?) {
-    // menu: the bounds of the pop-up or dialog the target is in, if it is in one.
-    data class Aimed(val at: Rect, val menu: Rect?)
+    // menu: the bounds of the pop-up or dialog the target is in, if it is in one. keys: the top of a keyboard below the target.
+    data class Aimed(val at: Rect, val menu: Rect?, val keys: Int? = null)
 
     // label: where the words go. from and to: the arrow's ends, when it has one.
     data class Spot(val label: Keys.Box, val from: Pair<Int, Int>? = null, val to: Pair<Int, Int>? = null)
@@ -231,7 +231,7 @@ class Highlight(private val svc: MittenService, private val say: String, private
 
         private fun tone(name: String) = Look.TONES.getValue(name).let { if (Look.wanted(svc)) it.dark else it.light }
 
-        private fun room(): Keys.Box {
+        private fun room(keys: Int?): Keys.Box {
             val i = if (android.os.Build.VERSION.SDK_INT >= 30) {
                 wm.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                     .let { Rect(it.left, it.top, it.right, it.bottom) }
@@ -242,7 +242,7 @@ class Highlight(private val svc: MittenService, private val say: String, private
             val m = dp(Space.s8)
             // The Oppo reports smaller bars than it draws, so the top and bottom keep at least a bar's usual height clear.
             val bar = dp(Space.s24)
-            return Keys.Box(i.left + m, maxOf(i.top, bar) + m, width - i.right - m, height - maxOf(i.bottom, bar) - m)
+            return Keys.Box(i.left + m, maxOf(i.top, bar) + m, width - i.right - m, minOf(height - maxOf(i.bottom, bar), keys ?: height) - m)
         }
 
         private fun wrapped(max: Int): StaticLayout {
@@ -261,7 +261,7 @@ class Highlight(private val svc: MittenService, private val say: String, private
         override fun onDraw(c: Canvas) {
             words = null
             main.post { cover() }
-            val (r, menu) = target ?: return
+            val (r, menu, keys) = target ?: return
             // The window may not start at the screen's corner, and the target's bounds are the screen's.
             getLocationOnScreen(at)
             val stroke = dp(3f)
@@ -274,7 +274,7 @@ class Highlight(private val svc: MittenService, private val say: String, private
             val round = dp(Radius.r12).toFloat()
             twice(c, stroke) { drawRoundRect(shape, round, round, line) }
 
-            val room = room()
+            val room = room(keys?.minus(at[1]))
             val padX = dp(Space.s16)
             val padY = dp(Space.s12)
             val text = wrapped((minOf(room.right - room.left, dp(340f)) - 2 * padX).coerceAtLeast(1))

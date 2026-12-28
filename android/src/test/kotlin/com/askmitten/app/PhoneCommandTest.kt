@@ -217,6 +217,8 @@ class PhoneCommandTest {
         val more = Call.Route("/turn", listOf("text" to "tap the three dots", "sel" to "More options"))
         for (c in listOf("\"More options\" --say \"tap the three dots\"", "--say \"tap the three dots\" \"More options\"", "\"More options\" \"tap the three dots\"")) assertEquals(more, route("phone highlight $c"))
         assertEquals(Call.Route("/turn", listOf("text" to "", "sel" to "3")), route("phone highlight 3"))
+        val held = Call.Route("/turn", listOf("text" to "hold this", "sel" to "3", "hold" to "1"))
+        for (c in listOf("3 --hold --say \"hold this\"", "--hold 3 --say \"hold this\"", "3 --say \"hold this\" --hold")) assertEquals(held, route("phone highlight $c"))
         assertEquals(Call.Route("/turn", listOf("text" to "", "sel" to "")), route("phone highlight"))
         assertEquals(Call.Help(), PhoneCommand.parse("phone help"))
         assertEquals(Call.Help("once"), PhoneCommand.parse("phone help once"))
