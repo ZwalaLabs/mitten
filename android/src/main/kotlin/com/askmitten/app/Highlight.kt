@@ -16,6 +16,7 @@ import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
@@ -47,7 +48,7 @@ class Highlight(private val svc: MittenService, private val say: String, private
 
         // Below the target, else above, else on the roomier side; null when w by h fits nowhere in room without covering it. The
         // arrow is for a target under `small` both ways, or one so near an edge that the words can't sit centred on it. With a menu
-        // the words go outside it, beside it first: on it they would cover another item, and a tap on them would land there.
+        // the words go outside it, beside it first: on it they would cover another item.
         fun place(target: Keys.Box, w: Int, h: Int, room: Keys.Box, near: Int, far: Int, small: Int, inset: Int, menu: Keys.Box? = null): Spot? {
             if (w > room.right - room.left || h > room.bottom - room.top) return null
             val cx = (target.left + target.right) / 2
@@ -88,6 +89,15 @@ class Highlight(private val svc: MittenService, private val say: String, private
     private val bell = Semaphore(0)
     private val view = Sheet(svc)
 
+    // Takes the touches on the words, which the sheet lets through and the app would take for whatever it has under them. It is
+    // added last, so it lies over the sheet, which then hears nothing of them either.
+    private val shield = object : View(svc) {
+        override fun onTouchEvent(e: MotionEvent) = true
+    }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+
+    // Without SPLIT_TOUCH a thumb resting on the words would take every other finger's touch too.
+    private val over = params("mitten highlight words", 1, WindowManager.LayoutParams.FLAG_SPLIT_TOUCH).apply { gravity = Gravity.TOP or Gravity.LEFT }
+
     @Volatile
     private var on = true
 
@@ -97,17 +107,11 @@ class Highlight(private val svc: MittenService, private val say: String, private
     fun start() {
         main.post {
             if (!on) return@post
-            val p = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-                PixelFormat.TRANSLUCENT,
-            )
-            p.title = "mitten highlight"
-            if (android.os.Build.VERSION.SDK_INT >= 28) p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            if (android.os.Build.VERSION.SDK_INT >= 30) p.fitInsetsTypes = 0
-            runCatching { wm.addView(view, p) }.onFailure { android.util.Log.w("mitten", "highlight: not added: $it") }
+            val p = params("mitten highlight", WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
+            runCatching {
+                wm.addView(view, p)
+                wm.addView(shield, over)
+            }.onFailure { android.util.Log.w("mitten", "highlight: not added: $it") }
         }
         // Shown only where two looks in a row agree, so it is gone while its target moves.
         thread(name = "mitten-highlight", isDaemon = true) {
@@ -131,6 +135,36 @@ class Highlight(private val svc: MittenService, private val say: String, private
         }
     }
 
+    // Android 12+ blocks touches that pass through another app's overlay unless it is a trusted type, which an accessibility
+    // overlay is; as any other type the sheet would stop the tap it asks for.
+    private fun params(name: String, size: Int, flags: Int) = WindowManager.LayoutParams(
+        size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or flags,
+        PixelFormat.TRANSLUCENT,
+    ).apply {
+        title = name
+        if (android.os.Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        if (android.os.Build.VERSION.SDK_INT >= 30) fitInsetsTypes = 0
+    }
+
+    // Puts the shield where the words were last drawn, and lets every touch through while there are none.
+    private fun cover() {
+        if (!on) return
+        val r = view.words
+        val off = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val flags = if (r == null) over.flags or off else over.flags and off.inv()
+        if (flags == over.flags && (r == null || r == Rect(over.x, over.y, over.x + over.width, over.y + over.height))) return
+        over.flags = flags
+        if (r != null) {
+            over.x = r.left
+            over.y = r.top
+            over.width = r.width()
+            over.height = r.height()
+        }
+        runCatching { wm.updateViewLayout(shield, over) }
+    }
+
     // Something on the screen changed, so it looks again now rather than at the next tick.
     fun look() = bell.release()
 
@@ -146,7 +180,7 @@ class Highlight(private val svc: MittenService, private val say: String, private
         val gone = CountDownLatch(1)
         val off = Runnable {
             WorkingTab.clearOf(emptyList())
-            if (view.isAttachedToWindow || view.parent != null) runCatching { wm.removeViewImmediate(view) }
+            for (v in listOf(shield, view)) if (v.isAttachedToWindow || v.parent != null) runCatching { wm.removeViewImmediate(v) }
             gone.countDown()
         }
         if (Looper.myLooper() == Looper.getMainLooper()) off.run()
@@ -158,6 +192,10 @@ class Highlight(private val svc: MittenService, private val say: String, private
 
     private inner class Sheet(ctx: Context) : View(ctx) {
         private var target: Aimed? = null
+
+        // Where on the screen the words are drawn, if they are.
+        var words: Rect? = null
+            private set
         private var hiddenAt = 0L
         private val at = IntArray(2)
         private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -208,7 +246,7 @@ class Highlight(private val svc: MittenService, private val say: String, private
             return Keys.Box(i.left + m, maxOf(i.top, bar) + m, width - i.right - m, height - maxOf(i.bottom, bar) - m)
         }
 
-        private fun words(max: Int): StaticLayout {
+        private fun wrapped(max: Int): StaticLayout {
             ink.typeface = Look.font(context, Weight.strong)
             ink.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, Type.text16.size, resources.displayMetrics)
             ink.color = tone("ink")
@@ -219,6 +257,8 @@ class Highlight(private val svc: MittenService, private val say: String, private
         }
 
         override fun onDraw(c: Canvas) {
+            words = null
+            main.post { cover() }
             val (r, menu) = target ?: return
             // The window may not start at the screen's corner, and the target's bounds are the screen's.
             getLocationOnScreen(at)
@@ -235,13 +275,15 @@ class Highlight(private val svc: MittenService, private val say: String, private
             val room = room()
             val padX = dp(Space.s16)
             val padY = dp(Space.s12)
-            val text = words((minOf(room.right - room.left, dp(300f)) - 2 * padX).coerceAtLeast(1))
+            val text = wrapped((minOf(room.right - room.left, dp(300f)) - 2 * padX).coerceAtLeast(1))
             fun placed(m: Keys.Box?) = place(box, text.width + 2 * padX, text.height + 2 * padY, room, dp(Space.s8), dp(40f), dp(72f), dp(20f), m)
             val around = menu?.let { Keys.Box(minOf(it.left - at[0], box.left), minOf(it.top - at[1], box.top), maxOf(it.right - at[0], box.right), maxOf(it.bottom - at[1], box.bottom)) }
             val spot = around?.let { placed(it) } ?: placed(null) ?: return
             if (spot.from != null && spot.to != null) twice(c, stroke) { arrow(this, spot.from, spot.to) }
             val l = spot.label
-            WorkingTab.clearOf(listOf(r, Rect(l.left + at[0], l.top + at[1], l.right + at[0], l.bottom + at[1])))
+            val said = Rect(l.left + at[0], l.top + at[1], l.right + at[0], l.bottom + at[1])
+            words = said
+            WorkingTab.clearOf(listOf(r, said))
             val bubble = RectF(l.left.toFloat(), l.top.toFloat(), l.right.toFloat(), l.bottom.toFloat())
             fill.color = tone("peach")
             fill.setShadowLayer(dp(4f).toFloat(), 0f, dp(1f).toFloat(), 0x33000000)

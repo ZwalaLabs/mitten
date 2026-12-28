@@ -1130,7 +1130,8 @@ class MittenService : AccessibilityService() {
     // left. With no answer it ends as the hand-back did before there was a wait: "Your turn: …" with the app to reopen.
     // sel: what on the screen the step is a tap on, boxed while the run waits (`phone highlight`).
     private fun yourTurn(raw: String, run: Int, sel: String? = null): String {
-        var step = clip(raw.trim().lineSequence().firstOrNull().orEmpty().replace(Regex("\\s+"), " ").trim().removePrefix("Your turn:").removePrefix("your turn:").trim().trimEnd('.', '!'), MAX_TURN)
+        // A code is masked before a cut can leave half of it.
+        var step = clip(Agent.mask(raw).trim().lineSequence().firstOrNull().orEmpty().replace(Regex("\\s+"), " ").trim().removePrefix("Your turn:").removePrefix("your turn:").trim().trimEnd('.', '!'), MAX_TURN)
         if (sel != null) {
             typingHold()?.let { return it }
             if (!moveSheet()) return TYPING
@@ -1141,7 +1142,7 @@ class MittenService : AccessibilityService() {
                 blocked(nodes[i])?.let { return it }
                 val dm = realMetrics()
                 if (nowAt(nodes[i])?.let { it.width().toLong() * it.height() > dm.widthPixels.toLong() * dm.heightPixels / 2 } != false) return "error: [${i + 1}] fills most of the screen; highlight the one thing to tap"
-                if (step.isEmpty()) step = texts[i].let { if (it.isEmpty()) "tap here" else "tap \u201c${clip(it, MAX_CALLEE)}\u201d" }
+                if (step.isEmpty()) step = texts[i].let { if (it.isEmpty()) "tap here" else "tap \u201c${clip(Agent.mask(it), MAX_CALLEE)}\u201d" }
                 aim = Aim(nodes[i])
             }
         }
