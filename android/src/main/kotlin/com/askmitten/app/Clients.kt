@@ -49,44 +49,52 @@ object Clients {
         }
     }
 
-    // The streams are already open, so the sender's short-lived grant no longer matters. Closes them.
-    fun receive(context: Context, shared: List<Pair<String, InputStream>>) {
+    // Each stream comes with the names it was shared under, and is already open, so the sender's short-lived grant no longer matters. Closes them.
+    fun receive(context: Context, shared: List<Pair<List<String>, InputStream>>) {
         val ctx = context.applicationContext
         io.execute {
             runCatching {
-                val reads = shared.map { (title, s) -> s.use { read(ctx, title, it) } }
-                when (val r = reads.firstOrNull { it is ChatExport.Read.Chat } ?: reads.firstOrNull { it != ChatExport.Read.NotAChat }) {
+                val reads = ArrayList<ChatExport.Read>()
+                var broken: Throwable? = null
+                for ((titles, s) in shared) {
+                    runCatching { read(ctx, titles, s) }.onSuccess { reads += it }.onFailure { broken = it }
+                    if (reads.lastOrNull() is ChatExport.Read.Chat) break
+                }
+                val r = reads.firstOrNull { it is ChatExport.Read.Chat } ?: reads.firstOrNull { it != ChatExport.Read.NotAChat } ?: broken?.let { throw it }
+                if (r !is ChatExport.Read.Chat) Log.i("mitten", "shared chat turned down: ${r?.javaClass?.simpleName ?: "no chat in it"}")
+                when (r) {
                     is ChatExport.Read.Chat -> put(ctx, r)
                     ChatExport.Read.Group -> Agent.pageNotice(ctx, null, "That's a group chat", "I only make pages for one person at a time. Export your chat with that person instead.")
-                    ChatExport.Read.Unsure -> Agent.pageNotice(ctx, null, "I couldn't tell who wrote what", "It may be a group, or a file that was renamed. Export your chat with one person straight from WhatsApp.")
+                    ChatExport.Read.Unsure -> Agent.pageNotice(ctx, null, "I couldn't tell who wrote what", "It may be a group, a renamed file, or a chat only one of you has written in. Export a chat with one person where you've both written.")
                     else -> Agent.pageNotice(ctx, null, "I found no chat in that", "In WhatsApp, open the person's chat, tap Export chat and pick me.")
                 }
             }.onFailure {
                 Log.w("mitten", "shared chat not kept: ${it.javaClass.simpleName}", it.takeIf { BuildConfig.DEBUG })
                 Agent.pageNotice(ctx, null, "I couldn't keep that chat", "The file may be too big, or your phone may be out of space. Export it again without media.")
             }
+            shared.forEach { (_, s) -> runCatching { s.close() } }
             main.post { Agent.onChange?.invoke() }
         }
     }
 
-    private fun read(ctx: Context, title: String, stream: InputStream): ChatExport.Read {
+    private fun read(ctx: Context, titles: List<String>, stream: InputStream): ChatExport.Read {
         val s = BufferedInputStream(stream)
         s.mark(2)
         val zip = s.read() == 'P'.code && s.read() == 'K'.code
         s.reset()
-        if (!zip) return parse(ctx, title, s)
+        if (!zip) return parse(ctx, titles, s)
         val z = ZipInputStream(s)
         var found: ChatExport.Read = ChatExport.Read.NotAChat
         while (found == ChatExport.Read.NotAChat) {
             val e = z.nextEntry ?: break
             val name = e.name.substringAfterLast('/')
             if (BuildConfig.DEBUG) Log.d("mitten", "shared zip holds: $name")
-            if (name.endsWith(".txt", ignoreCase = true)) found = parse(ctx, name, z)
+            if (name.endsWith(".txt", ignoreCase = true)) found = parse(ctx, listOf(name) + titles, z)
         }
         return found
     }
 
-    private fun parse(ctx: Context, title: String, s: InputStream): ChatExport.Read {
+    private fun parse(ctx: Context, titles: List<String>, s: InputStream): ChatExport.Read {
         val f = File.createTempFile("share", ".txt", ctx.cacheDir)
         try {
             f.outputStream().use { out ->
@@ -100,7 +108,7 @@ object Clients {
                     out.write(buf, 0, n)
                 }
             }
-            return ChatExport.read(f.readText(), title, Locale.getDefault())
+            return ChatExport.read(f.readText(), titles, Prefs.exportName(ctx), Locale.getDefault())
         } finally {
             f.delete()
         }
@@ -108,7 +116,9 @@ object Clients {
 
     // An export is the whole chat, so it replaces what was kept.
     private fun put(ctx: Context, chat: ChatExport.Read.Chat) {
-        val old = list(ctx).firstOrNull { it.name == chat.name }
+        // Until a client has written, a file named in another language names their page after the whole title.
+        val old = list(ctx).let { all -> all.firstOrNull { it.name == chat.name } ?: all.firstOrNull { it.theirs == null && it.name == chat.titled } }
+        chat.me?.let { Prefs.setExportName(ctx, it) }
         val id = old?.id ?: UUID.randomUUID().toString().take(8)
         val seen = if (old == null) emptySet() else lines(ctx, id).toSet()
         val last = chat.lines.last()

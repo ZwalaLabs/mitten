@@ -49,6 +49,13 @@ object Prefs {
 
     fun setAskFirst(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(ASK_FIRST, on).apply()
 
+    private const val EXPORT_NAME = "export_name"
+
+    // What WhatsApp calls the user in a shared chat, so a chat only they have written in isn't taken for the client's.
+    fun exportName(ctx: Context) = prefs(ctx).getString(EXPORT_NAME, null)
+
+    fun setExportName(ctx: Context, name: String) = prefs(ctx).edit().putString(EXPORT_NAME, name).apply()
+
     private const val USAGE = "usage_stats"
 
     fun usageStats(ctx: Context) = prefs(ctx).getBoolean(USAGE, true)

@@ -49,7 +49,7 @@ class PeopleScreen(app: MittenActivity) : PageScreen(app) {
                     maxLines = 2
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     // An Arabic name would otherwise sit against the time, away from the other names.
-                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                    gravity = Gravity.LEFT
                 }
             }
             contentDescription = "${p.name}. $line. $day"

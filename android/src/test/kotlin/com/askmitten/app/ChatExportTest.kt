@@ -10,8 +10,8 @@ class ChatExportTest {
     private val zone = ZoneId.of("Asia/Kolkata")
     private val india = Locale("en", "IN")
 
-    private fun read(text: String, title: String, locale: Locale) = ChatExport.read(text, title, locale, zone)
-    private fun chat(text: String, title: String, locale: Locale) = read(text, title, locale) as ChatExport.Read.Chat
+    private fun read(text: String, title: String, locale: Locale, me: String? = null) = ChatExport.read(text, listOf(title), me, locale, zone)
+    private fun chat(text: String, title: String, locale: Locale, me: String? = null) = read(text, title, locale, me) as ChatExport.Read.Chat
     private fun times(c: ChatExport.Read.Chat) = c.lines.map { LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it.at), zone).toString() }
     private fun sides(c: ChatExport.Read.Chat) = c.lines.map { if (it.mine) "me" else "them" }
 
@@ -59,13 +59,14 @@ class ChatExportTest {
 
     @Test
     fun anArabicEnglishChatWithDirectionMarksAndArabicDigits() {
-        val c = chat(
+        val text =
             """
             ٢٨${'\u200f'}/١٢${'\u200f'}/٢٠٢٦، ١٢:٠٥ ص - ${'\u200f'}ليلى حداد: مرحبا، كم سعر the blue sofa؟
             ٢٨${'\u200f'}/١٢${'\u200f'}/٢٠٢٦، ٦:٤٠ م - Kenji Watanabe: 1,200 AED، التوصيل مجاني
-            """.trimIndent(),
-            "محادثة واتساب مع ليلى حداد.txt", Locale("ar", "EG"),
-        )
+            """.trimIndent()
+        val c = chat(text, "محادثة واتساب مع ليلى حداد.txt", Locale("ar", "EG"))
+        assertEquals("Kenji Watanabe", c.me)
+        assertEquals(c, chat(text, "محادثة واتساب مع ليلى حداد.txt", Locale.US))
         assertEquals("ليلى حداد", c.name)
         assertEquals(listOf("2026-12-28T00:05", "2026-12-28T18:40"), times(c))
         assertEquals(listOf("them", "me"), sides(c))
@@ -91,6 +92,15 @@ class ChatExportTest {
         assertEquals("2026-12-29T18:40", one("29/12/2026 à 18:40", Locale.FRANCE))
         assertEquals("2026-12-29T18:40", one("29/12/26, 6:40 p. m.", Locale("es", "CO")))
         assertEquals("2026-12-29T18:40", one("2026/12/29 下午6:40", Locale.TAIWAN))
+        assertEquals("2026-12-29T18:40", one("29/12/26, 6:40 பிற்பகல்", india))
+        assertEquals("2026-12-29T18:40", one("29/12/26, 6:40 μ.μ.", india))
+        assertEquals("2026-12-29T06:40", one("2026-12-29 පෙ.ව. 6:40", Locale("si", "LK")))
+    }
+
+    @Test
+    fun yearFirstDaysOfOneAndTwoDigits() {
+        val text = "2026/12/9 下午6:40 - Mei Lin: 你好\n2026/12/10 上午9:00 - Kenji: 早\n2026/12/11 上午9:05 - Mei Lin: 好"
+        assertEquals(listOf("2026-12-09T18:40", "2026-12-10T09:00", "2026-12-11T09:05"), times(chat(text, "WhatsApp Chat with Mei Lin.txt", Locale.TAIWAN)))
     }
 
     @Test
@@ -106,8 +116,29 @@ class ChatExportTest {
         val two = "1/12/26, 10:00 - Aisha Khan: hi\n1/12/26, 10:01 - Khan: hello"
         assertEquals(ChatExport.Read.Unsure, read(two, "chat.txt", india))
         assertEquals(listOf("them", "me"), sides(chat(two, "WhatsApp Chat with Aisha Khan.txt", india)))
-        val unanswered = chat("1/12/26, 10:01 - Khan: the quote is ready", "WhatsApp Chat with Aisha Khan.txt", india)
+        val lone = "1/12/26, 10:00 - Arjun added you\n1/12/26, 10:01 - Arjun: who is coming on Friday?"
+        assertEquals(ChatExport.Read.Unsure, read(lone, "WhatsApp Chat with Site visit.txt", india))
+        assertEquals(ChatExport.Read.Unsure, read("1/12/26, 10:01 - Aisha Khan: is the flat still free?", "chat.txt", india))
+        val unanswered = chat("1/12/26, 10:01 - Khan: the quote is ready", "WhatsApp Chat with Aisha Khan.txt", india, me = "Khan")
         assertEquals("Aisha Khan" to listOf("me"), unanswered.name to sides(unanswered))
+        assertEquals(ChatExport.Read.Unsure, read("1/12/26, 10:01 - Khan: the quote is ready", "", india, me = "Khan"))
+    }
+
+    @Test
+    fun aFileNamedInAnotherLanguageKeepsItsTitleOnceTheClientAnswers() {
+        val title = "Chat de WhatsApp con Lucía Fernández.txt"
+        val mine = "1/12/26, 10:00 - Tomás: hola, le mando el precio"
+        val before = chat(mine, title, Locale("es", "MX"), me = "Tomás")
+        val after = chat("$mine\n1/12/26, 10:05 - Lucía Fernández: gracias", title, Locale("es", "MX"))
+        assertEquals("Lucía Fernández", after.name)
+        assertEquals(before.name, after.titled)
+    }
+
+    @Test
+    fun theNameOutsideTheZipHelpsWhenTheOneInsideSaysNothing() {
+        val text = "1/12/26, 10:00 - Aisha Khan: hi\n1/12/26, 10:01 - Kenji: hello"
+        val c = ChatExport.read(text, listOf("chat.txt", "WhatsApp Chat with Aisha Khan.zip"), null, india, zone) as ChatExport.Read.Chat
+        assertEquals("Aisha Khan" to listOf("them", "me"), c.name to sides(c))
     }
 
     @Test

@@ -8,19 +8,23 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Log
 import android.widget.Toast
+import kotlin.concurrent.thread
 
-// Where "Export chat" lands. It opens the files while it still may and closes at once: the agent can't work while a Mitten page is in front.
+// Where "Export chat" lands. It opens the files while it still may and closes: the agent can't work while a Mitten page is in front.
 class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val uris = streams().filter { it.scheme == "content" }
         if (BuildConfig.DEBUG) Log.d("mitten", "shared: ${intent.action} ${intent.type}, ${uris.size} streams, extras ${intent.extras?.keySet()?.joinToString()}")
         val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
-        Clients.receive(this, uris.mapNotNull { u ->
-            runCatching { contentResolver.openInputStream(u) }.onFailure { Log.w("mitten", "a shared file didn't open: $it") }.getOrNull()?.let { (name(u) ?: subject.orEmpty()) to it }
-        })
         Toast.makeText(applicationContext, "on it. i'll tell you when the page is ready.", Toast.LENGTH_SHORT).show()
-        finish()
+        // Off the main thread: 300 photos shared with a chat take seconds to open. Finishing ends the grant, so it waits for them.
+        thread {
+            Clients.receive(this, uris.mapNotNull { u ->
+                runCatching { contentResolver.openInputStream(u) }.onFailure { Log.w("mitten", "a shared file didn't open: $it") }.getOrNull()?.let { listOfNotNull(name(u), subject) to it }
+            })
+            runOnUiThread { finish() }
+        }
     }
 
     @Suppress("DEPRECATION")

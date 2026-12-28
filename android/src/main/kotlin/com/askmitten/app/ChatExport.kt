@@ -17,9 +17,10 @@ data class ChatLine(val at: Long, val mine: Boolean, val text: String, val mark:
 // counts on English words except the markers; a marker in another language stays as the text WhatsApp wrote.
 object ChatExport {
     sealed class Read {
-        data class Chat(val name: String, val lines: List<ChatLine>) : Read()
+        // titled: the name the file alone gives. me: the user's own name, known only once the other person has written too.
+        data class Chat(val name: String, val titled: String, val me: String?, val lines: List<ChatLine>) : Read()
         object Group : Read()
-        // Two people, neither of them the one the file is named after: guessing could swap the sides.
+        // Nobody the file is named after, and not the user alone either: guessing could swap the sides.
         object Unsure : Read()
         object NotAChat : Read()
     }
@@ -38,41 +39,46 @@ object ChatExport {
     private val HEADER = Regex("""(\p{Nd}{1,4})([./-]) ?(\p{Nd}{1,2})\2 ?(\p{Nd}{1,4})([^\p{Nd}]{1,16})(\p{Nd}{1,2})[.:](\p{Nd}{2})([^\p{Nd}:\-–]{0,16}) [-–] (.*)""")
     private val TITLE = Regex("WhatsApp Chat (?:with|-) (.+)", RegexOption.IGNORE_CASE)
     private val FILE = Regex("""(.+\.\w{2,5}) \(file attached\)""")
+    private val FILLER = Regex("""[\p{Z}\p{P}\p{C}]""")
+    // WhatsApp's language can differ from the phone's. Read only when the phone's own words don't fit: it takes 3 to 4 seconds on an old phone.
+    private val CLOCKS by lazy { Locale.getISOLanguages().flatMap { clock(Locale(it)).toList() }.toMap() }
     private const val EDITED = "<This message was edited>"
     private val DELETED = setOf("This message was deleted", "You deleted this message")
 
-    fun read(text: String, title: String, locale: Locale, zone: ZoneId = ZoneId.systemDefault()): Read {
+    // titles: every name the file came with, best first. me: the user's name in an earlier chat.
+    fun read(text: String, titles: List<String>, me: String?, locale: Locale, zone: ZoneId = ZoneId.systemDefault()): Read {
         val raw = split(text, locale)
-        val named = title.replace(MARKS, "").replace(Regex("(?i)\\.(txt|zip)$"), "").replace(Regex(" ?\\(\\d+\\)$"), "").trim()
-        val name = TITLE.matchEntire(named)?.groupValues?.get(1)
+        val named = titles.map { it.replace(MARKS, "").replace(Regex("(?i)\\.(txt|zip)$"), "").replace(Regex(" ?\\(\\d+\\)$"), "").trim() }.filter { it.isNotEmpty() }
+        val name = named.firstNotNullOfOrNull { TITLE.matchEntire(it)?.groupValues?.get(1) }
+        val titled = name ?: named.firstOrNull().orEmpty()
         val people = raw.mapNotNull { it.who }.distinct()
         if (people.isEmpty()) return Read.NotAChat
         // "Arjun created group “Site visit”", in any language: only a group's own lines put its name in quotes.
-        val made = Regex("[\"“”„«「]" + Regex.escape(name ?: named) + "[\"“”»」]")
+        val made = Regex("[\"“”„«「]" + Regex.escape(titled) + "[\"“”»」]")
         if (people.size > 2 || raw.any { it.who == null && made.containsMatchIn(it.text) }) return Read.Group
-        val them = people.filter { if (name != null) same(it, name) else Contacts.fits(it, named) }.maxByOrNull { it.length }
-        if (them == null && people.size == 2) return Read.Unsure
+        val them = people.filter { if (name != null) same(it, name) else named.any { n -> Contacts.fits(it, n) } }.maxByOrNull { it.length }
+        if (them == null && (me == null || people.singleOrNull() != me || titled.isEmpty())) return Read.Unsure
         val monthFirst = monthFirst(raw.map { it.stamp }, locale)
         val lines = raw.mapNotNull { r ->
             val who = r.who ?: return@mapNotNull null
             val at = r.stamp.date(monthFirst)?.atTime(r.stamp.time)?.atZone(zone)?.toInstant()?.toEpochMilli() ?: return@mapNotNull null
             line(at, who != them, r.text.toString().trim())
         }
-        return if (lines.isEmpty()) Read.NotAChat else Read.Chat(them ?: name ?: named, lines)
+        return if (lines.isEmpty()) Read.NotAChat else Read.Chat(them ?: titled, titled, if (them != null) (people - them).singleOrNull() else me, lines)
     }
 
     // A file name can't hold every character a contact's name can, so punctuation doesn't count.
     private fun same(a: String, b: String) = a == b || a.filter { it.isLetterOrDigit() }.let { it.isNotEmpty() && it.equals(b.filter { c -> c.isLetterOrDigit() }, ignoreCase = true) }
 
     private fun split(text: String, locale: Locale): List<Raw> {
-        val halves = DateFormatSymbols.getInstance(locale).amPmStrings.map(::half)
+        val clock = clock(locale)
         val out = ArrayList<Raw>()
         var shape: String? = null
         text.replace(MARKS, "").lineSequence().forEach { l ->
             val m = HEADER.matchEntire(l.replace('\u202f', ' ').replace('\u00a0', ' '))
-            val stamp = m?.let { stamp(it, halves) }
+            val stamp = m?.let { stamp(it, clock) }
             // One export writes every header the same way, so a line that only looks like one ("29.12. 18:00 - site visit") is part of a message.
-            val s = m?.groupValues?.let { g -> "${g[2]} ${g[1].length == 4} ${g[4].length} ${g[5].first()} ${g[8].isBlank()}" }
+            val s = m?.groupValues?.let { g -> "${g[2]} ${if (g[1].length == 4) 0 else g[4].length} ${g[5].first()} ${g[8].isBlank()}" }
             if (stamp == null || s != (shape ?: s)) {
                 out.lastOrNull()?.text?.append('\n')?.append(l)
                 return@forEach
@@ -86,19 +92,19 @@ object ChatExport {
         return out
     }
 
-    private fun stamp(m: MatchResult, halves: List<String>): Stamp? {
+    private fun stamp(m: MatchResult, clock: Map<String, Boolean>): Stamp? {
         val g = m.groupValues
         // Chinese, Japanese and Korean write the half of the day before the time.
-        val said = listOf(half(g[5]), half(g[8]))
-        val am = said.any { it.startsWith("am") || it == halves[0] }
-        val pm = said.any { it.startsWith("pm") || it == halves[1] }
+        val pm = listOf(half(g[5]), half(g[8])).filter { it.isNotEmpty() }.firstNotNullOfOrNull { clock[it] ?: if (it.startsWith("am")) false else if (it.startsWith("pm")) true else CLOCKS[it] }
         val h = g[6].toInt()
-        val hour = if (pm && h < 12) h + 12 else if (am && h == 12) 0 else h
+        val hour = if (pm == true && h < 12) h + 12 else if (pm == false && h == 12) 0 else h
         val time = runCatching { LocalTime.of(hour, g[7].toInt()) }.getOrNull() ?: return null
         return Stamp(g[1].toInt(), g[3].toInt(), g[4].toInt(), g[1].length == 4, time)
     }
 
-    private fun half(s: String) = s.lowercase().filter { it.isLetter() }
+    private fun half(s: String) = s.lowercase().replace(FILLER, "")
+
+    private fun clock(l: Locale) = DateFormatSymbols.getInstance(l).amPmStrings.let { mapOf(half(it[0]) to false, half(it[1]) to true) }
 
     // The phone's own order, unless the file reads better the other way: a month above 12, or days that run backwards, count against an order.
     private fun monthFirst(stamps: List<Stamp>, locale: Locale): Boolean {
