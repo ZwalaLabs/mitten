@@ -1511,6 +1511,7 @@ object Agent {
         else post(
             ctx, ID_RESULT, CHANNEL_RUN, heading, result, ongoing = false,
             actions = retryAction(ctx, if (retry) again else null, ID_RESULT) + listOfNotNull(back) + hush, tap = back?.second, autoCancel = true,
+            client = Clients.arrival?.takeIf { it.run == logId }?.client,
         )
         if (keep) origin?.let { o ->
             val now = SystemClock.elapsedRealtime()
@@ -2171,7 +2172,8 @@ object Agent {
     fun dropClient(ctx: Context, client: String, note: Pair<String, String>?) {
         val there = manager(ctx).activeNotifications
         there.filter { it.notification.extras.getString(EXTRA_CLIENT) == client }.forEach { cancel(ctx, it.id) }
-        if (there.any { it.id == ID_PENDING }) pendingNotice(ctx, note, quiet = true)
+        val old = there.firstOrNull { it.id == ID_PENDING }?.notification?.extras ?: return
+        if (listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT).map { old.getCharSequence(it)?.toString() } != listOf(note?.first, note?.second)) pendingNotice(ctx, note, quiet = true)
     }
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)

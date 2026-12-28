@@ -104,7 +104,9 @@ object Clients {
     private val main = Handler(Looper.getMainLooper())
     private var cache: List<Client>? = null
     // Pages deleted since Mitten started, and when: a chat that came in before that can still be waiting to be read.
-    private val gone = ArrayList<Pair<Client, Long>>()
+    private val gone = ArrayList<Gone>()
+
+    private class Gone(val name: String, val contact: Long?, val at: Long)
 
     // How the last shared chat went, and the run it came in during: that run can't see Mitten's own pages, so it asks here.
     // said: null until the chat is read, which waits for a call that is being written out.
@@ -171,7 +173,7 @@ object Clients {
             val p = find(ctx, id) ?: return@execute
             runCatching {
                 save(ctx, list(ctx) - p)
-                gone += p to at
+                if (!p.sample) gone += Gone(p.name, p.contact, at)
                 listOf("client-$id.json", "client-$id.json.tmp").forEach { File(ctx.filesDir, it).delete() }
                 // A copy stays here when Mitten is killed while reading a chat.
                 ctx.cacheDir.listFiles { f -> f.name.startsWith(COPY) }.orEmpty().forEach { it.delete() }
@@ -299,8 +301,8 @@ object Clients {
         val ids = saved.map { it.id }.distinct()
         val who = (Contacts.pick(ctx, called) as? Contacts.Pick.One)?.n?.takeIf { ids.size < 2 && it.id > 0 && (Contacts.isNumber(called) || it.name.trim().equals(called, ignoreCase = true)) }
         val contact = who?.id ?: ids.singleOrNull()
-        if (gone.any { (p, at) -> at > came && (p.name == chat.name || contact != null && p.contact == contact) })
-            return tell(null, "I made no page from that chat", "You deleted that person's page while the chat was waiting to be read. Share it again if you want a new one.")
+        if (gone.any { it.at > came && (it.name == chat.name || contact != null && it.contact == contact) })
+            return tell(null, "I made no page from that chat", "You deleted that person's page while the chat was waiting to be read.")
         val old = page(ctx, chat, contact, saved)
         chat.me?.let { Prefs.setExportName(ctx, it) }
         val id = old?.id ?: newId()
