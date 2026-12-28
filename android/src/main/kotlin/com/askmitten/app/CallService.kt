@@ -81,7 +81,7 @@ class CallService : Service() {
         private fun found(call: Call?) = when {
             call?.answer == null -> "i've kept what was said, but couldn't look for what's pending."
             !CallNotes.found(call) -> "i've kept what was said, and found nothing pending."
-            call.me == null -> "which one is you? tap to tell me, so i know what's pending."
+            CallNotes.asks(call) -> "which one is you? tap to tell me, so i know what's pending."
             else -> "i've kept what was said and looked for what's pending."
         }
 
