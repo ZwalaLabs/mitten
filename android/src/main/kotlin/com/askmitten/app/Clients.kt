@@ -94,6 +94,9 @@ object Clients {
     var arrival: Arrival? = null
         private set
 
+    // Told once, so a second client in the same run waits for its own chat. By identity: that one may have come in meanwhile.
+    fun told(a: Arrival) = synchronized(this) { if (arrival === a) arrival = null }
+
     fun list(ctx: Context): List<Client> = synchronized(this) { load(ctx) }
 
     fun find(ctx: Context, id: String) = list(ctx).firstOrNull { it.id == id }

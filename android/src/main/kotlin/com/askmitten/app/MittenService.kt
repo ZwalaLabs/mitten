@@ -1203,7 +1203,7 @@ class MittenService : AccessibilityService() {
                         "if it didn't, hand it to them once more or say so and finish.\n" + out
                 }
                 a.startsWith("no answer") -> {
-                    Agent.handBack(this, "Your turn: $step. I stopped waiting after ${seconds / 60} minutes, so ask me again once it's done.", run, app)
+                    Agent.handBack(this, "Your turn: ${late ?: step}. I stopped waiting after ${seconds / 60} minutes, so ask me again once it's done.", run, app)
                     return "error: the user didn't tap Continue in time, so the task has ended with this screen left for them. Send no more commands."
                 }
                 a.startsWith("stopped") -> return STOPPED
@@ -1879,21 +1879,22 @@ class MittenService : AccessibilityService() {
         return flatten(root).firstOrNull { it.isClickable && it.isVisibleToUser && ownRow(it) }
     }
 
+    // The rows move while the people load; a view that came to stand for someone else no longer reads as Mitten's.
+    private fun pickShareRow(): Boolean {
+        val row = shareRow() ?: return false
+        Thread.sleep(POLL_MS)
+        if (Agent.halted() || !row.refresh() || !ownRow(row)) return false
+        injected()
+        return row.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
     // A tap on any other row sends the chat to someone at once, so the model never picks one here.
     private fun tapShareRow(): Boolean {
         for (i in 0..SHARE_LIST_SWIPES) {
             val until = SystemClock.elapsedRealtime() + if (i == 0) TARGET_WAIT_MS else SETTLE_MS
             do {
                 if (Agent.halted()) return false
-                val row = shareRow()
-                // The rows move while the people load; a view that came to stand for someone else no longer reads as Mitten's.
-                if (row != null) {
-                    Thread.sleep(POLL_MS)
-                    if (row.refresh() && ownRow(row)) {
-                        injected()
-                        if (row.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                    }
-                }
+                if (pickShareRow()) return true
                 Thread.sleep(POLL_MS)
             } while (SystemClock.elapsedRealtime() < until)
             if (i < SHARE_LIST_SWIPES) swipe("up")
@@ -1921,13 +1922,14 @@ class MittenService : AccessibilityService() {
                 var picked = false
                 // Not on the screen, so there is nothing to point at; it is looked for again as they scroll, and picked once it shows.
                 val turn = if (row != null) yourTurn("tap $me", run, on = row) { shared() != null }
-                    else yourTurn("scroll to find $me. It gets picked for you. Not there? Tap Stop", run) {
-                        if (!picked) picked = shareRow()?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    else yourTurn("scroll to find $me. It gets picked for you. Not there? Tap Stop", run, late = "tap $me in the share list") {
+                        if (!picked) picked = pickShareRow()
                         picked || shared() != null
                     }
                 if (!turn.startsWith("continue:")) return turn
-                // With Do Not Disturb on, Mitten's sheet covers the list until Continue.
-                wait(SHARE_LIST_MS) { shared() != null || !listed() }
+                // With Do Not Disturb on, Mitten's sheet covers the list until Continue, so nothing was picked before it.
+                if (!picked && shared() == null && listed()) tapShareRow()
+                wait(ROW_GONE_MS) { shared() != null || !listed() }
             }
             wait(SHARED_MS) { shared() != null }
         }
@@ -1937,13 +1939,21 @@ class MittenService : AccessibilityService() {
         val id = got?.client
         if (id != null) wait(by - SystemClock.elapsedRealtime()) { Clients.find(this, id)?.unread != true || ClientNotes.failure(id) != null }
         if (Agent.halted()) return STOPPED
-        if (got == null) return "error: no chat has reached Mitten in this task\n" + freshScreen()
+        if (got == null) {
+            // Left open, any row but Mitten's would send the chat to someone.
+            if (listed()) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                wait(ROW_GONE_MS) { !listed() }
+            }
+            return "error: no chat has reached Mitten in this task" + if (listed()) "" else "\n" + freshScreen()
+        }
         if (got.said == null) return "done: Mitten has the chat but is still busy with something else, such as a call. A notification will say when the page is ready. Reply now in one sentence with only this"
+        Clients.told(got)
         val p = id?.let { Clients.find(this, it) } ?: return "error: no page was made: ${got.said}"
         val filled = if (p.unread) ClientNotes.failure(p.id) ?: "Still looking for what's pending."
             else "Pending: ${p.pending.size}. To follow up: ${p.followUp.size}."
         startActivity(OpenActivity.intent(this, p.id))
-        return "done: ${got.said} $filled The user is looking at the page now. It is Mitten's own, so you can't read it, and any other command takes it off their screen. Reply now in one sentence with only this, nothing from the chat and no \"Your turn\""
+        return "done: ${got.said} $filled The user is looking at the page now. It is Mitten's own, so you can't read it, and any other command takes it off their screen. If the task names another client, set that one up now; else reply in one sentence with only this, nothing from the chat and no \"Your turn\""
     }
 
     // Whether someone wrote after the user's last message, without opening the chat; "can't tell" sends the agent to phone chat.
