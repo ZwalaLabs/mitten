@@ -575,8 +575,8 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 		},
 	});
 	expect(held).toEqual(Array(6).fill(2 * TRANSCRIBE_PER_SECOND));
-	// The install's day, then the calls' own part of it, of its network's and of everyone's, then the last two's whole day.
-	expect(caps).toEqual([1, 0.5, 4, 10, 20, 50]);
+	// The install's day and its network's, then the calls' part of the install's, the network's and everyone's, then everyone's day.
+	expect(caps).toEqual([1, 20, 0.5, 4, 10, 50]);
 	expect(charged).toEqual(Array(6).fill(0.004));
 	expect(traced).toHaveLength(0);
 	const lines = JSON.stringify(logged.mock.calls);
@@ -767,11 +767,16 @@ function world(name: string, vars: Record<string, string>) {
 	const someone = async (ip: string) => ({ t: (await mint(env.TOKEN_SECRET)).token, ip });
 	const turn = (who: { t: string; ip: string }, session_id: string) =>
 		send(chat, who, { messages: [{ role: "user", content: "hi" }], session_id });
-	return Object.assign(w, { send, someone, turn });
+	return Object.assign(w, { at, send, someone, turn });
 }
 
 it("gives one network a share of the day, and tells its installs apart from everyone else's", async () => {
-	const w = world("network", { GLOBAL_DAILY_USD: "0.1", NETWORK_SHARE: "0.3" });
+	const w = world("network", {
+		GLOBAL_DAILY_USD: "0.2",
+		NETWORK_SHARE: "0.3",
+		NETWORK_SHARE_V6: "0.15",
+		FINISH_ROOM: "2",
+	});
 	cost = 0.02;
 	const same = ["2001:db8:1:2::1", "2001:db8:1:2:ffff::9"];
 	const [aisha, kenji] = [await w.someone(same[0]), await w.someone(same[1])];
@@ -780,6 +785,16 @@ it("gives one network a share of the day, and tells its installs apart from ever
 	// $0.04 of the network's $0.03: a new install there gets nothing, one on another network does.
 	expect(await w.turn(await w.someone(same[0]), "x")).toBe("global_limit/network_limit");
 	expect(await w.turn(await w.someone("2001:db8:1:3::1"), "x")).toBe("ok");
+	// A started run goes on to the network's top, $0.06, and no further.
+	expect(await w.turn(aisha, "a")).toBe("ok");
+	expect(await w.turn(aisha, "a")).toBe("global_limit/network_limit");
+	// An IPv4 address has a larger share: $0.06 to start in.
+	for (const run of ["1", "2", "3"])
+		expect(await w.turn(await w.someone("192.0.2.1"), run)).toBe("ok");
+	expect(await w.turn(await w.someone("192.0.2.1"), "4")).toBe("global_limit/network_limit");
+	await runInDurableObject(w.at("global"), async (_, state) => {
+		expect(state.storage.kv.get("day")).toMatchObject({ runs: [] });
+	});
 	expect(await networkHash("s", "n", "2026-12-28")).not.toBe(
 		await networkHash("s", "n", "2026-12-29"),
 	);

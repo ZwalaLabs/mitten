@@ -90,7 +90,9 @@ export class MeterObject extends DurableObject {
 		const id = crypto.randomUUID();
 		d.holds[id] = [amount, now];
 		this.save(d);
-		return { ok: true, hold: { id, day: d.day, run: run?.id }, started };
+		// Only the install's own meter needs the ids of its runs; everyone's and a network's keep just the money.
+		const own = run?.started === undefined ? run?.id : undefined;
+		return { ok: true, hold: { id, day: d.day, run: own }, started };
 	}
 
 	// A hold taken before midnight UTC went with its day, so only the cost lands on today. A run has started once a turn of it

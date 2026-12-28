@@ -163,7 +163,9 @@ async function admit(
 	const mine = num(env.DAILY_CAP_USD, 1);
 	const all = num(env.GLOBAL_DAILY_USD, 20);
 	const calls = num(env.CALLS_DAILY_USD, 5);
-	const share = num(env.NETWORK_SHARE, 0.4);
+	const share = req.headers.get("CF-Connecting-IP")?.includes(":")
+		? num(env.NETWORK_SHARE_V6, 0.1)
+		: num(env.NETWORK_SHARE, 0.4);
 	const room = num(env.FINISH_ROOM, 1.1);
 	const rows: [string, number, number, keyof typeof LIMITS][] = [
 		[id, mine, mine * INSTALL_ROOM, "daily_limit"],
@@ -172,7 +174,7 @@ async function admit(
 	];
 	if (kind === "call")
 		rows.splice(
-			1,
+			2,
 			0,
 			[`calls:${id}`, num(env.CALLS_CAP_USD, 0.5), 0, "your_calls_limit"],
 			[`calls:${net}`, calls * share, 0, "network_calls_limit"],
@@ -187,7 +189,7 @@ async function admit(
 			kind === "call" ? undefined : { id: kind.run, top, started },
 		);
 		if (!v.ok) {
-			log({ at: "limit", limit, busy: v.busy, spent: v.spent });
+			log({ at: "limit", install: await idHash(id), limit, busy: v.busy, spent: v.spent });
 			return v.busy ? busy() : limited(limit, v.resetsAt);
 		}
 		holds.push([key, v.hold]);
