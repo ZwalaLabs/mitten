@@ -129,7 +129,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         if (key == drawn) return items.forEach { it.draw() }
         drawn = key
         body.removeAllViews()
-        title(p.name, if (p.sample) "a sample, not a real person. i filled this page from a made-up chat." else if (p.upTo > 0) "from your chat up to ${at(c, p.upTo)}." + (if (aged) "\nthings may have changed since." else "") else if (theirs.isNotEmpty()) "from your calls." else null)
+        title(p.name, if (p.sample) "a sample. i made up this person and their chat." else if (p.upTo > 0) "from your chat up to ${at(c, p.upTo)}." + (if (aged) "\nthings may have changed since." else "") else if (theirs.isNotEmpty()) "from your calls." else null)
         if (aged) body.addView(c.button("get the latest chat", Btn.QUIET, small = true) {
             val task = "add a client: ${Clients.plain(p.name)}"
             app.startActivity(AskActivity.retry(app, Agent.Retry(task, task, null, interactive = true)))
