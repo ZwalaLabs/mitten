@@ -8,7 +8,7 @@ import java.util.TreeMap
 object Chat {
     // The -1017 suffix matters: without it OpenRouter serves the older 0910 snapshot.
     const val MODEL = "deepseek/deepseek-v4.1-flash-1017"
-    // Reads a client's chat or call. On six invented chats, five times each, it found 123 of 125 open items, and MODEL with a prompt of its own 98 for a tenth of the price.
+    // Reads a client's chat or call. On six invented chats, five times each, it found 124 of 125 open items, and MODEL with a prompt of its own 98 for a tenth of the price.
     const val NOTES_MODEL = "google/gemini-3.8-flash"
     const val MAX_TOKENS = 1024
     private const val THINKING_TOKENS = 1024

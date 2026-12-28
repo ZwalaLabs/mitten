@@ -38,7 +38,7 @@ object ClientNotes {
         Answer with these lines only, each starting with the number of the message it comes from:
         number | wants | the main thing the client came to this seller for, not an extra they asked for later, from the client's message that describes it best | quote
         number | budget | what the client said they can pay in all | quote
-        number | price | the newest full price the seller gave for it, with what was added to it since, never a deposit or an invoice | quote
+        number | price | the amount of the newest full price the seller gave for it, with what was added to it since, never a deposit or an invoice | quote
         number | promised | something the writer said they will do, send, pay or tell later, not what is already done | also | what came of it | closed by | quote
         number | asked | something the writer asked for or asked about | also | what came of it | closed by | quote
         A promise is about the writer's own doing. A message that reminds the reader of theirs, like "you said you'd send the photos" or "you promised me a discount", is asked, never promised, whoever wrote it.
@@ -49,7 +49,7 @@ object ClientNotes {
         14 | asked | the delivery address | none | "will tell you" at 17, never told | open | where should it go
         8 | promised | send the measurements | 7 | measurements given at 11 | 11 | I'll measure it tonight
 
-        The third part says it in 3 to 8 plain English words; when part of it has come, name only the part still missing. quote is 3 to 10 words in a row copied from that one message, letter for letter, in its own language and spelling.
+        The third part says it in 3 to 8 plain English words; when part of it has come, name only the part still missing. An amount in digits stays in digits, "20 mil" is 20 thousand, and one in words becomes English words, "veinte mil" is twenty thousand. quote is 3 to 10 words in a row copied from that one message, letter for letter, in its own language and spelling.
         One line for each thing. also: the numbers of all the other messages about the same thing, before or after: the question behind the promise, the reminder, the "I'll ask". Those get no line of their own. When one asked and the other promised it, the line is the promise.
         what came of it: read all the messages after it, to the end, and say in up to 12 words what was really sent, paid, done, told or answered, with the message number.
         closed by: the number of the later message that settles all of it: sent, received, paid, done, told, answered, agreed or dropped. "ok", "will do", "later", "no rush", "I'll check", one of two things sent, or a message about something else does not settle it: then write open. Kind words nobody waits for, like "I'll tell my friends", get no line.
