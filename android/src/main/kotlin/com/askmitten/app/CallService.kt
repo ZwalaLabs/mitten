@@ -70,7 +70,7 @@ class CallService : Service() {
             // Nobody asked about a call that holds nothing.
             if (auto && trouble == Calls.EMPTY) return
             call?.takeIf { it.client == null }?.let {
-                return Agent.notifyUser(ctx, notice(r), "Whose call is this?", "I've written it out. Tap to pick the client.", emptyList(), tap = Agent.pageTap(ctx, notice(r), MittenActivity.openCall(ctx, it.id)))
+                return Agent.notifyUser(ctx, notice(r), "Whose call is this?", "I've written it out. Tap to pick the client.", emptyList(), tap = Agent.pageTap(ctx, notice(r), OpenActivity.intent(ctx, call = it.id)))
             }
             val with = r.who?.let { " with $it" }.orEmpty()
             val done = if (trouble == null) "Call written out" else "Couldn't write out the call"
@@ -78,7 +78,7 @@ class CallService : Service() {
             val again = if (trouble == null || trouble in Calls.FINAL || !auto) emptyList()
                 else listOf("Try again" to PendingIntent.getForegroundService(ctx, 0, intent(ctx, r, true).putExtra(EXTRA_AGAIN, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             Agent.notifyUser(ctx, notice(r), if (trouble == null) "Call$with written out" else "Couldn't write out the call$with", sentences(trouble ?: found(call)), again, shown = done,
-                tap = Agent.pageTap(ctx, notice(r), MittenActivity.openClient(ctx, call?.client ?: r.who?.let { Clients.of(ctx, it) }?.id)))
+                tap = Agent.pageTap(ctx, notice(r), OpenActivity.intent(ctx, call?.client ?: r.who?.let { Clients.of(ctx, it) }?.id)))
         }
 
         private fun found(call: Call?) = when {

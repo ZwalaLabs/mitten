@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- ic_person is black, so this stays light in the dark theme. -->
+    <background>
+        <color android:color="#F7F3EC" />
+    </background>
+    <foreground>
+        <inset
+            android:drawable="@drawable/ic_person"
+            android:inset="33%" />
+    </foreground>
+</adaptive-icon>

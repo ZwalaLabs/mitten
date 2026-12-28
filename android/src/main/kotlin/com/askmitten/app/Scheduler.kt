@@ -73,11 +73,12 @@ object Scheduler {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.S || ctx.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
     // What stops a schedule from working on this phone, checked before the user is asked to save one.
-    fun blocker(ctx: Context): String? {
+    fun blocker(ctx: Context, task: String): String? {
         if (!ctx.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) {
             return "error: notifications for Mitten are off, so a one-time task or routine couldn't show its Stop button; ask the user to allow them, then try again"
         }
-        if (!exact(ctx)) {
+        // The note about what is pending can bear being some minutes late.
+        if (!exact(ctx) && !Schedules.isNote(task)) {
             runCatching {
                 ctx.startActivity(
                     Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -162,6 +163,7 @@ object Scheduler {
     @Synchronized
     fun start(context: Context, id: String, confirmed: Boolean = false) {
         val ctx = context.applicationContext
+        if (Schedules.load(ctx).any { it.id == id && it.note }) return tellPending(ctx, id)
         // Deleted while it waited: let whatever queued behind it go.
         val late = lateBy(ctx, id) ?: return drain(ctx)
         // A 7:00 order must not land at noon after the phone was off or busy, so a late schedule is reported, not run.
@@ -206,6 +208,13 @@ object Scheduler {
         }
         // This one waits (unlock, wake, countdown); the next in the queue gets its own decision now rather than after it.
         drain(ctx)
+    }
+
+    // Needs no screen, unlock or network, and is still worth reading late.
+    private fun tellPending(ctx: Context, id: String) {
+        val note = People(Clients.list(ctx)).note()
+        Agent.pendingNotice(ctx, note)
+        Schedules.finished(ctx, id, if (note == null) Wording.NOTHING else "Done", "")
     }
 
     private fun drain(ctx: Context) {

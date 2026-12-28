@@ -49,6 +49,12 @@ object Prefs {
 
     fun setAskFirst(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(ASK_FIRST, on).apply()
 
+    private const val TOLD_PENDING = "tell_pending_saved"
+
+    fun tellPendingSaved(ctx: Context) = prefs(ctx).getBoolean(TOLD_PENDING, false)
+
+    fun setTellPendingSaved(ctx: Context) = prefs(ctx).edit().putBoolean(TOLD_PENDING, true).apply()
+
     private const val EXPORT_NAME = "export_name"
 
     // What WhatsApp calls the user in a shared chat, so a chat only they have written in isn't taken for the client's.

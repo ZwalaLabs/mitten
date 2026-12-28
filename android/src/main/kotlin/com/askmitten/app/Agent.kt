@@ -53,6 +53,7 @@ object Agent {
     private const val ID_LOOK = 5
     private const val ID_SENDING = 12
     private const val ID_TURN = 13
+    private const val ID_PENDING = 15
     // Long enough to finish most steps undisturbed; three reminders in a five-minute hand-off.
     private const val TURN_REMIND_MS = 90_000L
     private const val TURN_SAID_MS = 10_000L
@@ -2110,7 +2111,7 @@ object Agent {
     // How a shared chat went: a tap opens the client's page, or the people list when there is none. The lock screen leaves the client's name out.
     fun pageNotice(ctx: Context, client: String?, title: String, text: String) {
         val nid = ID_PAGE_BASE + (client?.let { 1 + (it.hashCode() and 63) } ?: 0)
-        post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, nid, MittenActivity.openClient(ctx, client)), shown = if (client == null) title else "A client's page is ready")
+        post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, nid, OpenActivity.intent(ctx, client)), shown = if (client == null) title else "A client's page is ready")
     }
 
     fun pageTap(ctx: Context, nid: Int, page: Intent): PendingIntent =
@@ -2130,6 +2131,12 @@ object Agent {
             // Android otherwise holds this back for its first 10 seconds.
             .apply { if (android.os.Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
             .build()
+    }
+
+    // With nothing to say, an older note still in the shade goes too. The lock screen leaves the names out.
+    fun pendingNotice(ctx: Context, note: Pair<String, String>?) {
+        val (title, text) = note ?: return cancel(ctx, ID_PENDING)
+        post(ctx, ID_PENDING, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_PENDING, OpenActivity.intent(ctx)), shown = "Here's what's pending")
     }
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)

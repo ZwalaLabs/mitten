@@ -76,7 +76,8 @@ object Checks {
     fun problems(ctx: Context): List<Check> {
         val power = power(ctx).state == State.ON
         val rules = Rules.load(ctx).any { !it.paused }
-        val timed = Schedules.load(ctx).any { !it.paused }
+        val saved = Schedules.load(ctx).filter { !it.paused }
+        val timed = saved.isNotEmpty()
         return all(ctx).filter { ch ->
             ch.state == State.OFF && when (ch.id) {
                 Id.SCREEN, Id.ENGINE -> true
@@ -85,8 +86,8 @@ object Checks {
                 // Holding power opens the sheet already listening, which fails without the microphone.
                 Id.MIC -> power && Prefs.listenOnOpen(ctx)
                 Id.READ_NOTIFS -> rules
-                // Without it saved tasks can start late.
-                Id.EXACT -> timed
+                // Without it saved tasks can start late, which the note about what is pending can bear.
+                Id.EXACT -> saved.any { !it.note }
                 // A one-time task or routine shows its Stop button and the unlock notice as notifications.
                 Id.NOTIFS -> timed
                 // Only "Restricted": the usual battery optimisation still lets them start.

@@ -2115,7 +2115,7 @@ class MittenService : AccessibilityService() {
             is Schedules.Plan -> r
             else -> return r.toString()
         }
-        Scheduler.blocker(this)?.let { return it }
+        Scheduler.blocker(this, task)?.let { return it }
         // phone every still takes a "once …" spec, so the plan, not the verb, says which kind this is.
         val kind = if (Schedules.parse(plan.spec) is Schedules.When.Once) "one-time task" else "routine"
         val reply = p["reply"].orEmpty().trim()

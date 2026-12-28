@@ -23,6 +23,9 @@ object Wording {
     // Said when a task the user started shows no step yet, so the wait doesn't feel broken.
     const val ACK = "on it."
 
+    // How the note about what is pending ends when there is nothing to tell.
+    const val NOTHING = "Nothing"
+
     // Ends the question before a routine's first delete; the routine's later single deletes go without one (Schedules.deleteOk).
     const val ROUTINE_FIRST_DELETE = "this is the first time this routine deletes something, so i'm checking with you. after your yes, it deletes single items like this one without asking."
 
@@ -111,6 +114,7 @@ object Wording {
             Agent.TURN -> "your turn today" to Tone.EMBER
             "Stopped" -> listOfNotNull("stopped today", next).joinToString(" · ") to Tone.PLAIN
             "Skipped" -> listOfNotNull("skipped today", next).joinToString(" · ") to Tone.PLAIN
+            NOTHING -> listOfNotNull("nothing pending today", next).joinToString(" · ") to Tone.PLAIN
             else -> listOfNotNull("missed today", next).joinToString(" · ") to Tone.PLAIN
         }
     }

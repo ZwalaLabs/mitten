@@ -1,11 +1,13 @@
 package com.askmitten.app
 
 import android.app.NotificationManager
+import android.app.TimePickerDialog
 import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.format.DateFormat
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
@@ -14,6 +16,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.time.LocalTime
 
 sealed class SavedTaskRef {
     data class Schedule(val id: String) : SavedTaskRef()
@@ -94,7 +97,8 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
         shownRules = rules
         list.removeAllViews()
         if (schedules.isEmpty() && rules.isEmpty()) return empty()
-        if (!MittenService.running) {
+        val runs = rules.isNotEmpty() || schedules.any { !it.note }
+        if (runs && !MittenService.running) {
             list.addView(c.banner("i can't run anything until setup is fixed.", c.button("open settings", Btn.PRIMARY, small = true) { app.push(MittenActivity.Page.SETTINGS) }), lp { topMargin = c.dp(Space.s24) })
         }
         val (once, routines) = schedules.partition { it.once }
@@ -115,7 +119,7 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
             }
             rules.forEach { list.addView(rule(it), lp { bottomMargin = c.dp(Space.s12) }) }
         }
-        list.addView(c.note(if (Prefs.askFirst(c)) "orders, messages and payments still wait for your ok, every time."
+        if (runs) list.addView(c.note(if (Prefs.askFirst(c)) "orders, messages and payments still wait for your ok, every time."
         else "these act on their own. card, upi and wallet payments always wait for you."))
     }
 
@@ -278,7 +282,8 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
         }
     }
 
-    private fun facts(rows: List<Pair<String, View>>) {
+    // first: what a tap on the first row does.
+    private fun facts(rows: List<Pair<String, View>>, first: (() -> Unit)? = null) {
         body.addView(c.card().apply {
             setPadding(c.dp(Space.s16), c.dp(Space.s4), c.dp(Space.s16), c.dp(Space.s4))
             rows.forEachIndexed { i, (k, v) ->
@@ -287,6 +292,10 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
                     minimumHeight = c.dp(Size.touch)
                     addView(c.text(Type.text16, k, Look.soft), lp(0, WRAP_CONTENT, 1f))
                     addView(v, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = c.dp(Space.s16) })
+                    if (i == 0 && first != null) {
+                        setOnClickListener { first() }
+                        pressable()
+                    }
                 })
             }
         }, lp { topMargin = c.dp(Space.s24) })
@@ -308,8 +317,8 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
     }
 
     // kind is "task" for a one-time task, "routine" or "rule".
-    private fun end(task: String, kind: String, delete: () -> Unit) {
-        body.addView(c.note(if (kind == "task") "to change it, tell me. for example “make it 7 instead”." else "to change it, tell me. for example “move my milk order to 8”."))
+    private fun end(task: String, kind: String, told: Boolean = true, delete: () -> Unit) {
+        if (told) body.addView(c.note(if (kind == "task") "to change it, tell me. for example “make it 7 instead”." else "to change it, tell me. for example “move my milk order to 8”."))
         val gone = if (kind == "task") "“$task” won't happen. you can ask me again any time." else "“$task” won't run again. you can ask me to set it up again any time."
         body.addView(c.textButton("delete $kind", R.drawable.ic_trash) {
             app.confirm.show("delete this $kind?", gone, "yes, delete it") {
@@ -334,6 +343,7 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
             }
         } ?: "not yet"
         val on = "turned on" to switch(!s.paused, s.task) { Schedules.setPaused(c, s.id, !it) }
+        if (s.note) return note(s, value(last), on)
         val aloud = if (s.say && Features.SPEECH) listOf("answer" to value(Wording.ALOUD)) else emptyList()
         facts(if (s.once) listOf("when" to value(nextText(s)).also { next = it }) + aloud + on
         else listOf("next" to value(nextText(s)).also { next = it }, "last time" to value(last)) + aloud + on)
@@ -367,6 +377,17 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
             body.addView(c.group(listOf(r)))
         }
         end(s.task, if (s.once) "task" else "routine") { Schedules.remove(c, s.id) }
+    }
+
+    private fun note(s: Schedules.Schedule, last: View, on: Pair<String, View>) {
+        val at = Schedules.parse(s.spec)?.time ?: LocalTime.MIDNIGHT
+        val time = Wording.clockText(c, at)
+        facts(listOf("time" to value("$time\u00a0›").apply { contentDescription = time }, "last time" to last, on)) {
+            TimePickerDialog(c, { _, h, m -> Schedules.move(c, s.id, LocalTime.of(h, m)); refresh() }, at.hour, at.minute, DateFormat.is24HourFormat(c)).show()
+        }
+        body.addView(c.button("run now", Btn.PRIMARY, R.drawable.ic_play) { Scheduler.start(c, s.id) }, lp { topMargin = c.dp(Space.s16) })
+        body.addView(c.note("when there's nothing to tell, i stay quiet."))
+        end(s.task, "routine", told = false) { Schedules.remove(c, s.id) }
     }
 
     private fun rule(r: Rules.Rule) {

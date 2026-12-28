@@ -56,6 +56,16 @@ class People(private val all: List<Client>, calls: List<Call> = emptyList()) {
     // The last there was from either side, in the chat or on a call.
     fun heard(p: Client) = maxOf(p.upTo, calls(p).maxOfOrNull { it.began } ?: 0)
 
+    // The morning notification's title and text, or null when there is nothing to say.
+    fun note(): Pair<String, String>? {
+        val first = pending.ifEmpty { followUp }
+        if (first.isEmpty()) return null
+        val each = first.take(2).joinToString(" ") { p -> "${short(p)}: ${p.top?.what.orEmpty().trimEnd('.')}".let { if (it.last() in "?!؟") it else "$it." } }
+        val rest = if (pending.isEmpty() || followUp.isEmpty()) "" else "\nFollow up with ${names(followUp)}."
+        // The mark keeps "Layla: send the plan" in that order when the name is in Arabic.
+        return (if (pending.isEmpty()) "Follow up with " else "Pending with ") + names(first) to "\u200e$each$rest"
+    }
+
     fun names(some: List<Client>) = if (some.size > 2) "${some.size} people" else some.joinToString(" and ", transform = ::short)
 
     // "Mei", unless that is part of a number, a title like "Dr." or the first name of two clients.
@@ -223,6 +233,7 @@ object Clients {
             old?.notes?.map(::now), old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty().map { it.copy(note = now(it.note)) })
         write(ctx, "client-$id.json", JSONArray(lines.map(::json)))
         save(ctx, (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo })
+        Schedules.tellPending(ctx)
         if (client.notes == null || client.stale) ClientNotes.make(ctx, id, lines)
         val new = lines.size - kept.size
         Log.i("mitten", "client page kept: ${lines.size} messages, $new new, contact ${if (contact != null) "linked" else "not linked"}")

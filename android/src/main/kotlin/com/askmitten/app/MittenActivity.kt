@@ -52,6 +52,8 @@ class MittenActivity : Activity() {
         Look.use(this)
         super.onCreate(savedInstanceState)
         Runs.warm(this)
+        // A force stop drops the alarm, and with screen access off nothing else sets it again.
+        Scheduler.fire(this)
         edgeToEdge()
         host = FrameLayout(this)
         root = FrameLayout(this).apply {
