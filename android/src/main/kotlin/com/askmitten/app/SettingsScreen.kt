@@ -529,10 +529,13 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             "when you ask" to "$route while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
             "what we keep during the alpha" to kept,
             "your contacts" to "if you let me, i look up the person you name, like “text Kenji”, in the contacts on this phone. only the names and numbers that match go to the model with that task. i never send your whole list, and i don't change it.",
+            "chats you share with me" to "i keep the whole chat on this phone, without its photos and files, even if you later clear it in WhatsApp. it isn't backed up or copied to a new phone. to find what's pending, its latest messages, up to ${ClientNotes.RECENT}, go " +
+                (if (ep.ours) "through Mitten's server to an AI model" else "to an AI model through OpenRouter, with your own key") + " when you share the chat, and again when you ask me to look again." +
+                (if (ep.ours) " i ask the server to keep no record of them, whether “share usage stats” is on or off." else ""),
             "when you talk" to "your phone's voice typing turns your voice into words. on most phones that is Google's.",
             "“whenever…” rules" to "i read notifications from the app you chose, or from every app if you said any app. $whenever",
             "what stays here" to (if (inApp) "your one-time tasks, routines and rules, and your settings stay on this phone." else "your one-time tasks, routines and rules, your settings and the pairing with my engine stay on this phone.") +
-                " so do the things you asked me to remember, the chats you shared with me, and activity: what you asked, what i did and how it ended, for your last ${RunLog.MAX} tasks. clear it from the activity page." +
+                " so do the things you asked me to remember, and activity: what you asked, what i did and how it ended, for your last ${RunLog.MAX} tasks. clear it from the activity page." +
                 (if (inApp) "" else " my engine keeps short notes of the same tasks.") + " none of it is backed up or copied to a new phone.",
             "turning it off" to "turn off “see and tap the screen” and i can't read or touch anything. stop any task with stop. delete a one-time task, routine or rule from its page." +
                 when {

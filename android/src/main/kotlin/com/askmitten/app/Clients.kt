@@ -26,8 +26,10 @@ data class Client(
     val theirs: Long? = null,
     val mine: Long? = null,
     val last: ChatLine,
-    // Null until they are made from the messages kept now.
+    // Null until they are first made.
     val notes: List<ClientNote>? = null,
+    // Messages came in after the notes were made.
+    val stale: Boolean = false,
 )
 
 // The people whose chats were shared with Mitten: clients.json lists them, client-ID.json holds each one's messages.
@@ -59,7 +61,7 @@ object Clients {
     // current: false when a newer reading of the chat has started, whose notes these would overwrite.
     fun keep(ctx: Context, id: String, notes: List<ClientNote>?, current: () -> Boolean) = io.execute {
         if (!current()) return@execute
-        if (notes != null) runCatching { save(ctx, list(ctx).map { if (it.id == id) it.copy(notes = notes) else it }) }
+        if (notes != null) runCatching { save(ctx, list(ctx).map { if (it.id == id) it.copy(notes = notes, stale = false) else it }) }
             .onFailure { Log.w("mitten", "client notes not kept: ${it.javaClass.simpleName}") }
         main.post { Agent.onChange?.invoke() }
     }
@@ -142,10 +144,11 @@ object Clients {
         val last = lines.last()
         // An older export may still go by the number the client had no name for.
         val name = if (old != null && chat.lines.last().at < old.upTo) old.name else chat.name
-        val client = Client(id, name, contact, who?.number.orEmpty(), last.at, lines.lastOrNull { !it.mine }?.at, lines.lastOrNull { it.mine }?.at, last)
+        val client = Client(id, name, contact, who?.number.orEmpty(), last.at, lines.lastOrNull { !it.mine }?.at, lines.lastOrNull { it.mine }?.at, last,
+            old?.notes, old != null && (old.stale || old.notes != null && lines != kept))
         write(ctx, "client-$id.json", JSONArray(lines.map(::json)))
         save(ctx, (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo })
-        ClientNotes.make(ctx, id, lines)
+        if (client.notes == null || client.stale) ClientNotes.make(ctx, id, lines)
         val seen = kept.toSet()
         val new = lines.count { it !in seen }
         Log.i("mitten", "client page kept: ${lines.size} messages, $new new, contact ${if (contact != null) "linked" else "not linked"}")
@@ -206,6 +209,7 @@ object Clients {
         c.theirs?.let { put("theirs", it) }
         c.mine?.let { put("mine", it) }
         put("last", json(c.last))
+        put("stale", c.stale)
         c.notes?.let { l -> put("notes", JSONArray(l.map { JSONObject().put("kind", it.kind.name).put("what", it.what).put("quote", it.quote).put("line", json(it.line)) })) }
     }
 
@@ -213,6 +217,7 @@ object Clients {
         o.getString("id"), o.getString("name"), if (o.has("contact")) o.getLong("contact") else null, o.optString("number"), o.getLong("upTo"),
         if (o.has("theirs")) o.getLong("theirs") else null, if (o.has("mine")) o.getLong("mine") else null, line(o.getJSONObject("last")),
         o.optJSONArray("notes")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { ClientNote(NoteKind.valueOf(it.getString("kind")), it.getString("what"), it.getString("quote"), line(it.getJSONObject("line"))) } },
+        o.optBoolean("stale"),
     )
 
     private fun json(l: ChatLine) = JSONObject().apply {

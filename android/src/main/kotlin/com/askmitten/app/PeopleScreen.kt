@@ -102,12 +102,14 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
             body.addView(c.section(label))
             body.addView(c.group(rows))
         }
-        part("you owe", made[NoteKind.OWE].orEmpty().map { source(it.what, it) })
-        part("waiting on them", made[NoteKind.WAIT].orEmpty().map { source(it.what, it) })
+        part("pending", made[NoteKind.OWE].orEmpty().map { source(it.what, it) })
+        part("follow up", made[NoteKind.WAIT].orEmpty().map { source(it.what, it) })
+        val before = if (p.stale && !p.notes.isNullOrEmpty()) " what you see here is from before." else ""
         val said = when {
             working -> "looking for what's pending in your chat…"
-            failure != null -> failure
+            failure != null -> failure + before
             p.notes == null -> "i haven't looked for what's pending yet."
+            p.stale -> "i haven't looked through the newest messages yet.$before"
             NoteKind.OWE !in made && NoteKind.WAIT !in made -> "nothing pending in what i've seen."
             else -> null
         }

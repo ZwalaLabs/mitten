@@ -20,7 +20,7 @@ data class ClientNote(val kind: NoteKind, val what: String, val quote: String, v
 // What is pending with a client, read out of their chat by one model call.
 object ClientNotes {
     // At 300, a 328-message chat lost its opening lines, where the client said what they wanted and their budget.
-    private const val RECENT = 600
+    const val RECENT = 600
     private const val MAX_TEXT = 1000
     private const val MAX_PENDING = 8
     private const val MAX_TITLE = 80
@@ -127,7 +127,7 @@ object ClientNotes {
             // A figure nobody wrote never reaches the page: the client's own words take the title's place.
             val title = if (sent.containsAll(numbers(what, POINTS))) what else quote.takeIf { clear } ?: return@mapNotNull null
             if (holds(text, quote) && (clear || bare(quote).equals(bare(text), ignoreCase = true))) n to ClientNote(kind, title.take(MAX_TITLE), quote, l) else null
-        }.distinctBy { (n, note) -> Triple(n, note.kind, note.quote) }.sortedByDescending { it.first }.map { it.second }
+        }.distinct().sortedByDescending { it.first }.map { it.second }
         val pending = kept.filter { it.kind == NoteKind.OWE || it.kind == NoteKind.WAIT }
         if (pending.isEmpty() && open.any { it.word in PENDING }) return null
         return pending.take(MAX_PENDING) + FACTS.values.mapNotNull { k -> kept.firstOrNull { it.kind == k } }
