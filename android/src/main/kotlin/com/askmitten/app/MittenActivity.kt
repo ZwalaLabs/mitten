@@ -158,6 +158,7 @@ class MittenActivity : Activity() {
 
     // under: the page back leads to, when the way here skips it.
     fun push(page: Page, arg: Any? = null, under: Page? = null) {
+        if (stack.last().let { it.page == page && it.arg == arg }) return
         under?.let { stack.add(Entry(it)) }
         stack.add(Entry(page, arg))
         show(1)

@@ -64,7 +64,7 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
     }
 
     private fun row(p: Client, line: String, at: Long): View {
-        val day = day(RunRows.date(at))
+        val day = if (at > 0) day(RunRows.date(at)) else ""
         return c.groupRow(null, p.name, line, trailing = c.text(Type.text14, day, Look.soft)).apply {
             minimumHeight = c.dp(Size.touch + Space.s8)
             (getChildAt(0) as LinearLayout).let { words ->
