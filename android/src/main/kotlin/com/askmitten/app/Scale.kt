@@ -80,7 +80,8 @@ object Type {
 
     fun headline(chars: Int, lead: Boolean) = when {
         lead && chars <= 20 -> text48
-        chars <= 40 -> text36
+        // The sheet needs its height for the question under the title; a page can give its title three lines.
+        chars <= (if (lead) 40 else 50) -> text36
         else -> text24
     }
 

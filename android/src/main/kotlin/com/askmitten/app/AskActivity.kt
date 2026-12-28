@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -33,6 +34,7 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.EditorInfo
@@ -86,6 +88,8 @@ class AskActivity : Activity() {
     private lateinit var talkMic: View
     // At rest the sheet offers the mic, as home does; the field shows once the user picks the keyboard.
     private var typed = false
+    // The keyboard leaves too little room above it for the whole head.
+    private var cramped = false
     private lateinit var menu: View
     private lateinit var sheet: LinearLayout
     private lateinit var pane: FrameLayout
@@ -198,6 +202,16 @@ class AskActivity : Activity() {
         window.setGravity(Gravity.BOTTOM)
         setFinishOnTouchOutside(true)
         setContentView(build())
+        // The keyboard shrinks this window rather than covering it, so its inset reads 0; the visible frame has the room left.
+        window.decorView.viewTreeObserver.addOnGlobalLayoutListener {
+            val v = window.decorView
+            val now = Build.VERSION.SDK_INT >= 30 && v.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true &&
+                Rect().also(v::getWindowVisibleDisplayFrame).height() < dp(HEAD_ROOM)
+            if (now != cramped) {
+                cramped = now
+                render()
+            }
+        }
         sheets += this
         showResult = savedInstanceState?.getBoolean(STATE_RESULT) ?: (intent?.getBooleanExtra(EXTRA_RESULT, false) == true)
         wasRunning = savedInstanceState?.getBoolean(STATE_RUNNING) ?: Agent.running
@@ -907,8 +921,13 @@ class AskActivity : Activity() {
         }
         menu.visibility = if (resting) View.VISIBLE else View.GONE
         head.eye.isClickable = Agent.waiting
-        // With large text the question needs his room more than he does.
-        head.eye.visibility = if (approveVisible && large()) View.GONE else View.VISIBLE
+        // The question in large text, and the field over a small phone's keyboard, need his room more than he does.
+        val brief = cramped && !approveVisible
+        head.eye.visibility = if (brief || approveVisible && large()) View.GONE else View.VISIBLE
+        head.line.visibility = if (brief && state == "idle") View.GONE else View.VISIBLE
+        head.title.lead = !brief
+        // Without him the title starts beside the menu button, which reaches this far past the sheet's padding.
+        head.title.setPadding(0, 0, if (brief && resting) dp(Space.s16 + Size.round - Space.s24) + dp(Space.s8) else 0, 0)
         head.view.visibility = if (taskMic) View.GONE else View.VISIBLE
         voice.visibility = if (taskMic) View.VISIBLE else View.GONE
         ripples.active = taskMic
@@ -1857,6 +1876,8 @@ class AskActivity : Activity() {
         var resumedAt = 0L
             private set
         private const val STATE_RESULT = "result"
+        // The whole head over the field, with Android's text at its largest.
+        private const val HEAD_ROOM = 410f
         private const val HIDE_MS = 5_000L
         private const val HIDE_POLL_MS = 1_000L
         private const val STATE_RUNNING = "running"

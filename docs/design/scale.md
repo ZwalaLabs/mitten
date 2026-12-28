@@ -14,9 +14,10 @@ The sizes themselves are code: `:root` in `site/src/styles/global.css` (px) for 
 ## Type
 
 - One family, two weights, three text colours. On a coloured fill, secondary text is a tint of the fill, not grey.
-- The app uses five steps: 48 for the one big line on Home and in the sheet while it is short, 36 for page titles and that line when it is longer, 24 for section titles, a headline that is a whole sentence and a short answer or question, 18 for everything you read, type or press, and 16 in the soft colour for second lines, notes, chips and tags.
+- The app uses five steps: 48 for the one big line on Home and in the sheet while it is short, 36 for page titles and that line when it is longer, 24 for section titles, a headline that is a whole sentence and a short answer or question on Home or in the sheet, 18 for everything you read, type or press, and 16 in the soft colour for second lines, notes, chips and tags.
 - Nothing sits between them, because steps less than a third apart look like a mistake; 18 and 16 differ mainly by colour. 18 is also what fits 30 to 40 characters on a phone's line.
 - Text past about three lines starts at the edge, never centred. With Android's text enlarged, headlines stop at 48; everything else keeps growing.
+- A headline takes the next step down rather than break a word, and in the sheet when the keyboard leaves little room.
 - Line height falls as size rises.
 - 12 is for fine print in an illustration, never for something you must read to decide.
 - Body text runs at most 60ch wide, larger lead text at most 40ch.

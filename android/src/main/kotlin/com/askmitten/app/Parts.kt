@@ -12,6 +12,7 @@ import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.text.Layout
+import android.text.TextPaint
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -23,6 +24,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.text.BreakIterator
 
 fun Context.dp(v: Float) = Look.dp(this, v)
 
@@ -254,7 +256,15 @@ class Head(ctx: Context, lead: Boolean = false) {
     }
 }
 
-class Headline(ctx: Context, words: CharSequence = "", private val lead: Boolean = false) : TextView(ctx) {
+class Headline(ctx: Context, words: CharSequence = "", lead: Boolean = false) : TextView(ctx) {
+    var lead = lead
+        set(v) {
+            field = v
+            fit()
+        }
+    private var step: Text? = null
+    private var room = 0
+
     init {
         setTextColor(Look.ink)
         balanced()
@@ -263,7 +273,35 @@ class Headline(ctx: Context, words: CharSequence = "", private val lead: Boolean
 
     override fun onTextChanged(s: CharSequence, start: Int, before: Int, after: Int) {
         super.onTextChanged(s, start, before, after)
-        Look.type(this, Type.headline(s.length, lead), Weight.strong)
+        fit()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) room = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+        fit()
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    // The step for its length, or the first one below it that keeps every word whole. Typed only when the step changes,
+    // since a new size asks for another layout.
+    private fun fit() {
+        val most = Type.headline(length(), lead)
+        val best = if (room <= 0) most else listOf(Type.text48, Type.text36, Type.text24, Type.text18).dropWhile { it !== most }.let { steps -> steps.firstOrNull(::whole) ?: steps.last() }
+        if (best === step) return
+        step = best
+        Look.type(this, best, Weight.strong)
+    }
+
+    private fun whole(t: Text): Boolean {
+        val ink = TextPaint(paint).apply {
+            textSize = Look.px(context, t)
+            letterSpacing = t.tracking
+        }
+        val s = text.toString()
+        // Line breaks rather than spaces, which Japanese and Thai don't write.
+        val breaks = BreakIterator.getLineInstance().apply { setText(s) }
+        return generateSequence(breaks.first()) { breaks.next().takeIf { it != BreakIterator.DONE } }
+            .zipWithNext().all { (from, to) -> ink.measureText(s.substring(from, to).trimEnd()) <= room }
     }
 }
 
@@ -295,8 +333,12 @@ fun Context.groupRow(lead: View?, title: String, line: CharSequence, lineColor: 
     minimumHeight = dp(Size.round + 2 * Space.s12)
     setPadding(0, dp(Space.s12), 0, dp(Space.s12))
     lead?.let { addView(it, lp(dp(Size.round), dp(Size.round)) { marginEnd = dp(Space.s16) }) }
-    // Beside large text a time or a button would leave the words a syllable wide, so it goes under them.
-    val under = context.large() && (trailing is TextView || trailing is LinearLayout)
+    // A button, a tag or a value that would leave the words less than 200 dp, about 20 characters, goes under them.
+    val under = (trailing is TextView || trailing is LinearLayout) && line.isNotEmpty() && trailing!!.run {
+        measure(0, 0)
+        val taken = 2 * Space.s32 + Space.s12 + if (lead == null) 0f else Size.round + Space.s16
+        dp(resources.configuration.screenWidthDp - taken) - measuredWidth < dp(200f)
+    }
     // Read as one item; a tappable row already groups its words itself, so then the column steps aside.
     addView(object : LinearLayout(context) {
         override fun isScreenReaderFocusable() = !(parent as View).isClickable
@@ -304,7 +346,7 @@ fun Context.groupRow(lead: View?, title: String, line: CharSequence, lineColor: 
         orientation = LinearLayout.VERTICAL
         addView(text(Type.text18, title, Look.ink, Weight.strong))
         if (line.isNotEmpty()) addView(text(Type.text16, line, lineColor))
-        if (under) addView(trailing, lp(WRAP_CONTENT, WRAP_CONTENT))
+        if (under) addView(trailing, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = dp(Space.s4) })
     }, lp(0, WRAP_CONTENT, 1f))
     if (!under) trailing?.let { addView(it, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(Space.s12) }) }
 }

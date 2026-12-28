@@ -361,11 +361,10 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
                 "Stopped" -> Mark.STOPPED
                 else -> Mark.QUIET
             }
-            val line = l.text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()
-            val day = c.text(Type.text16, Wording.day(java.time.Instant.ofEpochMilli(l.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()), Look.soft)
-            val r = c.groupRow(c.mark(mark), Wording.outcome(l.title), line, if (mark == Mark.WARN) Look.ember else Look.soft, day)
+            val day = Wording.day(java.time.Instant.ofEpochMilli(l.at).atZone(java.time.ZoneId.systemDefault()).toLocalDate())
+            val line = listOf(day, l.text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()).filter { it.isNotEmpty() }.joinToString(" · ")
+            val r = c.groupRow(c.mark(mark), Wording.outcome(l.title), line, if (mark == Mark.WARN) Look.ember else Look.soft)
             (r.getChildAt(1) as? LinearLayout)?.getChildAt(1)?.let { (it as TextView).maxLines = 2; it.ellipsize = android.text.TextUtils.TruncateAt.END }
-            (day.layoutParams as LinearLayout.LayoutParams).gravity = Gravity.TOP
             body.addView(c.group(listOf(r)))
         }
         end(s.task, if (s.once) "task" else "routine") { Schedules.remove(c, s.id) }

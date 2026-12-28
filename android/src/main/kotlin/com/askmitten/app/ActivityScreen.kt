@@ -47,18 +47,17 @@ object RunRows {
 
     fun closed(ctx: Context) = Runs.list(ctx).filter { it.end != null }
 
-    // The run as a list row: its mark, the task, one line, and the time or day on the right.
+    // The run as a list row: its mark, the task, and one line that starts with the time or day.
     fun row(app: MittenActivity, e: RunEntry, trailing: String): View {
         val c = app
         val warn = e.outcome == RunOutcome.DIDNT_FINISH
-        val time = c.text(Type.text16, trailing, Look.soft)
-        return c.groupRow(c.mark(mark(e.outcome)), e.task, line(e), if (warn) Look.ember else Look.soft, time).apply {
+        val line = listOf(trailing, line(e)).filter { it.isNotBlank() }.joinToString(" · ")
+        return c.groupRow(c.mark(mark(e.outcome)), e.task, line, if (warn) Look.ember else Look.soft).apply {
             gravity = Gravity.TOP
             (getChildAt(1) as? LinearLayout)?.let { words ->
                 (words.getChildAt(0) as? TextView)?.apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
                 (words.getChildAt(1) as? TextView)?.apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
             }
-            (time.layoutParams as LinearLayout.LayoutParams).topMargin = c.dp(Space.s4)
             contentDescription = "${e.task}. ${line(e)}. $trailing"
             setOnClickListener { app.push(MittenActivity.Page.RUN, e.id) }
             pressable()
@@ -162,7 +161,7 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
         val end = e.end
         val took = if (end != null && e.outcome != RunOutcome.MISSED) " · took " + RunRows.took(end - e.start) else ""
         body.addView(c.text(Type.text16, Wording.at(c, e.start) + took, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
-        if (e.result.isNotBlank()) body.addView(c.text(Type.answer(e.result.length), e.result).apply { setPadding(c.dp(Space.s4), c.dp(Space.s16), c.dp(Space.s4), 0) })
+        if (e.result.isNotBlank()) body.addView(c.text(Type.text18, e.result).apply { setPadding(c.dp(Space.s4), c.dp(Space.s16), c.dp(Space.s4), 0) })
         val steps = e.steps.orEmpty()
         if (steps.isEmpty() && end != null) {
             body.addView(c.note("i didn't keep the steps for this one."))
