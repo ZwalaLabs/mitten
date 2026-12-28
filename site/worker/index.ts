@@ -1,4 +1,5 @@
 import { EARLY_CAP, EARLY_PAGES, LINK_DAYS, type EarlyPage } from '../src/lib/early';
+import { GITHUB } from '../src/lib/repo';
 
 type Statement = {
   bind(...values: unknown[]): Statement;
@@ -64,33 +65,6 @@ async function readBody(request: Request): Promise<Record<string, unknown> | nul
   } catch {
     return null;
   }
-}
-
-async function join(request: Request, env: Env) {
-  const ip = request.headers.get('cf-connecting-ip') ?? 'local';
-  if (!(await env.JOIN_LIMIT.limit({ key: `join:${ip}` })).success) return json({ error: 'rate_limited' }, 429);
-
-  const body = await readBody(request);
-  if (!body) return json({ error: 'bad_request' }, 400);
-  // Honeypot: real people never see this field.
-  if (text(body.company, 200)) return json({ status: 'joined', edit: crypto.randomUUID() }, 201);
-
-  const email = text(body.email, 254)?.toLowerCase();
-  if (!email || !EMAIL.test(email)) return json({ error: 'invalid_email' }, 400);
-  if (!(await human(request, env, body.turnstile))) return json({ error: 'bot_check' }, 403);
-
-  const edit = crypto.randomUUID();
-  const country = (request as Request & { cf?: { country?: string } }).cf?.country ?? null;
-  const result = await env.DB.prepare(
-    'INSERT INTO signups (email, edit_hash, country, source) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO NOTHING',
-  )
-    .bind(email, await sha256(edit), country, text(body.source, 40))
-    .run();
-
-  // Telling a repeat signup apart reveals that an address is on the list, which is accepted for a waitlist.
-  // No edit token for a repeat: knowing an address must not let anyone write its details.
-  if (result.meta.changes === 0) return json({ status: 'exists' });
-  return json({ status: 'joined', edit }, 201);
 }
 
 async function details(request: Request, env: Env) {
@@ -227,6 +201,31 @@ async function download(request: Request, env: Env, token: string) {
   });
 }
 
+const RELEASES = `${GITHUB}/releases`;
+const RELEASED_MS = 60_000;
+let known: { version: string | null; at: number } | undefined;
+
+// The newest version on GitHub Releases, or null when none is out. Its "latest" address redirects to the release's tag, or to
+// the empty list, and unlike GitHub's API has no limit of 60 requests an hour.
+async function released() {
+  if (known && Date.now() - known.at < RELEASED_MS) return known.version;
+  const res = await fetch(`${RELEASES}/latest`, { method: 'HEAD', redirect: 'manual' });
+  const to = res.headers.get('location');
+  const version = to?.match(/\/releases\/tag\/v(\d+\.\d+\.\d+)$/)?.[1] ?? null;
+  if (!version && to !== RELEASES) throw new Error(`GitHub answered ${res.status}`);
+  known = { version, at: Date.now() };
+  return version;
+}
+
+// The open download. scripts/release.sh names the file.
+async function latest(request: Request) {
+  const to = await released().then(
+    (v) => (v ? `${RELEASES}/download/v${v}/mitten-${v}.apk` : new URL('/download/', request.url).toString()),
+    () => `${RELEASES}/latest`,
+  );
+  return new Response(null, { status: 302, headers: { location: to, 'cache-control': 'no-store' } });
+}
+
 const POSTHOG_EU = 'https://eu.i.posthog.com';
 // Only the ingestion paths posthog-js uses; anything else would make /ev an open proxy.
 const POSTHOG_PATHS = /^\/(e|i\/v0\/e|batch|flags|decide)\/?$/;
@@ -272,12 +271,14 @@ export default {
     const reading = method === 'GET' || method === 'HEAD';
 
     try {
+      if (pathname === '/dl/latest' && reading) return await latest(request);
       if (pathname.startsWith('/dl/') && reading) return await download(request, env, pathname.slice(4));
       if (pathname === '/api/hn' && reading) {
         const country = (request as Request & { cf?: { country?: string } }).cf?.country;
         const pilot = country ? PLAY_PROTECT_PILOT.has(country) : null;
         return json({ left: await hnLeft(env), cap: EARLY_CAP, version: env.APK_VERSION, pilot });
       }
+      if (pathname === '/api/release' && reading) return json({ version: await released() });
       if (pathname === '/api/where' && reading) {
         // Country only, for site analytics: the project discards IPs, so PostHog can't look it up itself.
         const country = (request as Request & { cf?: { country?: string } }).cf?.country;
@@ -285,7 +286,6 @@ export default {
       }
       if (method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
       if (pathname === '/api/hn') return await hnJoin(request, env);
-      if (pathname === '/api/waitlist') return await join(request, env);
       if (pathname === '/api/waitlist/details') return await details(request, env);
       return json({ error: 'not_found' }, 404);
     } catch (error) {
