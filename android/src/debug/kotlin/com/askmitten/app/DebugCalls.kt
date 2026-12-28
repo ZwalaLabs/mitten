@@ -32,8 +32,9 @@ class DebugCalls : BroadcastReceiver() {
         val source = File(dir, "source")
         ctx.contentResolver.openInputStream(r.uri)!!.use { i -> source.outputStream().use { i.copyTo(it) } }
         val t0 = System.nanoTime()
-        val parts = CallAudio.parts(source, dir)
+        val sound = File(dir, "sound.ogg")
+        val fits = CallAudio.convert(source, sound, Calls.MAX_MS)
         return "in ${CallAudio.length(source)} ms, ${source.length()} bytes, took ${(System.nanoTime() - t0) / 1_000_000} ms\n" +
-            parts.joinToString("\n") { "${it.file.name}\t${it.format}\tfrom ${it.start} ms\t${CallAudio.length(it.file)} ms\t${it.file.length()} bytes" }
+            if (fits) "out ${CallAudio.length(sound)} ms, ${sound.length()} bytes" else "too long"
     }
 }

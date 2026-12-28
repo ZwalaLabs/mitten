@@ -10,7 +10,7 @@ import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 // Writes out recorded calls behind a visible notification: without one, Android freezes Mitten about 10 seconds after it leaves the
-// screen. Android starts it again with the same call if Mitten is killed, and Calls.add then sends only what is missing.
+// screen. Android starts it again with the same call if Mitten is killed.
 class CallService : Service() {
     companion object {
         private const val EXTRA_FILE = "file"

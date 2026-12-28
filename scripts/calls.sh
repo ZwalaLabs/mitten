@@ -2,7 +2,7 @@
 # Runs Mitten Dev's recorded-call steps on one device without a page, on recordings already in the dialer's folder. Debug builds only.
 # Usage: ANDROID_SERIAL=<serial> scripts/calls.sh list | convert FILE | add FILE | kept | clients [NAME|NUMBER...]
 #   list: length in ms, when, who and file of each recording found. FILE is one of those file names.
-#   convert: makes the parts that would be sent and leaves them in files/debug-calls. add: sends them and keeps the words. kept: every call kept, as stored.
+#   convert: makes the file that would be sent and leaves it in files/debug-calls. add: sends it and keeps the words. kept: every call kept, as stored.
 #   clients: sets whose calls are picked up by themselves when they end, until the people pages hold the real list; with nobody, none are.
 # Recordings are named after people, so don't paste a real phone's output anywhere.
 set -euo pipefail

@@ -224,14 +224,14 @@ object Endpoint {
 
     const val OFFLINE = "i couldn't send this call. check the internet connection and try again."
 
-    // One part of a recorded call, written out by the proxy: its answer, or null and what to tell the user.
-    fun transcribe(ctx: Context, sound: ByteArray, format: String, terms: List<String>): Pair<JSONObject?, String> {
+    // A recorded call as CallAudio converts it, written out by the proxy: its answer, or null and what to tell the user.
+    fun transcribe(ctx: Context, sound: ByteArray, terms: List<String>): Pair<JSONObject?, String> {
         val audio = android.util.Base64.encodeToString(sound, android.util.Base64.NO_WRAP)
         val t0 = SystemClock.elapsedRealtime()
         // The proxy itself gives up after 75 seconds.
-        val (code, text) = ask(ctx, "transcribe", JSONObject().put("audio", audio).put("format", format).put("terms", JSONArray(terms)), 90_000)
+        val (code, text) = ask(ctx, "transcribe", JSONObject().put("audio", audio).put("format", "ogg").put("terms", JSONArray(terms)), 90_000)
             ?: return null to "writing out calls needs Mitten's server, which this setup doesn't use."
-        Log.i(AgentLoop.TAG, "transcribe · ${sound.size / 1024} KB $format · HTTP $code · ${SystemClock.elapsedRealtime() - t0} ms")
+        Log.i(AgentLoop.TAG, "transcribe · ${sound.size / 1024} KB · HTTP $code · ${SystemClock.elapsedRealtime() - t0} ms")
         if (code == 0) return null to OFFLINE
         // A server from before calls answers 404 for the route.
         if (code == 404) return null to "writing out calls isn't available yet."
