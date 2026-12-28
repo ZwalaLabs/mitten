@@ -50,12 +50,21 @@ export default defineConfig(({ mode }) => {
 				UPSTREAM_URL: bindings.text(
 					mode === "fake" ? "http://127.0.0.1:8799/v1" : "https://openrouter.ai/api/v1",
 				),
+				// Each install's day. 2,083 eval runs cost $0.002 on average, reading a chat costs $0.003 and a 10-minute call $0.04.
 				// dev is our own test phones, so one may use the whole dev total.
-				DAILY_CAP_USD: bindings.text(dev ? "15" : "0.5"),
-				// A sideloaded app can't prove it is genuine, so anyone can mint tokens and a reinstall gets a fresh allowance; this bounds all of it.
+				DAILY_CAP_USD: bindings.text(dev ? "15" : "1"),
+				// The part of it recorded calls may use, about two hours of them, so tasks keep the rest.
+				CALLS_CAP_USD: bindings.text(dev ? "5" : "0.5"),
+				// Everyone's day. A sideloaded app can't prove it is genuine, so anyone can mint tokens and a reinstall gets a fresh allowance; this bounds all of it.
 				GLOBAL_DAILY_USD: bindings.text(dev ? "15" : "50"),
-				// The part of that total recorded calls may use, so tasks always keep the rest. A 10-minute call costs about $0.04.
+				// The part of that total recorded calls may use, so tasks always keep the rest.
 				CALLS_DAILY_USD: bindings.text(dev ? "5" : "10"),
+				// The part of everyone's day, and of its calls, that one network may use: $20 and $4. A mobile carrier or an office puts many
+				// people behind one address. 200 of them came to $17.50 in a test with 5 tasks, a chat and 3 minutes of calls each, and
+				// 1 in 10 doing two or three times that; a reply the app stops early counts at its full hold.
+				NETWORK_SHARE: bindings.text(dev ? "1" : "0.4"),
+				// Runs that have started may take everyone's day, or a network's, to this multiple of it, so a day stops at $55.
+				FINISH_ROOM: bindings.text("1.1"),
 				MAX_TOKENS: bindings.text("1024"),
 				// Must stay under the meter's 5-minute hold expiry.
 				UPSTREAM_DEADLINE_MS: bindings.text("240000"),

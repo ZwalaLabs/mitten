@@ -47,6 +47,12 @@ export async function verify(secret: string, token: string): Promise<string | nu
 	return ok ? parts[1] : null;
 }
 
+// Stands in for a network's address: keyed, so it can't be looked up, and new each UTC day, so days can't be joined.
+export async function networkHash(secret: string, network: string, day: string): Promise<string> {
+	const mac = await crypto.subtle.sign("HMAC", await key(secret), enc.encode(`${day} ${network}`));
+	return b64url(new Uint8Array(mac).slice(0, 16));
+}
+
 // What logs show instead of the install id.
 export async function idHash(id: string): Promise<string> {
 	const d = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(id)));

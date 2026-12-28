@@ -1,4 +1,9 @@
-import { SELF, createScheduledController } from "cloudflare:test";
+import {
+	SELF,
+	createScheduledController,
+	runDurableObjectAlarm,
+	runInDurableObject,
+} from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import {
@@ -21,7 +26,8 @@ import worker, {
 	transcribe,
 	turns,
 } from "../src/index.ts";
-import { HOLD_TTL_MS, type Meter } from "../src/meter.ts";
+import { HOLD_TTL_MS, RUN_MS, type Meter } from "../src/meter.ts";
+import { mint, networkHash } from "../src/token.ts";
 import { CODE, clean, maskJson, maskNumbers, maskStored } from "../src/mask.ts";
 
 let sent: Record<string, any>[] = [];
@@ -242,7 +248,7 @@ it("lets only the dev Worker choose a listed model, and holds at that model's pr
 	const meter: Meter = {
 		allow: async (_key, _cap, amount) => {
 			held.push(amount);
-			return { ok: true, hold: { id: "h", day: "d" } };
+			return { ok: true, hold: { id: "h", day: "d" }, started: false };
 		},
 		charge: async () => {},
 	};
@@ -324,7 +330,7 @@ it("lets production read a client's chat with one other model, at its own price 
 	const meter: Meter = {
 		allow: async (_key, _cap, amount) => {
 			held.push(amount);
-			return { ok: true, hold: { id: "h", day: "d" } };
+			return { ok: true, hold: { id: "h", day: "d" }, started: false };
 		},
 		charge: async () => {},
 	};
@@ -358,9 +364,9 @@ it("lets production read a client's chat with one other model, at its own price 
 		data_collection: "deny",
 		ignore: ["morph"],
 	});
-	// One token a byte at the most, on the install and on everyone's total.
+	// One token a byte at the most, on the install's, its network's and everyone's total.
 	const most = (bytes * 1.5 + (1024 + THINKING_TOKENS) * 7.5) / 1e6;
-	expect(held).toEqual([most, most]);
+	expect(held).toEqual([most, most, most]);
 	const phone = { type: "function", function: { name: "phone" } };
 	for (const other of [
 		{ ...read, tools: [phone] },
@@ -383,7 +389,7 @@ it("answers a web search with the pinned model and Exa, and charges the search o
 	const t = await token();
 	const charged: number[] = [];
 	const meter: Meter = {
-		allow: async () => ({ ok: true, hold: { id: "h", day: "d" } }),
+		allow: async () => ({ ok: true, hold: { id: "h", day: "d" }, started: false }),
 		charge: async (_key, _hold, amount) => {
 			charged.push(amount);
 		},
@@ -412,7 +418,7 @@ it("answers a web search with the pinned model and Exa, and charges the search o
 	expect(body.plugins).toEqual([{ id: "web", engine: "exa", max_results: 3 }]);
 	expect(body.provider.zdr).toBe(true);
 	expect(body.messages.at(-1)).toEqual({ role: "user", content: "weather in Lisbon" });
-	expect(charged).toEqual([0.001, 0.001]);
+	expect(charged).toEqual([0.001, 0.001, 0.001]);
 	for (const bad of [{}, { query: "" }, { query: "x".repeat(301) }])
 		expect((await find(bad)).status).toBe(400);
 	expect(sent).toHaveLength(1);
@@ -422,7 +428,7 @@ it("answers a look at a screenshot with the pinned vision model, and returns its
 	const t = await token();
 	const charged: number[] = [];
 	const meter: Meter = {
-		allow: async () => ({ ok: true, hold: { id: "h", day: "d" } }),
+		allow: async () => ({ ok: true, hold: { id: "h", day: "d" }, started: false }),
 		charge: async (_key, _hold, amount) => {
 			charged.push(amount);
 		},
@@ -461,7 +467,7 @@ it("answers a look at a screenshot with the pinned vision model, and returns its
 		{ type: "image_url", image_url: { url: `data:image/jpeg;base64,${image}` } },
 		{ type: "text", text: "Where is Laksa?" },
 	]);
-	expect(charged).toEqual([0.001, 0.001]);
+	expect(charged).toEqual([0.001, 0.001, 0.001]);
 	reply = "There is no Laksa button on this screen.";
 	expect((await see({ question: "Where is Laksa?", image })).json).toEqual({ answer: reply });
 	for (const bad of [
@@ -505,7 +511,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 		allow: async (_key, cap, amount) => {
 			held.push(amount);
 			caps.push(cap);
-			return { ok: true, hold: { id: "h", day: "d" } };
+			return { ok: true, hold: { id: "h", day: "d" }, started: false };
 		},
 		charge: async (_key, _hold, amount) => {
 			charged.push(amount);
@@ -568,10 +574,10 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 			options: { elevenlabs: { num_speakers: 2, tag_audio_events: false } },
 		},
 	});
-	expect(held).toEqual(Array(3).fill(2 * TRANSCRIBE_PER_SECOND));
-	// The install's day, then the calls' own part of everyone's, then everyone's.
-	expect(caps).toEqual([env.DAILY_CAP_USD, env.CALLS_DAILY_USD, env.GLOBAL_DAILY_USD].map(Number));
-	expect(charged).toEqual(Array(3).fill(0.004));
+	expect(held).toEqual(Array(6).fill(2 * TRANSCRIBE_PER_SECOND));
+	// The install's day, then the calls' own part of it, of its network's and of everyone's, then the last two's whole day.
+	expect(caps).toEqual([1, 0.5, 4, 10, 20, 50]);
+	expect(charged).toEqual(Array(6).fill(0.004));
 	expect(traced).toHaveLength(0);
 	const lines = JSON.stringify(logged.mock.calls);
 	expect(lines).toContain("transcribe");
@@ -588,19 +594,26 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 	expect((await hear({ audio: "A".repeat(4 * 1024 * 1024), format: "ogg" })).status).toBe(413);
 	const full: Meter = {
 		...meter,
-		allow: async (_key, cap) => ({ ok: false, spent: cap, resetsAt: new Date().toISOString() }),
+		allow: async (_key, cap) => ({
+			ok: false,
+			busy: false,
+			spent: cap,
+			resetsAt: new Date().toISOString(),
+		}),
 	};
 	expect((await hear({ audio, format: "ogg" }, t, full)).json.error.code).toBe("daily_limit");
-	const callsAt = (part: number): Meter => ({
+	const calls = (busy: boolean): Meter => ({
 		...meter,
 		allow: async (key, cap, amount) =>
 			key === "calls"
-				? { ok: false, spent: cap * part, resetsAt: new Date().toISOString() }
+				? { ok: false, busy, spent: cap, resetsAt: new Date().toISOString() }
 				: meter.allow(key, cap, amount),
 	});
-	expect((await hear({ audio, format: "ogg" }, t, callsAt(1))).json.error.code).toBe("calls_limit");
+	expect((await hear({ audio, format: "ogg" }, t, calls(false))).json.error.code).toBe(
+		"calls_limit",
+	);
 	// Money only held is back once those calls end, so the phone must not take it for the day's limit.
-	const soon = await hear({ audio, format: "ogg" }, t, callsAt(0.99));
+	const soon = await hear({ audio, format: "ogg" }, t, calls(true));
 	expect([soon.status, soon.json.error.code, soon.json.error.resets_at]).toEqual([
 		429,
 		"busy",
@@ -623,7 +636,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 	expect(sent).toHaveLength(1);
 	held.length = 0;
 	expect((await hear({ audio: ogg(quiet(600)), format: "ogg" })).status).toBe(200);
-	expect(held).toEqual(Array(3).fill(600 * TRANSCRIBE_PER_SECOND));
+	expect(held).toEqual(Array(6).fill(600 * TRANSCRIBE_PER_SECOND));
 	// Refused by the service, a call costs nothing, and its own 401 never looks like the install's token failing.
 	charged.length = 0;
 	for (const [no, status, code] of [
@@ -636,7 +649,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 		const r = await hear({ audio, format: "ogg" });
 		expect([r.status, r.json.error.code]).toEqual([status, code]);
 	}
-	expect(charged).toEqual(Array(12).fill(0));
+	expect(charged).toEqual(Array(24).fill(0));
 	// Why it refused is logged on dev only, since it can repeat a contact's name.
 	for (const BUILD of ["prod", "dev"]) {
 		logged.mockClear();
@@ -681,7 +694,7 @@ it("turns a call away while too much sound is already waiting, and takes it once
 	const meter: Meter = {
 		allow: async () => {
 			await open;
-			return { ok: true, hold: { id: "h", day: "d" } };
+			return { ok: true, hold: { id: "h", day: "d" }, started: false };
 		},
 		charge: async () => {},
 	};
@@ -717,6 +730,122 @@ it("counts a hold nobody settled as spent, once", async () => {
 	expect(await meter.allow(0.75, 0.25, undefined, later)).toMatchObject({ ok: false, spent: 0.5 });
 });
 
+// Everyone's limits made small, on meters of their own, with a clock the test moves.
+function world(name: string, vars: Record<string, string>) {
+	const e = { ...env, ...vars } as typeof env;
+	const w = { now: Date.UTC(2026, 11, 28, 12), charged: 0 };
+	const at = (key: string) =>
+		exports.MeterObject.get(exports.MeterObject.idFromName(`${name} ${key}`));
+	const meter: Meter = {
+		allow: async (key, cap, amount, run) => at(key).allow(cap, amount, run, w.now),
+		charge: async (key, hold, paid) => {
+			if (key === "global") w.charged += paid;
+			await at(key).charge(hold, paid, w.now);
+		},
+	};
+	const send = async (
+		call: typeof chat,
+		who: { t: string; ip: string },
+		body: Record<string, unknown>,
+	) => {
+		const waits: Promise<unknown>[] = [];
+		const r = await call(
+			new Request("https://api.test/", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${who.t}`, "CF-Connecting-IP": who.ip },
+				body: JSON.stringify(body),
+			}),
+			e,
+			{ waitUntil: (p) => waits.push(p) },
+			meter,
+		);
+		const text = await r.text();
+		await Promise.all(waits);
+		const error = r.ok ? undefined : JSON.parse(text).error;
+		return r.ok ? "ok" : `${error.code}/${error.limit}`;
+	};
+	const someone = async (ip: string) => ({ t: (await mint(env.TOKEN_SECRET)).token, ip });
+	const turn = (who: { t: string; ip: string }, session_id: string) =>
+		send(chat, who, { messages: [{ role: "user", content: "hi" }], session_id });
+	return Object.assign(w, { send, someone, turn });
+}
+
+it("gives one network a share of the day, and tells its installs apart from everyone else's", async () => {
+	const w = world("network", { GLOBAL_DAILY_USD: "0.1", NETWORK_SHARE: "0.3" });
+	cost = 0.02;
+	const same = ["2001:db8:1:2::1", "2001:db8:1:2:ffff::9"];
+	const [aisha, kenji] = [await w.someone(same[0]), await w.someone(same[1])];
+	expect(await w.turn(aisha, "a")).toBe("ok");
+	expect(await w.turn(kenji, "k")).toBe("ok");
+	// $0.04 of the network's $0.03: a new install there gets nothing, one on another network does.
+	expect(await w.turn(await w.someone(same[0]), "x")).toBe("global_limit/network_limit");
+	expect(await w.turn(await w.someone("2001:db8:1:3::1"), "x")).toBe("ok");
+	expect(await networkHash("s", "n", "2026-12-28")).not.toBe(
+		await networkHash("s", "n", "2026-12-29"),
+	);
+});
+
+it("holds one install's calls, and one network's, to their part of the calls", async () => {
+	const w = world("calls", { CALLS_CAP_USD: "0.02", CALLS_DAILY_USD: "0.1", NETWORK_SHARE: "0.3" });
+	heard = { text: "", usage: { seconds: 2, cost: 0.02 } };
+	const call = (who: { t: string; ip: string }) =>
+		w.send(transcribe, who, { audio: ogg(quiet(2)), format: "ogg" });
+	const mei = await w.someone("192.0.2.1");
+	expect(await call(mei)).toBe("ok");
+	expect(await call(mei)).toBe("daily_limit/your_calls_limit");
+	expect(await call(await w.someone("192.0.2.1"))).toBe("ok");
+	expect(await call(await w.someone("192.0.2.1"))).toBe("calls_limit/network_calls_limit");
+	expect(await w.turn(mei, "m")).toBe("ok");
+});
+
+it("lets a started run finish once everyone's day is used up, refuses new ones, and starts again at midnight UTC", async () => {
+	const w = world("finish", { GLOBAL_DAILY_USD: "0.1", NETWORK_SHARE: "1", FINISH_ROOM: "1.5" });
+	const [lucia, amara] = [await w.someone("192.0.2.1"), await w.someone("192.0.2.2")];
+	const find = (who: { t: string; ip: string }) => w.send(search, who, { query: "tide in Lagos" });
+	cost = 0.05;
+	expect(await w.turn(lucia, "l")).toBe("ok");
+	expect(await w.turn(amara, "a")).toBe("ok");
+	cost = 0.01;
+	expect(await w.turn(lucia, "l")).toBe("ok");
+	// A run's searches and checks carry no session, so they go by its last turn.
+	expect(await find(lucia)).toBe("ok");
+	// Asked twice, since a refused run must not count as started.
+	for (let i = 0; i < 2; i++) expect(await w.turn(lucia, "new")).toBe("global_limit/global_limit");
+	expect(await find(await w.someone("192.0.2.3"))).toBe("global_limit/global_limit");
+	w.now += RUN_MS;
+	expect(await find(lucia)).toBe("global_limit/global_limit");
+	w.now = Date.UTC(2026, 11, 28, 23, 59, 59, 999);
+	expect(await w.turn(lucia, "new")).toBe("global_limit/global_limit");
+	w.now += 1;
+	expect(await w.turn(lucia, "new")).toBe("ok");
+});
+
+it("never lets a day's total past its top, however many started runs go on at once", async () => {
+	const w = world("top", { GLOBAL_DAILY_USD: "0.1", NETWORK_SHARE: "1", FINISH_ROOM: "1.1" });
+	cost = 0.004;
+	const people = await Promise.all(Array.from({ length: 8 }, (_, i) => w.someone(`192.0.2.${i}`)));
+	const round = () => Promise.all(people.map((p) => w.turn(p, "run")));
+	const seen: string[] = [];
+	for (let i = 0; i < 6; i++) seen.push(...(await round()));
+	expect(seen).toContain("ok");
+	expect(seen.at(-1)).toBe("global_limit/global_limit");
+	expect(w.charged).toBeGreaterThan(0.1);
+	expect(w.charged).toBeLessThanOrEqual(0.11);
+});
+
+it("deletes a meter a day after its last use", async () => {
+	const stub = exports.MeterObject.get(exports.MeterObject.idFromName("gone"));
+	await stub.allow(1, 0.5);
+	await runInDurableObject(stub, async (_, state) => {
+		const at = (await state.storage.getAlarm())! - Date.now();
+		expect(Math.abs(at - 86_400_000)).toBeLessThan(60_000);
+	});
+	expect(await runDurableObjectAlarm(stub)).toBe(true);
+	await runInDurableObject(stub, async (_, state) => {
+		expect((await state.storage.list()).size).toBe(0);
+	});
+});
+
 it("passes the stream through byte for byte", async () => {
 	const r = await ask(await token());
 	expect(r.status).toBe(200);
@@ -731,8 +860,8 @@ it("refuses a new task once the install is at its cap, but lets a started task f
 			{ messages: [{ role: "user", content: "hi" }], session_id: session },
 			{ "X-Mitten-Version": "0.9.0" },
 		);
-	// $0.50 a day. Task A starts under the cap and its first two turns take the day to $0.80.
-	cost = 0.4;
+	// $1 a day. Task A starts under the cap and its first two turns take the day to $1.60.
+	cost = 0.8;
 	expect((await turn("A")).status).toBe(200);
 	expect((await turn("A")).status).toBe(200);
 	// A new task is refused with the reset time, while task A carries on past the cap.
@@ -742,7 +871,7 @@ it("refuses a new task once the install is at its cap, but lets a started task f
 	expect(JSON.parse(b.text).error.resets_at).toMatch(/T00:00:00\.000Z$/);
 	// A spare or retry the app sends under another session suffix is still task A.
 	expect((await turn("A~1")).status).toBe(200);
-	// Not past twice the cap, though: at $1.20 even task A stops.
+	// Not past twice the cap, though: at $2.40 even task A stops.
 	expect((await turn("A")).status).toBe(429);
 	expect(sent).toHaveLength(3);
 	// Only the calls that went to the model are traced, so a refused one leaves nothing to delete.
