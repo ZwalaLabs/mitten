@@ -24,8 +24,10 @@ data class Client(
     // When the chat's last message was sent, and their own last one.
     val upTo: Long,
     val theirs: Long? = null,
-    // Null until they are made from the messages kept now.
+    // Null until they are first made.
     val notes: List<ClientNote>? = null,
+    // Messages came in after the notes were made.
+    val stale: Boolean = false,
     val settled: List<Settled> = emptyList(),
 ) {
     fun pending(kind: NoteKind) = notes.orEmpty().filter { it.kind == kind }
@@ -75,7 +77,7 @@ object Clients {
     // current: false when a newer reading of the chat has started, whose notes these would overwrite.
     fun keep(ctx: Context, id: String, notes: List<ClientNote>?, current: () -> Boolean) = io.execute {
         if (!current()) return@execute
-        if (notes != null) change(ctx, id) { p -> p.copy(notes = ClientNotes.left(notes, p.settled)) }
+        if (notes != null) change(ctx, id) { p -> p.copy(notes = ClientNotes.left(notes, p.settled), stale = false) }
         main.post { Agent.onChange?.invoke() }
     }
 
@@ -111,7 +113,7 @@ object Clients {
                 when (r) {
                     is ChatExport.Read.Chat -> put(ctx, r)
                     ChatExport.Read.Group -> Agent.pageNotice(ctx, null, "That's a group chat", "I only make pages for one person at a time. Export your chat with that person instead.")
-                    ChatExport.Read.Unsure -> Agent.pageNotice(ctx, null, "I couldn't tell who wrote what", "It may be a group, a renamed file, or a chat only one of you has written in. Export a chat with one person where you've both written.")
+                    ChatExport.Read.Unsure -> Agent.pageNotice(ctx, null, "I couldn't tell who wrote what", "It may be a group, a renamed file, or a chat only one of you has written in. Export a chat with one person where you've both written. If they have the same name as you, save them under a fuller one first.")
                     else -> Agent.pageNotice(ctx, null, "I found no chat in that", "In WhatsApp, open the person's chat, tap Export chat and pick me.")
                 }
             }.onFailure {
@@ -160,30 +162,59 @@ object Clients {
         }
     }
 
-    // An export is the whole chat, so it replaces what was kept.
     private fun put(ctx: Context, chat: ChatExport.Read.Chat) {
-        // Until a client has written, a file named in another language names their page after the whole title.
-        val old = list(ctx).let { all -> all.firstOrNull { it.name == chat.name } ?: all.firstOrNull { it.theirs == null && it.name == chat.titled } }
+        val called = plain(chat.name)
+        val saved = if (Contacts.isNumber(called)) emptyList() else Contacts.exactly(ctx, called)
+        val ids = saved.map { it.id }.distinct()
+        val who = (Contacts.pick(ctx, called) as? Contacts.Pick.One)?.n?.takeIf { ids.size < 2 && it.id > 0 && (Contacts.isNumber(called) || it.name.trim().equals(called, ignoreCase = true)) }
+        val contact = who?.id ?: ids.singleOrNull()
+        val old = page(ctx, chat, contact, saved)
         chat.me?.let { Prefs.setExportName(ctx, it) }
         val id = old?.id ?: UUID.randomUUID().toString().take(8)
-        val seen = if (old == null) emptySet() else lines(ctx, id).toSet()
-        val last = chat.lines.last()
-        val who = (Contacts.pick(ctx, chat.name) as? Contacts.Pick.One)?.n?.takeIf { it.id > 0 && (Contacts.isNumber(chat.name) || it.name.trim().equals(chat.name, ignoreCase = true)) }
-        val client = Client(id, chat.name, who?.id, who?.number.orEmpty(), last.at, chat.lines.lastOrNull { !it.mine }?.at, settled = old?.settled.orEmpty())
-        write(ctx, "client-$id.json", JSONArray(chat.lines.map(::json)))
+        val kept = if (old == null) emptyList() else lines(ctx, id)
+        val lines = ChatExport.merge(kept, chat.lines)
+        val last = lines.last()
+        // An older export may still go by the number the client had no name for.
+        val name = if (old != null && chat.lines.last().at < old.upTo) old.name else chat.name
+        val client = Client(id, name, contact, who?.number.orEmpty(), last.at, lines.lastOrNull { !it.mine }?.at,
+            old?.notes, old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty())
+        write(ctx, "client-$id.json", JSONArray(lines.map(::json)))
         save(ctx, (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo })
-        ClientNotes.make(ctx, id, chat.lines)
-        val new = chat.lines.count { it !in seen }
-        Log.i("mitten", "client page kept: ${chat.lines.size} messages, $new new, contact ${if (who != null) "linked" else "not linked"}")
+        if (client.notes == null || client.stale) ClientNotes.make(ctx, id, lines)
+        val new = lines.size - kept.size
+        Log.i("mitten", "client page kept: ${lines.size} messages, $new new, contact ${if (contact != null) "linked" else "not linked"}")
         val upTo = "From your chat up to ${Wording.at(ctx, last.at)}."
-        if (old == null) Agent.pageNotice(ctx, id, "${chat.name}'s page is ready", upTo)
-        else Agent.pageNotice(ctx, id, "${chat.name}'s page is up to date", (if (new == 1) "1 new message. " else if (new > 0) "$new new messages. " else "Nothing new. ") + upTo)
+        if (old == null) Agent.pageNotice(ctx, id, "$name's page is ready", upTo)
+        else Agent.pageNotice(ctx, id, "$name's page is up to date", (if (new == 1) "1 new message. " else if (new > 0) "$new new messages. " else if (lines == kept) "Nothing new. " else "") + upTo)
     }
 
     private fun save(ctx: Context, all: List<Client>) {
         write(ctx, FILE, JSONArray(all.map(::json)))
         synchronized(this) { cache = all }
     }
+
+    // The page this chat belongs on, or null for a new one: two people can have one name, and one person can be renamed.
+    private fun page(ctx: Context, chat: ChatExport.Read.Chat, contact: Long?, saved: List<Contacts.Number>): Client? {
+        val all = list(ctx)
+        // Until a client has written, a file named in another language names their page after the whole title.
+        val named = all.filter { it.name == chat.name }.ifEmpty { all.filter { it.theirs == null && it.name == chat.titled } }
+        named.firstOrNull { ChatExport.shares(lines(ctx, it.id), chat.lines) }?.let { return it }
+        if (contact != null) {
+            val iso = Contacts.country(ctx)
+            val numbers = saved.map { Contacts.e164(it.number, iso) }
+            (all.firstOrNull { it.contact == contact } ?: all.firstOrNull { p -> plain(p.name).let { Contacts.isNumber(it) && Contacts.e164(it, iso) in numbers } })?.let { return it }
+        }
+        val number = Contacts.isNumber(plain(chat.name))
+        // Two numbers, or two contacts, are two people whatever their chats say.
+        all.firstOrNull { p ->
+            p.theirs != null && !(number && Contacts.isNumber(plain(p.name))) && (contact == null || p.contact == null) && ChatExport.renamed(lines(ctx, p.id), chat.lines)
+        }?.let { return it }
+        // Nothing in common: a number, or a name only one contact has, is still the same person after a cleared chat. Else a second page is safer than mixing two.
+        return named.singleOrNull()?.takeIf { number || contact != null && it.contact == null && chat.lines.first().at >= it.upTo }
+    }
+
+    // WhatsApp writes an unsaved number with spaces and hyphens that don't break.
+    private fun plain(name: String) = name.replace(Regex("\\p{Z}"), " ").replace('\u2011', '-')
 
     private fun load(ctx: Context): List<Client> = cache ?: read(ctx, FILE, ::client).also { cache = it }
 
@@ -213,6 +244,7 @@ object Clients {
         put("upTo", c.upTo)
         c.theirs?.let { put("theirs", it) }
         c.notes?.let { l -> put("notes", JSONArray(l.map(::json))) }
+        put("stale", c.stale)
         put("settled", JSONArray(c.settled.map { json(it.note).put("done", it.done).put("beside", JSONArray(it.beside)) }))
     }
 
@@ -220,6 +252,7 @@ object Clients {
         o.getString("id"), o.getString("name"), if (o.has("contact")) o.getLong("contact") else null, o.optString("number"), o.getLong("upTo"),
         if (o.has("theirs")) o.getLong("theirs") else null,
         o.optJSONArray("notes")?.let { a -> (0 until a.length()).map { note(a.getJSONObject(it)) } },
+        o.optBoolean("stale"),
         o.optJSONArray("settled")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { s -> Settled(note(s), s.getBoolean("done"), s.getJSONArray("beside").let { b -> (0 until b.length()).map(b::getString) }) } }.orEmpty(),
     )
 

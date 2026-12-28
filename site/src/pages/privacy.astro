@@ -31,6 +31,11 @@ import Mitten from '../components/Mitten.astro';
         </section>
 
         <section>
+          <h2>chats you share with Mitten.</h2>
+          <p>in app versions that have it, you can share a WhatsApp chat with Mitten. it keeps the whole chat on your phone, without its photos and files, even if you later clear it in WhatsApp. to find what’s pending, its latest messages go through our server and OpenRouter to the company that hosts the AI model when you share the chat, and again when you ask Mitten to look again. they see the real text. we’ve set OpenRouter to use only hosts that don’t store the text or train on it. Mitten asks our server to keep no record of these messages, whether “share usage stats” is on or off.</p>
+        </section>
+
+        <section>
           <h2>what we keep.</h2>
           <p>in app versions from the first public release on, for tasks and rule checks that use Mitten’s built-in AI, we keep a task record with the text of each step: what you asked, the screen and notification text Mitten read, the things you told it to remember, the names of your apps when it looked them up, and what it did. it’s stored with Langfuse in the EU and deleted within 90 days.</p>
           <p>before storing it we hide one-time codes, passwords, card numbers and any number of 4 or more digits. that catches the usual forms, not every one: a code written out in words, or a password with no label next to it, can get through. everything else stays as Mitten saw it, including names, messages, addresses and emails.</p>

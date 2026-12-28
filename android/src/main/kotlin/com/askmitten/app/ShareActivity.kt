@@ -17,11 +17,11 @@ class ShareActivity : Activity() {
         val uris = streams().filter { it.scheme == "content" }
         if (BuildConfig.DEBUG) Log.d("mitten", "shared: ${intent.action} ${intent.type}, ${uris.size} streams, extras ${intent.extras?.keySet()?.joinToString()}")
         val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
-        Toast.makeText(applicationContext, "on it. i'll tell you when the page is ready.", Toast.LENGTH_SHORT).show()
+        Toast.makeText(applicationContext, "on it. the latest messages go to an AI model to find what's pending.", Toast.LENGTH_LONG).show()
         // Off the main thread: 300 photos shared with a chat take seconds to open. Finishing ends the grant, so it waits for them.
         thread {
             Clients.receive(this, uris.mapNotNull { u ->
-                runCatching { contentResolver.openInputStream(u) }.onFailure { Log.w("mitten", "a shared file didn't open: $it") }.getOrNull()?.let { listOfNotNull(name(u), subject) to it }
+                runCatching { contentResolver.openInputStream(u) }.onFailure { Log.w("mitten", "a shared file didn't open: ${it.javaClass.simpleName}") }.getOrNull()?.let { listOfNotNull(name(u), subject) to it }
             })
             runOnUiThread { finish() }
         }
