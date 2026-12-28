@@ -60,6 +60,10 @@ object Agent {
     private const val KEYBOARD_BUSY = "heads-up: a keyboard is open"
     private const val ACTION_TURN = "com.askmitten.app.TURN"
     const val CONTINUE = "continue"
+    // They tapped what the run pointed at (`phone highlight`), so no Continue was needed.
+    const val TAPPED = "tapped"
+    // What it pointed at went away after a touch, so they likely tapped it, but no tap on it was heard.
+    const val LEFT = "left"
     // One notice per schedule: ids from here up are taken by missed-schedule notices.
     const val ID_MISSED = 1000
     // A saved task's last outcome when it was handed back, so a payment it left for the user doesn't read as done.
@@ -1923,8 +1927,9 @@ object Agent {
     }
 
     // Holds the run while the user does a step only they may do, with the screen left as it is. Returns CONTINUE once they
-    // tap Continue, or why it ended: stopped, the run ended, or no answer within timeoutSeconds.
-    fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int): String {
+    // tap Continue, or why it ended: stopped, the run ended, or no answer within timeoutSeconds. pointed: a highlight shows the
+    // step in place, so until the first reminder nothing else pops up over it, and TAPPED or LEFT can come instead of CONTINUE.
+    fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int, pointed: Boolean = false): String {
         val step = Memory.maskSeen(raw, HashMap(seenCodes))
         val log: String?
         val p = synchronized(this) {
@@ -1939,18 +1944,18 @@ object Agent {
         // The step is in the app under the sheet, so the sheet makes way and Continue waits in the notification and the sheet.
         // When the notification can't pop up (notifications off, Do Not Disturb), the sheet stays up instead, as for a question.
         val alerts = alerts(ctx)
-        if (alerts) sheet?.close?.invoke() else show(ctx)
+        if (alerts || pointed) sheet?.close?.invoke() else show(ctx)
         onChange?.invoke()
         // One time for the whole hand-off, so a reminder updates its notification rather than reading as a new one.
         val posted = System.currentTimeMillis()
-        postTurn(ctx, step, p, posted)
+        postTurn(ctx, step, p, posted, quiet = pointed)
         log?.let { Runs.step(ctx, it, "your turn: ${step.take(160)}", asked = true) }
         note("waiting for you", log = false)
         lastTurnSaid = 0L
-        sayTurn(ctx)
+        sayTurn(ctx, pointed)
         val from = SystemClock.elapsedRealtime()
         val until = from + timeoutSeconds * 1000
-        var remindAt = from + TURN_REMIND_MS
+        remindAt = from + TURN_REMIND_MS
         // A keyboard the agent left open isn't the user typing.
         val keysAtStart = MittenService.keyboardShown()
         var answer: String? = null
@@ -1990,13 +1995,23 @@ object Agent {
         val a = answer ?: "the task has ended"
         Analytics.approval("turn", a, SystemClock.elapsedRealtime() - from)
         // Their own step is done or given up, so what was still being said about it would only talk over what comes next.
-        if (a == CONTINUE || a.startsWith("stopped")) Speaker.stop(ctx)
-        if (a == CONTINUE && synchronized(this) { running && runId == run }) {
+        val did = a == CONTINUE || a == TAPPED || a == LEFT
+        if (did || a.startsWith("stopped")) Speaker.stop(ctx)
+        if (did && synchronized(this) { running && runId == run }) {
             answeredAt = SystemClock.elapsedRealtime()
-            log?.let { Runs.step(ctx, it, "you tapped continue", asked = true) }
+            log?.let { Runs.step(ctx, it, if (a == CONTINUE) "you tapped continue" else "you tapped", asked = true) }
             note("carrying on", log = false)
         }
         return a
+    }
+
+    @Volatile
+    private var remindAt = 0L
+
+    // They touched the screen and the run can't tell whether the step is done, so Continue is shown and said now.
+    fun remindNow() {
+        lastTurnSaid = 0L
+        remindAt = 0L
     }
 
     // Whether a notification on the question channel can pop up now.
@@ -2006,7 +2021,7 @@ object Agent {
             m.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
     }
 
-    private fun postTurn(ctx: Context, step: String, p: Pending, posted: Long) {
+    private fun postTurn(ctx: Context, step: String, p: Pending, posted: Long, quiet: Boolean = false) {
         val shown = step.replaceFirstChar { it.uppercase() }
         val cont = Notification.Action.Builder(null, "Continue", broadcast(ctx, ACTION_TURN, CONTINUE, ID_TURN, p.id))
             .apply { if (android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) }.build()
@@ -2017,7 +2032,9 @@ object Agent {
             .setContentTitle(TURN).setContentText("$shown. Then tap Continue.").setStyle(Notification.BigTextStyle().bigText("$shown. Then tap Continue."))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public).setOngoing(true).setWhen(posted)
             .setContentIntent(PendingIntent.getActivity(ctx, ID_TURN, Intent(ctx, AskActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-            .addAction(cont).addAction(stop).build()
+            .addAction(cont).addAction(stop)
+            // Android has no "silent" flag for one notification; a group child that leaves alerting to a summary is the way.
+            .apply { if (quiet) setGroup("turn").setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY) }.build()
         manager(ctx).notify(ID_TURN, n)
     }
 
@@ -2026,7 +2043,7 @@ object Agent {
 
     // Someone who can't read hears the step; spoken only where the run's answer would be, and not twice in a row when the sheet
     // that opens for it says it too.
-    fun sayTurn(ctx: Context) {
+    fun sayTurn(ctx: Context, pointed: Boolean = false) {
         val step = turn ?: return
         val now = SystemClock.elapsedRealtime()
         if (now - lastTurnSaid < TURN_SAID_MS) return
@@ -2037,7 +2054,7 @@ object Agent {
         }
         lastTurnSaid = now
         Log.i("mitten", "your turn said aloud")
-        Speaker.say(ctx, "your turn. $step. then tap continue.")
+        Speaker.say(ctx, "your turn. $step." + if (pointed) "" else " then tap continue.")
     }
 
     // A line said beside a question Android asks, when answers are spoken.
@@ -2048,9 +2065,9 @@ object Agent {
     }
 
     // From the sheet's Continue and the notification's; only a tap well clear of the agent's own input counts.
-    fun carryOn() {
+    fun carryOn(how: String = CONTINUE) {
         if (tooSoon()) return
-        turnWait?.slot?.offer(CONTINUE)
+        turnWait?.slot?.offer(how)
     }
 
     // Never clears a newer asker's question; with none pending it still clears a leftover one.
