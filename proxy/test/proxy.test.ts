@@ -446,7 +446,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 			charged.push(amount);
 		},
 	};
-	const hear = async (body: unknown, bearer = t, m = meter) => {
+	const hear = async (body: unknown, bearer = t, m = meter, e = env) => {
 		const waits: Promise<unknown>[] = [];
 		const r = await transcribe(
 			new Request("https://api.test/v1/transcribe", {
@@ -454,7 +454,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 				headers: { Authorization: `Bearer ${bearer}`, "X-Mitten-Version": "0.0.2" },
 				body: JSON.stringify(body),
 			}),
-			env,
+			e,
 			{ waitUntil: (p) => waits.push(p) },
 			m,
 		);
@@ -563,6 +563,13 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 		expect([r.status, r.json.error.code]).toEqual([status, code]);
 	}
 	expect(charged).toEqual(Array(12).fill(0));
+	// Why it refused is logged on dev only, since it can repeat a contact's name.
+	for (const BUILD of ["prod", "dev"]) {
+		logged.mockClear();
+		refuse = [404];
+		await hear({ audio, format: "ogg" }, t, meter, { ...env, BUILD } as typeof env);
+		expect(JSON.stringify(logged.mock.calls).includes("No endpoints found")).toBe(BUILD === "dev");
+	}
 	// A name the service refuses costs the name, not the call. It may count more words in one than its spaces show.
 	refuse = [400];
 	const names = ["Lucía Anne-Marie de la Cruz-Santos", "प्रिया नायर", "+55 11 98765-4321"];
@@ -577,6 +584,15 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 	expect((await hear({ audio, format: "ogg" })).json).toEqual({ seconds: 3, segments: [] });
 	heard = { text: "Hello.", usage: { cost: 0.0002 } };
 	expect((await hear({ audio, format: "ogg" })).json.error.code).toBe("transcribe_failed");
+	const unsure = [
+		{ word: "Hi", start: 0, end: 1, speaker_label: "a" },
+		{ word: "Mei", start: 1, end: 2 },
+		{ word: "Hello", start: 2, end: 3, speaker_label: "b" },
+	];
+	expect(turns({ text: "Hi Mei Hello", words: unsure }).map((x) => [x.speaker, x.text])).toEqual([
+		[0, "Hi Mei"],
+		[1, "Hello"],
+	]);
 	const kenji = [w("土曜", 0, 1, 0), w("の", 1, 1.2, 0), w("十一時", 1.2, 2, 0), w("OK", 2, 3, 0)];
 	expect(turns({ text: "土曜の十一時 OK", words: kenji })[0].text).toBe("土曜の十一時 OK");
 });

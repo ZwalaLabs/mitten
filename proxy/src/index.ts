@@ -784,7 +784,13 @@ const MAX_TERMS = 100;
 type Heard = {
 	text?: string;
 	language?: string;
-	words?: { word: string; start: number; end: number; speaker?: number | string }[];
+	words?: {
+		word: string;
+		start: number;
+		end: number;
+		speaker?: number | string;
+		speaker_label?: string;
+	}[];
 	usage?: { seconds?: number; cost?: number };
 };
 export type Said = { start: number; end: number; speaker: number; text: string };
@@ -808,14 +814,16 @@ export function turns({ text = "", words = [] }: Heard): Said[] {
 	const out: Said[] = [];
 	const speakers: unknown[] = [];
 	let at = 0;
+	let who: unknown;
 	for (const w of words) {
 		const word = w.word.trim();
 		if (!word) continue;
 		const found = text.indexOf(word, at);
 		const gap = found === at ? "" : " ";
 		if (found >= 0) at = found + word.length;
-		if (!speakers.includes(w.speaker)) speakers.push(w.speaker);
-		const speaker = speakers.indexOf(w.speaker);
+		who = w.speaker ?? w.speaker_label ?? who;
+		if (!speakers.includes(who)) speakers.push(who);
+		const speaker = speakers.indexOf(who);
 		const last = out.at(-1);
 		if (last?.speaker === speaker) {
 			last.text += gap + word;
@@ -936,15 +944,21 @@ export async function transcribe(
 						body: body(keyterms),
 						signal: deadline,
 					});
+				// Why the service refused. Dev only: it can repeat a contact's name.
+				const refused = async (up: Response) => {
+					if ((env as TraceEnv).BUILD !== "dev") return up.body?.cancel();
+					const why = (await up.text().catch(() => "")).slice(0, 200);
+					log({ at: "transcribe", install: who, refused: up.status, why });
+				};
 				let up = await post(keyterms);
 				// Terms only help with names, so one it still refuses must not cost the call.
 				if (up.status === 400 && keyterms.length) {
-					await up.body?.cancel();
+					await refused(up);
 					up = await post([]);
 				}
 				status = up.status;
 				if (!up.ok) {
-					await up.body?.cancel();
+					await refused(up);
 					if (up.status === 401 || up.status === 403)
 						return fail(
 							502,
