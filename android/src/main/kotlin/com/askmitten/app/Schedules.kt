@@ -20,6 +20,8 @@ object Schedules {
     // Mitten's own routine: its task is these words, and it posts a note from the saved pages instead of starting a run.
     const val PENDING = "tell me what's pending"
 
+    fun isNote(task: String) = task.equals(PENDING, ignoreCase = true)
+
     class Last(val at: Long, val title: String, val text: String)
 
     data class Schedule(
@@ -47,7 +49,7 @@ object Schedules {
         // A one-time task, which the user sees apart from a routine; the spec is the only place that says which.
         val once get() = parse(spec) is When.Once
 
-        val note get() = task.equals(PENDING, ignoreCase = true)
+        val note get() = isNote(task)
     }
 
     sealed class When(val time: LocalTime) {

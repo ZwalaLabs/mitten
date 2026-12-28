@@ -73,11 +73,12 @@ object Scheduler {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.S || ctx.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
     // What stops a schedule from working on this phone, checked before the user is asked to save one.
-    fun blocker(ctx: Context): String? {
+    fun blocker(ctx: Context, task: String): String? {
         if (!ctx.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) {
             return "error: notifications for Mitten are off, so a one-time task or routine couldn't show its Stop button; ask the user to allow them, then try again"
         }
-        if (!exact(ctx)) {
+        // The note about what is pending can bear being some minutes late.
+        if (!exact(ctx) && !Schedules.isNote(task)) {
             runCatching {
                 ctx.startActivity(
                     Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
