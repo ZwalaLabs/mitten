@@ -768,9 +768,13 @@ export async function look(
 // A recorded phone call, written out with who spoke when. Like a look, nothing here is traced or logged
 // but sizes, seconds and cost: the audio and the words go back to the phone and stay there.
 export const TRANSCRIBE_MODEL = "elevenlabs/scribe-v3";
-// Ten minutes of steady talk came to 3.2 MB as the phone sends it. Each request is held in memory several times over, and an
-// isolate has 128 MB.
-const MAX_AUDIO_BODY = 6 * 1024 * 1024;
+// Ten minutes of steady talk came to 3.3 MB as the phone sends it.
+const MAX_AUDIO_BODY = 4 * 1024 * 1024;
+// Bodies waiting for the speech service at once, in bytes. Each keeps about three times its size in memory, and an isolate has
+// 128 MB for these and everyone's tasks.
+const MAX_WAITING = 20 * 1024 * 1024;
+// The phone's files come to about 4,300 bytes a second. A far denser one would take up that room and hold next to no money.
+const MAX_BYTES_PER_SECOND = 12_000;
 // The phone sends at most 10 minutes; encoding adds a little silence at the end.
 const MAX_CALL_SECONDS = 605;
 // OpenRouter's upstream gives up after 60 seconds; the rest is for the upload.
@@ -780,6 +784,9 @@ export const TRANSCRIBE_PER_SECOND = 0.00007;
 // The meter key for what everyone's calls cost, held apart so that calls can't use up the day for tasks.
 const CALLS = "calls";
 const MAX_TERMS = 100;
+
+// Counted for this isolate alone, since its memory is what runs out.
+let waiting = 0;
 
 // Over in seconds or minutes, so it names no reset: the phone picks up no calls until the reset of a limit.
 const busy = () =>
@@ -872,6 +879,11 @@ export async function transcribe(
 	if (Number(req.headers.get("Content-Length") ?? 0) > MAX_AUDIO_BODY) return tooLarge();
 	const raw = await readBody(req, MAX_AUDIO_BODY);
 	if (!raw) return tooLarge();
+	const size = raw.byteLength;
+	if (waiting + size > MAX_WAITING) {
+		log({ at: "transcribe", install: who, status: 429, waiting });
+		return busy();
+	}
 	let client: Record<string, unknown>;
 	try {
 		client = JSON.parse(new TextDecoder().decode(raw)) ?? {};
@@ -886,6 +898,8 @@ export async function transcribe(
 	if (!length) return fail(400, "bad_audio", "audio must be a mono Ogg Opus recording.");
 	if (length > MAX_CALL_SECONDS)
 		return fail(413, "too_long", "The recording must be at most 10 minutes.");
+	if (sound.length > MAX_BYTES_PER_SECOND * Math.ceil(length))
+		return fail(400, "bad_audio", "audio has too many bytes for its length.");
 	if (
 		!Array.isArray(terms) ||
 		terms.length > MAX_TERMS ||
@@ -911,6 +925,7 @@ export async function transcribe(
 		});
 
 	const amount = TRANSCRIBE_PER_SECOND * Math.ceil(length);
+	waiting += size;
 
 	// Charged before it answers. This can outlast the 30 seconds waitUntil gives once a client hangs up; its holds then count as
 	// spent (meter.ts).
@@ -1016,6 +1031,7 @@ export async function transcribe(
 			});
 			return fail(500, "internal", "Something went wrong in Mitten's AI service.");
 		} finally {
+			waiting -= size;
 			const charged = await Promise.all(holds.map(([key, h]) => meter.charge(key, h, cost))).then(
 				() => true,
 				() => false,

@@ -523,7 +523,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 		{ audio, format: "ogg", terms: "Aisha" },
 	])
 		expect((await hear(bad)).status).toBe(400);
-	expect((await hear({ audio: "A".repeat(6 * 1024 * 1024), format: "ogg" })).status).toBe(413);
+	expect((await hear({ audio: "A".repeat(4 * 1024 * 1024), format: "ogg" })).status).toBe(413);
 	const full: Meter = {
 		...meter,
 		allow: async (_key, cap) => ({ ok: false, spent: cap, resetsAt: new Date().toISOString() }),
@@ -553,6 +553,7 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 		[ogg(quiet(1), { flags: 1 }), "bad_audio"],
 		[ogg([[0x48, 0x4f, 0x67, 0x67, 0x53, 0]]), "bad_audio"],
 		[ogg(quiet(1), { tail: [0] }), "bad_audio"],
+		[ogg(Array<number[]>(50).fill([0x48, ...Array<number>(250).fill(1)])), "bad_audio"],
 		[ogg(quiet(1), { version: 16 }), "bad_audio"],
 		["AAAAGGZ0eXBNNEEg", "bad_audio"],
 	] as const)
@@ -606,6 +607,41 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 	]);
 	const kenji = [w("土曜", 0, 1, 0), w("の", 1, 1.2, 0), w("十一時", 1.2, 2, 0), w("OK", 2, 3, 0)];
 	expect(turns({ text: "土曜の十一時 OK", words: kenji })[0].text).toBe("土曜の十一時 OK");
+});
+
+it("turns a call away while too much sound is already waiting, and takes it once that is done", async () => {
+	const t = await token();
+	// Each body is 3.5 MB, so five fit in the 20 MB that may wait at once.
+	const body = JSON.stringify({ audio: ogg(quiet(2)), format: "ogg" }).padEnd(3_500_000);
+	heard = { text: "" };
+	let answer!: () => void;
+	const open = new Promise<void>((ok) => (answer = ok));
+	const meter: Meter = {
+		allow: async () => {
+			await open;
+			return { ok: true, hold: { id: "h", day: "d" } };
+		},
+		charge: async () => {},
+	};
+	const hear = () =>
+		transcribe(
+			new Request("https://api.test/v1/transcribe", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${t}` },
+				body,
+			}),
+			env,
+			{ waitUntil: () => {} },
+			meter,
+		);
+	const calls = Array.from({ length: 7 }, hear);
+	const refused = await Promise.race(calls);
+	expect(refused.status).toBe(429);
+	expect(((await refused.json()) as any).error.code).toBe("busy");
+	answer();
+	const all = (await Promise.all(calls)).filter((r) => r.status === 200);
+	expect(all).toHaveLength(5);
+	expect((await hear()).status).toBe(200);
 });
 
 it("counts a hold nobody settled as spent, once", async () => {
