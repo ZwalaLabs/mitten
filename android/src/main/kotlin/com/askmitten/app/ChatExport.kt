@@ -43,7 +43,9 @@ object ChatExport {
     private val FILLER = Regex("""[\p{Z}\p{P}\p{C}]""")
     // WhatsApp's language can differ from the phone's. Read only when the phone's own words don't fit: it takes 3 to 4 seconds on an old phone.
     private val CLOCKS by lazy { Locale.getISOLanguages().flatMap { clock(Locale(it)).toList() }.toMap() }
-    private const val HOUR_MS = 3_600_000L
+    // Every time zone is a whole number of these from the next.
+    private const val QUARTER_MS = 900_000L
+    private const val DAY_MS = 86_400_000L
     private const val EDITED = "<This message was edited>"
     private val DELETED = setOf("This message was deleted", "You deleted this message")
 
@@ -83,9 +85,10 @@ object ChatExport {
     // Everything kept, brought up to date by the file: a cleared chat, disappearing messages or WhatsApp's export limit leave gaps in it.
     fun merge(kept: List<ChatLine>, shared: List<ChatLine>): List<ChatLine> {
         // The same messages at other dates: with no day above 12 yet, the first file may have been read month first.
-        if (shared.size >= kept.size && kept.indices.all { i -> kept[i].copy(at = shared[i].at) == shared[i] && (kept[i].at - shared[i].at) % HOUR_MS == 0L }) return shared
+        if (shared.size >= kept.size && kept.indices.all { i -> kept[i].copy(at = shared[i].at) == shared[i] && (kept[i].at - shared[i].at) % QUARTER_MS == 0L }) return shared
         // The one that ends later knows of edits and deletions the other doesn't.
-        val (old, new) = if (shared.last().at < kept.last().at) shared to kept else kept to shared
+        val by = moved(kept, shared)
+        val (old, new) = if (shared.last().at - by < kept.last().at) later(shared, -by) to kept else later(kept, by) to shared
         val there = new.groupBy { it.at }
         val missing = old.groupBy { it.at }.flatMap { (at, those) ->
             val now = there[at] ?: return@flatMap those
@@ -102,9 +105,29 @@ object ChatExport {
     // One offer goes out to many clients in the same minute, so once a client has written, only their own messages tell whose chat it is.
     fun shares(kept: List<ChatLine>, shared: List<ChatLine>): Boolean {
         val silent = kept.all { it.mine } || shared.all { it.mine }
-        val seen = kept.toSet()
+        val seen = later(kept, moved(kept, shared)).toSet()
         return shared.any { (silent || !it.mine) && it in seen }
     }
+
+    // Under another name one "ok" in the same minute proves nothing: most of what they wrote while both chats ran has to be the same.
+    fun renamed(kept: List<ChatLine>, shared: List<ChatLine>): Boolean {
+        if (kept.isEmpty()) return false
+        val both = maxOf(kept.first().at, shared.first().at)..minOf(kept.last().at, shared.last().at)
+        val (a, b) = listOf(kept, shared).map { l -> l.filter { !it.mine && it.at in both }.toSet() }
+        val same = a.count { it in b }
+        return same > 1 && same * 2 > maxOf(a.size, b.size)
+    }
+
+    // A file written in one time zone and shared in another reads some hours off. Only messages sent once tell by how much: an "ok" fits anywhere.
+    private fun moved(kept: List<ChatLine>, shared: List<ChatLine>): Long {
+        fun once(l: List<ChatLine>) = l.groupBy { it.copy(at = 0) }.filterValues { it.size == 1 }.mapValues { it.value[0].at }
+        val there = once(shared)
+        val gaps = once(kept).mapNotNull { (l, at) -> there[l]?.minus(at) }
+        val (by, n) = gaps.groupingBy { it }.eachCount().maxByOrNull { it.value } ?: return 0
+        return if (n > 1 && n * 2 > gaps.size && by % QUARTER_MS == 0L && by in -DAY_MS..DAY_MS) by else 0
+    }
+
+    private fun later(l: List<ChatLine>, by: Long) = if (by == 0L) l else l.map { it.copy(at = it.at + by) }
 
     private fun split(text: String, locale: Locale): List<Raw> {
         val clock = clock(locale)

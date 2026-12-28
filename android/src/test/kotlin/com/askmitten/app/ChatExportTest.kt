@@ -158,6 +158,38 @@ class ChatExportTest {
     }
 
     @Test
+    fun aFileReadInAnotherTimeZoneDoublesNothing() {
+        fun l(minute: Int, text: String, mark: ChatMark? = null) = ChatLine(minute * 60_000L, minute % 2 == 0, text, mark)
+        val kept = listOf(l(1, "is it free?"), l(2, "yes"), l(3, "ok"), l(5, "ok"), l(6, "come at 5"))
+        for (hours in listOf(-1.5, 1.0, -9.75)) {
+            fun away(l: List<ChatLine>) = l.map { it.copy(at = it.at + (hours * 3_600_000).toLong()) }
+            fun same(shared: List<ChatLine>, all: List<ChatLine>) {
+                assertEquals(all, ChatExport.merge(kept, shared))
+                assertEquals(all, ChatExport.merge(all, shared))
+                assertEquals(true, ChatExport.shares(kept, shared))
+            }
+            val new = l(9, "here")
+            same(away(kept + new), away(kept + new))
+            same(away(kept.drop(1) + new), away(kept + new))
+            val edited = kept.dropLast(1) + l(6, "come at 6", ChatMark.EDITED) + new
+            same(away(edited), away(edited))
+            assertEquals(kept, ChatExport.merge(kept, away(kept.take(3))))
+        }
+    }
+
+    @Test
+    fun aRenamedClientIsKnownByMostOfWhatTheyWrote() {
+        fun l(minute: Int, text: String, mine: Boolean = false) = ChatLine(minute * 60_000L, mine, text)
+        val kept = listOf(l(1, "hi"), l(2, "how much?"), l(3, "450", mine = true), l(4, "ok"))
+        assertEquals(true, ChatExport.renamed(kept, kept + l(9, "is it sold?")))
+        assertEquals(true, ChatExport.renamed(kept, kept.drop(1) + l(9, "is it sold?")))
+        assertEquals(false, ChatExport.renamed(kept, listOf(l(1, "hi"), l(3, "450", mine = true), l(9, "is it sold?"))))
+        assertEquals(false, ChatExport.renamed(kept, listOf(l(0, "hello"), l(1, "hi"), l(2, "is it new?"), l(3, "where?"), l(4, "ok"), l(5, "thanks"))))
+        assertEquals(false, ChatExport.renamed(kept, kept.map { it.copy(at = it.at + 3_600_000L) }))
+        assertEquals(false, ChatExport.renamed(kept, listOf(l(9, "hi"), l(10, "how much?"))))
+    }
+
+    @Test
     fun onlyTheClientsOwnWordsTellWhoseChatItIs() {
         val offer = ChatLine(0, true, "20% off today")
         val hers = ChatLine(60_000, false, "is it new?")
