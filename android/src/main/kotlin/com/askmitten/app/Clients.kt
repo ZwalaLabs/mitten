@@ -87,7 +87,8 @@ object Clients {
     private var cache: List<Client>? = null
 
     // How the last shared chat went, and the run it came in during: that run can't see Mitten's own pages, so it asks here.
-    class Arrival(val run: String?, val client: String?, val said: String)
+    // said: null until the chat is read, which waits for a call that is being written out.
+    class Arrival(val run: String?, val client: String? = null, val said: String? = null)
 
     @Volatile
     var arrival: Arrival? = null
@@ -157,6 +158,7 @@ object Clients {
     fun receive(context: Context, shared: List<Pair<List<String>, InputStream>>) {
         val ctx = context.applicationContext
         val run = Agent.logId.takeIf { Agent.running }
+        arrival = Arrival(run)
         fun tell(client: String?, title: String, text: String) {
             arrival = Arrival(run, client, "$title. $text")
             Agent.pageNotice(ctx, client, title, text)

@@ -1874,11 +1874,14 @@ class MittenService : AccessibilityService() {
             }
             wait(SHARED_MS) { shared() != null }
         }
+        val by = SystemClock.elapsedRealtime() + NOTES_MS
+        wait(NOTES_MS) { shared().let { it == null || it.said != null } }
         val got = shared()
         val id = got?.client
-        if (id != null) wait(NOTES_MS) { Clients.find(this, id)?.unread != true || ClientNotes.failure(id) != null }
+        if (id != null) wait(by - SystemClock.elapsedRealtime()) { Clients.find(this, id)?.unread != true || ClientNotes.failure(id) != null }
         if (Agent.halted()) return STOPPED
         if (got == null) return "error: no chat has reached Mitten in this task\n" + freshScreen()
+        if (got.said == null) return "done: Mitten has the chat but is still busy with something else, such as a call. A notification will say when the page is ready. Reply now in one sentence with only this"
         val p = id?.let { Clients.find(this, it) } ?: return "error: no page was made: ${got.said}"
         val filled = if (p.unread) ClientNotes.failure(p.id) ?: "Still looking for what's pending."
             else "Pending: ${p.pending.size}. To follow up: ${p.followUp.size}."
