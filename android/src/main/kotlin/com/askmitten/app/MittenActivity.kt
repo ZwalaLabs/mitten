@@ -22,7 +22,7 @@ abstract class Screen(val app: MittenActivity) {
 }
 
 class MittenActivity : Activity() {
-    enum class Page { HOME, MENU, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP }
+    enum class Page { HOME, MENU, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP, PEOPLE, CLIENT }
 
     class Entry(val page: Page, val arg: Any? = null)
 
@@ -91,7 +91,7 @@ class MittenActivity : Activity() {
         return pages.mapIndexedNotNull { i, p ->
             val page = runCatching { Page.valueOf(p) }.getOrNull() ?: return@mapIndexedNotNull null
             Entry(page, args.getOrNull(i)?.ifEmpty { null })
-        }.takeWhile { it.page != Page.HOME && (it.page != Page.RUN && it.page != Page.SKILL || it.arg != null) }
+        }.takeWhile { it.page != Page.HOME && (it.page != Page.RUN && it.page != Page.SKILL && it.page != Page.CLIENT || it.arg != null) }
     }
 
     // Status bar icons follow what sits under them: the sky on Home, paper elsewhere. The navigation bar always sits on paper.
@@ -276,6 +276,8 @@ class MittenActivity : Activity() {
         Page.MEMORY -> MemoryScreen(this)
         Page.RUN -> RunScreen(this, e.arg as String)
         Page.SETUP -> SetupScreen(this)
+        Page.PEOPLE -> PeopleScreen(this)
+        Page.CLIENT -> ClientScreen(this, e.arg as String)
     }
 
     private fun show(direction: Int) {
@@ -351,15 +353,15 @@ class MittenActivity : Activity() {
     private fun trusted(i: Intent?): Entry? {
         if (i?.getStringExtra(EXTRA_KEY) != KEY) return null
         return runCatching { Page.valueOf(i.getStringExtra(EXTRA_PAGE).orEmpty()) }.getOrNull()
-            ?.takeIf { it == Page.HOME || it == Page.MENU || it == Page.SAVED_TASKS || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN || it == Page.SETUP }
-            ?.let { p -> if (p == Page.RUN) i.getStringExtra(EXTRA_RUN)?.let { Entry(p, it) } else Entry(p) }
+            ?.takeIf { it == Page.HOME || it == Page.MENU || it == Page.SAVED_TASKS || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN || it == Page.SETUP || it == Page.PEOPLE || it == Page.CLIENT }
+            ?.let { p -> if (p == Page.RUN || p == Page.CLIENT) i.getStringExtra(EXTRA_ID)?.let { Entry(p, it) } else Entry(p) }
     }
 
     companion object {
         val KEY: String = UUID.randomUUID().toString()
         private const val EXTRA_KEY = "key"
         private const val EXTRA_PAGE = "page"
-        private const val EXTRA_RUN = "run"
+        private const val EXTRA_ID = "id"
         private const val REQ_PERMISSION = 1
         private const val SHOWN_MS = 700L
         private const val STATE_PAGES = "pages"
@@ -372,7 +374,9 @@ class MittenActivity : Activity() {
             .putExtra(EXTRA_KEY, KEY).putExtra(EXTRA_PAGE, page.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-        fun openRun(ctx: Context, id: String): Intent = open(ctx, Page.RUN).putExtra(EXTRA_RUN, id)
+        fun openRun(ctx: Context, id: String): Intent = open(ctx, Page.RUN).putExtra(EXTRA_ID, id)
+
+        fun openClient(ctx: Context, id: String): Intent = open(ctx, Page.CLIENT).putExtra(EXTRA_ID, id)
 
         fun visible() = shown?.get() != null
 

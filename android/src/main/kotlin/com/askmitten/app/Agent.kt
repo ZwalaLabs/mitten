@@ -47,6 +47,7 @@ object Agent {
     private const val ID_CALL_OFFER_BASE = 9100
     private const val ID_MEMORY_BASE = 6000
     private const val ID_HELD_BASE = 9200
+    private const val ID_PAGE_BASE = 9300
     private const val ID_RULE_BASE = 100
     const val ID_UNLOCK = 4
     private const val ID_LOOK = 5
@@ -2103,6 +2104,16 @@ object Agent {
     // shown is what a lock screen that hides sensitive content may show instead: the title, unless it quotes the task.
     fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title) =
         post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown)
+
+    // How a shared chat went: a tap opens the client's page, or the people list when there is none. The lock screen leaves the client's name out.
+    fun pageNotice(ctx: Context, client: String?, title: String, text: String) {
+        val nid = ID_PAGE_BASE + (client?.let { 1 + (it.hashCode() and 63) } ?: 0)
+        val tap = PendingIntent.getActivity(
+            ctx, nid, client?.let { MittenActivity.openClient(ctx, it) } ?: MittenActivity.open(ctx, MittenActivity.Page.PEOPLE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = tap, shown = if (client == null) title else "A client's page is ready")
+    }
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)
 

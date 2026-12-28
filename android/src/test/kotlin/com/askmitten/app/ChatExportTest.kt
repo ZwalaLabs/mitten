@@ -1,0 +1,118 @@
+package com.askmitten.app
+
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.Locale
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class ChatExportTest {
+    private val zone = ZoneId.of("Asia/Kolkata")
+    private val india = Locale("en", "IN")
+
+    private fun read(text: String, title: String, locale: Locale) = ChatExport.read(text, title, locale, zone)
+    private fun chat(text: String, title: String, locale: Locale) = read(text, title, locale) as ChatExport.Read.Chat
+    private fun times(c: ChatExport.Read.Chat) = c.lines.map { LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it.at), zone).toString() }
+    private fun sides(c: ChatExport.Read.Chat) = c.lines.map { if (it.mine) "me" else "them" }
+
+    @Test
+    fun anAmericanTwelveHourChat() {
+        val c = chat(
+            """
+            12/9/26, 12:05 AM - Messages and calls are end-to-end encrypted. Only people in this chat can read, listen to, or share them. Learn more.
+            12/9/26, 12:05 AM - Tomás Rivera: Hi, is the oak table still for sale?
+            12/9/26, 12:30 PM - Amara Obi: Yes: ${'$'}450.
+            It is 180 cm long.
+
+            29.12. 18:00 - is that a good time to see it?
+            12/10/26, 6:40${'\u202f'}PM - Tomás Rivera: <Media omitted>
+            """.trimIndent(),
+            "WhatsApp Chat with Tomás Rivera.txt", Locale.US,
+        )
+        assertEquals("Tomás Rivera", c.name)
+        assertEquals(listOf("2026-12-09T00:05", "2026-12-09T12:30", "2026-12-10T18:40"), times(c))
+        assertEquals(listOf("them", "me", "them"), sides(c))
+        assertEquals("Yes: \$450.\nIt is 180 cm long.\n\n29.12. 18:00 - is that a good time to see it?", c.lines[1].text)
+        assertEquals(ChatLine(c.lines[2].at, false, "", ChatMark.MEDIA), c.lines[2])
+    }
+
+    @Test
+    fun aHindiEnglishChatWithMarkers() {
+        val c = chat(
+            """
+            01/12/26, 9:15 am - Priya Nair: Namaste, 2 BHK ka rate kya hai?
+            01/12/26, 9:20 am - Arjun Mehta: 85 lakh, thoda kam ho jayega <This message was edited>
+            02/12/26, 12:10 pm - Priya Nair: This message was deleted
+            02/12/26, 12:11 pm - Arjun Mehta: You deleted this message
+            02/12/26, 1:00 pm - Arjun Mehta: ${'\u200e'}IMG-20261202-WA0004.jpg (file attached)
+            Yeh floor plan hai
+            02/12/26, 1:05 pm - Priya Nair: ठीक है, कल मिलते हैं
+            """.trimIndent(),
+            "WhatsApp Chat with Priya Nair (1).txt", india,
+        )
+        assertEquals(listOf("them", "me", "them", "me", "me", "them"), sides(c))
+        assertEquals(listOf(null, ChatMark.EDITED, ChatMark.DELETED, ChatMark.DELETED, ChatMark.MEDIA, null), c.lines.map { it.mark })
+        assertEquals("85 lakh, thoda kam ho jayega", c.lines[1].text)
+        assertEquals("IMG-20261202-WA0004.jpg\nYeh floor plan hai", c.lines[4].text)
+        assertEquals(listOf("2026-12-01T09:15", "2026-12-02T13:05"), times(c).let { listOf(it.first(), it.last()) })
+    }
+
+    @Test
+    fun anArabicEnglishChatWithDirectionMarksAndArabicDigits() {
+        val c = chat(
+            """
+            ٢٨${'\u200f'}/١٢${'\u200f'}/٢٠٢٦، ١٢:٠٥ ص - ${'\u200f'}ليلى حداد: مرحبا، كم سعر the blue sofa؟
+            ٢٨${'\u200f'}/١٢${'\u200f'}/٢٠٢٦، ٦:٤٠ م - Kenji Watanabe: 1,200 AED، التوصيل مجاني
+            """.trimIndent(),
+            "محادثة واتساب مع ليلى حداد.txt", Locale("ar", "EG"),
+        )
+        assertEquals("ليلى حداد", c.name)
+        assertEquals(listOf("2026-12-28T00:05", "2026-12-28T18:40"), times(c))
+        assertEquals(listOf("them", "me"), sides(c))
+        assertEquals("1,200 AED، التوصيل مجاني", c.lines[1].text)
+    }
+
+    @Test
+    fun dayAndMonthComeFromThePhoneUnlessTheFileSaysOtherwise() {
+        fun first(locale: Locale, vararg days: String) =
+            times(chat(days.joinToString("\n") { "$it, 18:40 - Mei Lin: hello" }, "WhatsApp Chat with Mei Lin.zip", locale)).first().take(10)
+        assertEquals("2026-03-04", first(Locale.US, "3/4/26"))
+        assertEquals("2026-04-03", first(india, "3/4/26"))
+        assertEquals("2026-04-03", first(Locale.US, "3/4/26", "13/4/26"))
+        assertEquals("2026-03-04", first(india, "3/4/26", "3/14/26"))
+        assertEquals("2026-01-05", first(Locale.US, "5/1/26", "6/1/26", "1/2/26"))
+        assertEquals("2026-04-03", first(Locale.US, "2026-04-03"))
+    }
+
+    @Test
+    fun otherSeparatorsAndHalvesOfTheDay() {
+        fun one(header: String, locale: Locale) = times(chat("$header - Kenji: ok", "WhatsApp Chat with Kenji.txt", locale)).single()
+        assertEquals("2026-12-29T18:40", one("29.12.26, 18:40", Locale.GERMANY))
+        assertEquals("2026-12-29T18:40", one("29/12/2026 à 18:40", Locale.FRANCE))
+        assertEquals("2026-12-29T18:40", one("29/12/26, 6:40 p. m.", Locale("es", "CO")))
+        assertEquals("2026-12-29T18:40", one("2026/12/29 下午6:40", Locale.TAIWAN))
+    }
+
+    @Test
+    fun aGroupIsTurnedDown() {
+        val three = "1/12/26, 10:00 - Aisha: hi\n1/12/26, 10:01 - Kenji: hello\n1/12/26, 10:02 - Lucía: hola"
+        assertEquals(ChatExport.Read.Group, read(three, "WhatsApp Chat with Aisha.txt", india))
+        val quiet = "1/12/26, 10:00 - Arjun created group \"Site visit\"\n1/12/26, 10:01 - Arjun: who is coming?"
+        assertEquals(ChatExport.Read.Group, read(quiet, "WhatsApp Chat with Site visit.txt", india))
+    }
+
+    @Test
+    fun sidesAreNeverGuessed() {
+        val two = "1/12/26, 10:00 - Aisha Khan: hi\n1/12/26, 10:01 - Khan: hello"
+        assertEquals(ChatExport.Read.Unsure, read(two, "chat.txt", india))
+        assertEquals(listOf("them", "me"), sides(chat(two, "WhatsApp Chat with Aisha Khan.txt", india)))
+        val unanswered = chat("1/12/26, 10:01 - Khan: the quote is ready", "WhatsApp Chat with Aisha Khan.txt", india)
+        assertEquals("Aisha Khan" to listOf("me"), unanswered.name to sides(unanswered))
+    }
+
+    @Test
+    fun otherTextIsNotAChat() {
+        assertEquals(ChatExport.Read.NotAChat, read("Shopping: rice, tea\n29/12/26 call Mei", "notes.txt", india))
+        assertEquals(ChatExport.Read.NotAChat, read("", "WhatsApp Chat with Mei.txt", india))
+    }
+}

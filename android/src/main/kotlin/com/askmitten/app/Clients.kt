@@ -1,0 +1,173 @@
+package com.askmitten.app
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.InputStream
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.zip.ZipInputStream
+
+data class Client(
+    val id: String,
+    // As the chat names them, which is what tells a later share of the same chat apart from a new one.
+    val name: String,
+    // The phone's contact, only when exactly one has this name.
+    val contact: Long? = null,
+    val number: String = "",
+    // When the chat's last message was sent, and each side's.
+    val upTo: Long,
+    val theirs: Long? = null,
+    val mine: Long? = null,
+    val last: ChatLine,
+)
+
+// The people whose chats were shared with Mitten: clients.json lists them, client-ID.json holds each one's messages.
+object Clients {
+    private const val FILE = "clients.json"
+    // Around 200,000 messages; the biggest chat WhatsApp exports is far smaller.
+    private const val MAX_BYTES = 20_000_000
+    private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var cache: List<Client>? = null
+
+    fun list(ctx: Context): List<Client> = synchronized(this) { load(ctx) }
+
+    fun find(ctx: Context, id: String) = list(ctx).firstOrNull { it.id == id }
+
+    fun messages(context: Context, id: String, then: (List<ChatLine>) -> Unit) {
+        val ctx = context.applicationContext
+        io.execute {
+            val l = lines(ctx, id)
+            main.post { then(l) }
+        }
+    }
+
+    // The streams are already open, so the sender's short-lived grant no longer matters. Closes them.
+    fun receive(context: Context, shared: List<Pair<String, InputStream>>) {
+        val ctx = context.applicationContext
+        io.execute {
+            runCatching {
+                val reads = shared.map { (title, s) -> s.use { read(ctx, title, it) } }
+                when (val r = reads.firstOrNull { it is ChatExport.Read.Chat } ?: reads.firstOrNull { it != ChatExport.Read.NotAChat }) {
+                    is ChatExport.Read.Chat -> put(ctx, r)
+                    ChatExport.Read.Group -> Agent.pageNotice(ctx, null, "That's a group chat", "I only make pages for one person at a time. Export your chat with that person instead.")
+                    ChatExport.Read.Unsure -> Agent.pageNotice(ctx, null, "I couldn't tell who wrote what", "It may be a group, or a file that was renamed. Export your chat with one person straight from WhatsApp.")
+                    else -> Agent.pageNotice(ctx, null, "I found no chat in that", "In WhatsApp, open the person's chat, tap Export chat and pick me.")
+                }
+            }.onFailure {
+                Log.w("mitten", "shared chat not kept: ${it.javaClass.simpleName}")
+                Agent.pageNotice(ctx, null, "I couldn't keep that chat", "The file may be too big, or your phone may be out of space. Export it again without media.")
+            }
+            main.post { Agent.onChange?.invoke() }
+        }
+    }
+
+    private fun read(ctx: Context, title: String, stream: InputStream): ChatExport.Read {
+        val s = BufferedInputStream(stream)
+        s.mark(2)
+        val zip = s.read() == 'P'.code && s.read() == 'K'.code
+        s.reset()
+        if (!zip) return parse(ctx, title, s)
+        val z = ZipInputStream(s)
+        var found: ChatExport.Read = ChatExport.Read.NotAChat
+        while (found == ChatExport.Read.NotAChat) {
+            val e = z.nextEntry ?: break
+            val name = e.name.substringAfterLast('/')
+            if (BuildConfig.DEBUG) Log.d("mitten", "shared zip holds: $name")
+            if (name.endsWith(".txt", ignoreCase = true)) found = parse(ctx, name, z)
+        }
+        return found
+    }
+
+    private fun parse(ctx: Context, title: String, s: InputStream): ChatExport.Read {
+        val f = File.createTempFile("share", ".txt", ctx.cacheDir)
+        try {
+            f.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                var size = 0
+                while (true) {
+                    val n = s.read(buf)
+                    if (n < 0) break
+                    size += n
+                    if (size > MAX_BYTES) error("too big")
+                    out.write(buf, 0, n)
+                }
+            }
+            return ChatExport.read(f.readText(), title, Locale.getDefault())
+        } finally {
+            f.delete()
+        }
+    }
+
+    // An export is the whole chat, so it replaces what was kept.
+    private fun put(ctx: Context, chat: ChatExport.Read.Chat) {
+        val old = list(ctx).firstOrNull { it.name == chat.name }
+        val id = old?.id ?: UUID.randomUUID().toString().take(8)
+        val seen = if (old == null) emptySet() else lines(ctx, id).toSet()
+        val last = chat.lines.last()
+        val who = (Contacts.pick(ctx, chat.name) as? Contacts.Pick.One)?.n?.takeIf { it.id > 0 && (Contacts.isNumber(chat.name) || it.name.trim().equals(chat.name, ignoreCase = true)) }
+        val client = Client(id, chat.name, who?.id, who?.number.orEmpty(), last.at, chat.lines.lastOrNull { !it.mine }?.at, chat.lines.lastOrNull { it.mine }?.at, last)
+        write(ctx, "client-$id.json", JSONArray(chat.lines.map(::json)))
+        val all = (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo }
+        write(ctx, FILE, JSONArray(all.map(::json)))
+        synchronized(this) { cache = all }
+        val new = chat.lines.count { it !in seen }
+        Log.i("mitten", "client page kept: ${chat.lines.size} messages, $new new, contact ${if (who != null) "linked" else "not linked"}")
+        val upTo = "From your chat up to ${Wording.at(ctx, last.at)}."
+        if (old == null) Agent.pageNotice(ctx, id, "${chat.name}'s page is ready", upTo)
+        else Agent.pageNotice(ctx, id, "${chat.name}'s page is up to date", (if (new == 1) "1 new message. " else if (new > 0) "$new new messages. " else "Nothing new. ") + upTo)
+    }
+
+    private fun load(ctx: Context): List<Client> = cache ?: read(ctx, FILE, ::client).also { cache = it }
+
+    private fun lines(ctx: Context, id: String) = read(ctx, "client-$id.json", ::line)
+
+    private fun <T> read(ctx: Context, name: String, one: (JSONObject) -> T): List<T> = runCatching {
+        val f = File(ctx.filesDir, name)
+        if (!f.isFile) return emptyList()
+        val a = JSONArray(f.readText())
+        (0 until a.length()).map { one(a.getJSONObject(it)) }
+    }.getOrElse {
+        Log.w("mitten", "clients unreadable: ${it.javaClass.simpleName}")
+        emptyList()
+    }
+
+    private fun write(ctx: Context, name: String, a: JSONArray) {
+        val tmp = File(ctx.filesDir, "$name.tmp")
+        tmp.writeText(a.toString())
+        if (!tmp.renameTo(File(ctx.filesDir, name))) error("rename failed")
+    }
+
+    private fun json(c: Client) = JSONObject().apply {
+        put("id", c.id)
+        put("name", c.name)
+        c.contact?.let { put("contact", it) }
+        put("number", c.number)
+        put("upTo", c.upTo)
+        c.theirs?.let { put("theirs", it) }
+        c.mine?.let { put("mine", it) }
+        put("last", json(c.last))
+    }
+
+    private fun client(o: JSONObject) = Client(
+        o.getString("id"), o.getString("name"), if (o.has("contact")) o.getLong("contact") else null, o.optString("number"), o.getLong("upTo"),
+        if (o.has("theirs")) o.getLong("theirs") else null, if (o.has("mine")) o.getLong("mine") else null, line(o.getJSONObject("last")),
+    )
+
+    private fun json(l: ChatLine) = JSONObject().apply {
+        put("at", l.at)
+        put("mine", l.mine)
+        put("text", l.text)
+        l.mark?.let { put("mark", it.name) }
+    }
+
+    private fun line(o: JSONObject) =
+        ChatLine(o.getLong("at"), o.getBoolean("mine"), o.getString("text"), o.optString("mark").ifEmpty { null }?.let { ChatMark.valueOf(it) })
+}

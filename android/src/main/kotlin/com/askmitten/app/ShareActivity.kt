@@ -1,0 +1,36 @@
+package com.askmitten.app
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Log
+import android.widget.Toast
+
+// Where "Export chat" lands. It opens the files while it still may and closes at once: the agent can't work while a Mitten page is in front.
+class ShareActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val uris = streams().filter { it.scheme == "content" }
+        if (BuildConfig.DEBUG) Log.d("mitten", "shared: ${intent.action} ${intent.type}, ${uris.size} streams, extras ${intent.extras?.keySet()}")
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+        Clients.receive(this, uris.mapNotNull { u -> runCatching { contentResolver.openInputStream(u) }.getOrNull()?.let { (name(u) ?: subject.orEmpty()) to it } })
+        Toast.makeText(applicationContext, "on it. i'll tell you when the page is ready.", Toast.LENGTH_SHORT).show()
+        finish()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun streams(): List<Uri> = runCatching {
+        if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+        } else {
+            listOfNotNull(if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableExtra(Intent.EXTRA_STREAM))
+        }
+    }.getOrNull().orEmpty()
+
+    private fun name(u: Uri): String? = runCatching {
+        contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull()
+}
