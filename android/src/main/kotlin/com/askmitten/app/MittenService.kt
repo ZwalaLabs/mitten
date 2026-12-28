@@ -2271,7 +2271,7 @@ class MittenService : AccessibilityService() {
             return "$head, which doesn't read as $name; nothing typed. If it is the chat the user meant, type with phone type; " +
                 "if not, tell the user $wrong\n" + finalScreen()
         }
-        if (text.isBlank()) return finalScreen().let { "$head${if (atEnd) newest(it) else ""}\n$it" }
+        if (text.isBlank()) return finalScreen().let { if (atEnd) "$head${newest(it)}\n$it${inOrder()}" else "$head\n$it" }
         val held = boxText(box)
         if (held.isNotBlank() && !ownField(box)) {
             return "$head; nothing typed: its message box holds the user's unsent text “${clip(held.trim(), 60)}”. For a draft, leave it and say so. " +
@@ -2288,21 +2288,21 @@ class MittenService : AccessibilityService() {
     // The newest is the lowest timed line on screen, since some apps print theirs newest first; said only when that line is
     // marked, as an unmarked photo or sticker leaves the times to decide. Each line's number indexes `bounds`.
     private fun newest(screen: String): String {
-        val timed = screen.lineSequence().mapNotNull { l ->
+        val last = screen.lineSequence().mapNotNull { l ->
             val i = l.takeIf { it.startsWith('[') }?.substringAfter('[')?.substringBefore(']')?.toIntOrNull()?.minus(1) ?: return@mapNotNull null
             bounds.getOrNull(i)?.takeIf { CLOCK.containsMatchIn(l) }?.let { l to it.bottom }
-        }.sortedByDescending { it.second }.map { it.first }.toList()
-        val last = timed.firstOrNull() ?: return ""
-        // Rows show a time but no day, so a model took 21:40 last week for newer than 18:10 yesterday; the order is said outright.
-        val order = if (theirs.isEmpty()) "" else "\nfrom them on this screen, newest first:\n" +
-            theirs.withIndex().joinToString("\n") { (i, t) -> "${i + 1}. $t" }
+        }.maxByOrNull { it.second }?.first ?: return ""
         return when {
-            last.endsWith(" (${Sides.YOU})") -> "; the newest message is the user's own, with nothing from them after it$order"
-            last.endsWith(" (${Sides.THEM})") -> "; the newest message is theirs$order"
+            last.endsWith(" (${Sides.YOU})") -> "; the newest message is the user's own, with nothing from them after it"
+            last.endsWith(" (${Sides.THEM})") -> "; the newest message is theirs"
             last.endsWith(" (${Sides.UNSURE})") -> "; the screen doesn't show who wrote the newest message"
             else -> ""
         }
     }
+
+    // Rows show a time but no day, so a model took 21:40 last week for newer than 18:10 yesterday. Said after the screen: above
+    // it, 2 of 5 Oppo runs still went by the screen's order.
+    private fun inOrder() = if (theirs.isEmpty()) "" else "\nWhat they wrote on this screen, newest first:\n" + theirs.withIndex().joinToString("\n") { (i, t) -> "${i + 1}. $t" }
 
     // A chat with unread messages opens at the first unread one, above the newest: on the Oppo a reply check then read the older screen as the end.
     // True once nothing is left below: no tall list scrolls on, or none is there.
