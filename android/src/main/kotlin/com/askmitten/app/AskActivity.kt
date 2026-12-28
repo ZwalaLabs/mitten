@@ -429,6 +429,8 @@ class AskActivity : Activity() {
 
         result = text(Type.text18).apply {
             maxLines = 8
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(Space.s24))
             // Focusable through its movement method, so keys can scroll a long answer.
             movementMethod = ScrollingMovementMethod()
             defaultFocusHighlightEnabled = false
