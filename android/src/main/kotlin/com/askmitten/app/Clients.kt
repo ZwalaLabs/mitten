@@ -81,7 +81,7 @@ object Clients {
     // Each stream comes with the names it was shared under, and is already open, so the sender's short-lived grant no longer matters. Closes them.
     fun receive(context: Context, shared: List<Pair<List<String>, InputStream>>) {
         val ctx = context.applicationContext
-        io.execute {
+        held(ctx) {
             runCatching {
                 val reads = ArrayList<ChatExport.Read>()
                 var broken: Throwable? = null
@@ -105,6 +105,8 @@ object Clients {
             main.post { Agent.onChange?.invoke() }
         }
     }
+
+    private fun held(ctx: Context, work: () -> Unit) = CallService.hold(ctx, "Reading your chat") { io.submit(Runnable(work)).get() }
 
     private fun read(ctx: Context, titles: List<String>, stream: InputStream): ChatExport.Read {
         val s = BufferedInputStream(stream)

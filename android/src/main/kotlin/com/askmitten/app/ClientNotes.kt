@@ -9,7 +9,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.concurrent.thread
 
 // Stored by name in clients.json: add names, never rename one.
 enum class NoteKind { OWE, WAIT, WANTS, BUDGET, PRICE }
@@ -69,7 +68,7 @@ object ClientNotes {
         failures -= id
         working += id
         changed()
-        thread(name = "mitten-notes", isDaemon = true) {
+        CallService.hold(ctx, "Looking for what's pending") {
             val recent = lines.takeLast(RECENT)
             val made = runCatching {
                 val said = Endpoint.said(ctx, listOf(PROMPT, numbered(recent, ZoneId.systemDefault())), MAX_TOKENS, RunSource.USER, whole = true, what = "client notes",

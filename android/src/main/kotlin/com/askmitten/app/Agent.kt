@@ -2117,12 +2117,12 @@ object Agent {
         PendingIntent.getActivity(ctx, nid, page, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     // Held by CallService while it works. In the working group, so it never pops up over what the user is doing.
-    fun callNotice(ctx: Context): Notification {
+    fun workNotice(ctx: Context, title: String): Notification {
         manager(ctx)
         return Notification.Builder(ctx, CHANNEL_WORKING)
             .setSmallIcon(R.drawable.ic_pebble_small)
             .setColor(Look.accent)
-            .setContentTitle("Writing out a call")
+            .setContentTitle(title)
             .setContentText("I'll tell you when it's done.")
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)

@@ -8,17 +8,35 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
-// Writes out recorded calls behind a visible notification: without one, Android freezes Mitten about 10 seconds after it leaves the
-// screen. Android starts it again with the same call if Mitten is killed, and Calls.add then sends only what is missing.
+// Writes out recorded calls, and does the other work on clients that a model answers, behind a visible notification: without one,
+// Android freezes Mitten about 10 seconds after it leaves the screen. Android starts it again with the same call if Mitten is killed, and Calls.add then sends only what is missing.
 class CallService : Service() {
     companion object {
         private const val EXTRA_FILE = "file"
         private const val EXTRA_WHO = "who"
         private const val EXTRA_AT = "at"
         private const val EXTRA_AUTO = "auto"
+        private const val EXTRA_HELD = "held"
+        private const val EXTRA_TITLE = "title"
+
+        // Work whose open files or question can't travel in an intent. It doesn't come back after Mitten is killed.
+        private val held = ConcurrentHashMap<String, () -> Unit>()
+
+        // Runs the work after what is already here, and keeps Mitten awake until it returns.
+        fun hold(context: Context, title: String, work: () -> Unit) {
+            val ctx = context.applicationContext
+            val key = UUID.randomUUID().toString()
+            held[key] = work
+            runCatching { ctx.startForegroundService(Intent(ctx, CallService::class.java).putExtra(EXTRA_HELD, key).putExtra(EXTRA_TITLE, title)) }.onFailure {
+                Log.w("mitten", "working without a notification: $it")
+                held.remove(key)?.let { thread(name = "mitten-held") { it() } }
+            }
+        }
 
         // auto: picked up after a call, not handed over by the user.
         fun start(ctx: Context, r: Recording, auto: Boolean) {
@@ -71,7 +89,14 @@ class CallService : Service() {
 
     override fun onStartCommand(intent: Intent, flags: Int, startId: Int): Int {
         // Android can refuse this to a service it restarted itself; the work still goes on for as long as it is let.
-        runCatching { startForeground(Agent.ID_CALL_WRITING, Agent.callNotice(this)) }.onFailure { Log.w("mitten", "writing out a call without its notification: $it") }
+        runCatching { startForeground(Agent.ID_CALL_WRITING, Agent.workNotice(this, intent.getStringExtra(EXTRA_TITLE) ?: "Writing out a call")) }.onFailure { Log.w("mitten", "writing out a call without its notification: $it") }
+        intent.getStringExtra(EXTRA_HELD)?.let { key ->
+            work.execute {
+                runCatching { held.remove(key)?.invoke() }.onFailure { Log.w("mitten", "work on a client stopped: ${it.javaClass.simpleName}", it.takeIf { BuildConfig.DEBUG }) }
+                stopSelf(startId)
+            }
+            return START_REDELIVER_INTENT
+        }
         val r = Recording(
             intent.data!!, intent.getStringExtra(EXTRA_FILE)!!, intent.getStringExtra(EXTRA_WHO),
             if (intent.hasExtra(EXTRA_AT)) intent.getLongExtra(EXTRA_AT, 0) else null, 0,
