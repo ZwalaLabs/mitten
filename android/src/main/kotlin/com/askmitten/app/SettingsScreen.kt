@@ -533,6 +533,8 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
                 (if (ep.ours) "through Mitten's server to an AI model" else "to an AI model through OpenRouter, with your own key") + " when you share the chat, and again when you ask me to look again." +
                 (if (ep.ours) " i ask the server to keep no record of them, whether “share usage stats” is on or off." else ""),
             "when you talk" to "your phone's voice typing turns your voice into words. on most phones that is Google's.",
+            "recorded calls" to "if you let me find your recorded calls, i pick up the recording by myself when a call with one of your clients ends. i never open calls with anyone else, unless you share one with me. its sound goes through Mitten's server to an AI model that writes out what was said. " +
+                "if the recording is named after a person, that name goes too, so it's spelled right. i keep the words on this phone, not the sound.",
             "“whenever…” rules" to "i read notifications from the app you chose, or from every app if you said any app. $whenever",
             "what stays here" to (if (inApp) "your one-time tasks, routines and rules, and your settings stay on this phone." else "your one-time tasks, routines and rules, your settings and the pairing with my engine stay on this phone.") +
                 " so do the things you asked me to remember, and activity: what you asked, what i did and how it ended, for your last ${RunLog.MAX} tasks. clear it from the activity page." +

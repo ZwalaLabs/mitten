@@ -89,6 +89,8 @@ object Agent {
     // How long after a call tap the call may take to go live before the run's answer shows anyway.
     private const val LIVE_WAIT_MS = 5_000L
     const val ID_CALL = 9
+    const val ID_CALL_WRITING = 14
+    const val ID_CALL_ADDED_BASE = 9400
     private const val HALT_MS = 40_000L
     private const val SENDS_WAIT_MS = 15_000L
     private const val UNLOCK_MS = 60_000L
@@ -2113,6 +2115,22 @@ object Agent {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = tap, shown = if (client == null) title else "A client's page is ready")
+    }
+
+    // Held by CallService while it works. In the working group, so it never pops up over what the user is doing.
+    fun callNotice(ctx: Context): Notification {
+        manager(ctx)
+        return Notification.Builder(ctx, CHANNEL_WORKING)
+            .setSmallIcon(R.drawable.ic_pebble_small)
+            .setColor(Look.accent)
+            .setContentTitle("Writing out a call")
+            .setContentText("I'll tell you when it's done.")
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setGroup(GROUP_WORKING).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+            // Android otherwise holds this back for its first 10 seconds.
+            .apply { if (android.os.Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
+            .build()
     }
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)

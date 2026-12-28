@@ -57,6 +57,10 @@ object Contacts {
     // Every number saved under exactly this name, whoever holds it.
     fun exactly(ctx: Context, name: String) = rows(ctx, Phone.CONTENT_URI) { it.trim().equals(name.trim(), ignoreCase = true) }
 
+    // The numbers of the one contact with exactly this name; none when two share it, or without access.
+    fun numbers(ctx: Context, name: String): List<String> =
+        rows(ctx, Phone.CONTENT_URI) { it.trim().equals(name.trim(), ignoreCase = true) }.takeIf { l -> l.distinctBy { it.id }.size == 1 }.orEmpty().map { it.number }
+
     // Scripts written without spaces (田中 in 田中太郎) fit anywhere in the name; any other script only by whole words.
     fun fits(given: String, name: String) = key(given) == key(name) || unspaced(given) && key(given).isNotEmpty() && key(name).contains(key(given)) ||
         words(given).let { g -> g.isNotEmpty() && g.all { it in words(name) } }

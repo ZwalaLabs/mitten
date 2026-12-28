@@ -191,8 +191,8 @@ export async function chat(
 	const body = new TextEncoder().encode(JSON.stringify(cacheMarks(shaped.body)));
 	const amount = holdFor(body.byteLength, outTokens(model, maxTokens), inPerM, outPerM);
 
-	// Everything from the first hold to the last charge runs under waitUntil, so a client that hangs up at any point
-	// can't cancel the work that settles its holds; holds also expire on their own (meter.ts).
+	// Everything from the first hold to the last charge runs under waitUntil, so a client that hangs up leaves 30 seconds
+	// for the work that settles its holds; one still unsettled later counts as spent (meter.ts).
 	let respond!: (r: Response) => void;
 	const response = new Promise<Response>((ok) => (respond = ok));
 	ctx.waitUntil(
@@ -762,6 +762,240 @@ export async function look(
 	return work;
 }
 
+// A recorded phone call, or a part of one, written out with who spoke when. Like a look, nothing here is traced or logged
+// but sizes, seconds and cost: the audio and the words go back to the phone and stay there.
+export const TRANSCRIBE_MODEL = "elevenlabs/scribe-v3";
+// The phone converts anything else, such as the .amr many dialers save.
+const AUDIO_FORMATS = ["m4a", "mp3", "wav", "aac", "flac", "ogg", "webm"];
+// Five minutes is about 1.6 MB of base64 as 32 kbit/s AAC and 6.4 MB as a dialer's own 128 kbit/s MP3. Each request is held
+// in memory several times over, and an isolate has 128 MB.
+const MAX_AUDIO_BODY = 8 * 1024 * 1024;
+// OpenRouter's upstream gives up after 60 seconds; the rest is for the upload.
+const TRANSCRIBE_DEADLINE_MS = 75_000;
+// Held for each 1.6 MB of base64 begun: seven minutes at $0.00007 a second with terms (December 2026), the length of that much
+// sound at 24 kbit/s. Its real length isn't known before the answer.
+export const TRANSCRIBE_HOLD = 0.03;
+const HOLD_CHARS = 1.6 * 1024 * 1024;
+const MAX_TERMS = 100;
+
+type Heard = {
+	text?: string;
+	language?: string;
+	words?: { word: string; start: number; end: number; speaker?: number | string }[];
+	usage?: { seconds?: number; cost?: number };
+};
+export type Said = { start: number; end: number; speaker: number; text: string };
+
+// ElevenLabs refuses the whole request over one term with these characters, over 50 characters or over 5 words, and a
+// contact's name can be anything. It doesn't say what splits words, so anything but a letter, mark or digit does here.
+const term = (t: string) =>
+	(
+		t
+			.replace(/[<>{}[\]\\]/g, " ")
+			.replace(/\s+/g, " ")
+			.match(/^[^\p{L}\p{M}\p{N}]*(?:[\p{L}\p{M}\p{N}]+[^\p{L}\p{M}\p{N}]*){0,5}/u)?.[0] ?? ""
+	)
+		.trim()
+		.slice(0, 50)
+		.trim();
+
+// One entry per turn of speech, speakers numbered from 0 in the order they first talk. Spaces come from the full text, since
+// words arrive without them and some languages don't use any.
+export function turns({ text = "", words = [] }: Heard): Said[] {
+	const out: Said[] = [];
+	const speakers: unknown[] = [];
+	let at = 0;
+	for (const w of words) {
+		const word = w.word.trim();
+		if (!word) continue;
+		const found = text.indexOf(word, at);
+		const gap = found === at ? "" : " ";
+		if (found >= 0) at = found + word.length;
+		if (!speakers.includes(w.speaker)) speakers.push(w.speaker);
+		const speaker = speakers.indexOf(w.speaker);
+		const last = out.at(-1);
+		if (last?.speaker === speaker) {
+			last.text += gap + word;
+			last.end = w.end;
+		} else out.push({ start: w.start, end: w.end, speaker, text: word });
+	}
+	return out;
+}
+
+export async function transcribe(
+	req: Request,
+	env: Cloudflare.Env,
+	ctx: Ctx,
+	meter: Meter,
+): Promise<Response> {
+	const t0 = Date.now();
+	const auth = req.headers.get("Authorization") ?? "";
+	const id = auth.startsWith("Bearer ")
+		? await verify(env.TOKEN_SECRET, auth.slice(7).trim())
+		: null;
+	if (!id) return fail(401, "bad_token", "This install's token isn't valid.");
+	const who = await idHash(id);
+	if (!(await env.CHAT_LIMIT.limit({ key: who })).success)
+		return fail(429, "rate_limited", "Too many requests; slow down.", {}, { "Retry-After": "10" });
+	if (Number(req.headers.get("Content-Length") ?? 0) > MAX_AUDIO_BODY) return tooLarge();
+	const raw = await readBody(req, MAX_AUDIO_BODY);
+	if (!raw) return tooLarge();
+	let client: Record<string, unknown>;
+	try {
+		client = JSON.parse(new TextDecoder().decode(raw)) ?? {};
+	} catch {
+		return fail(400, "bad_request", "The body is not JSON.");
+	}
+	const { audio, format, terms = [] } = client;
+	if (typeof format !== "string" || !AUDIO_FORMATS.includes(format))
+		return fail(400, "bad_format", `format must be one of ${AUDIO_FORMATS.join(", ")}.`);
+	// Looks for one wrong character rather than matching the whole string, which can overflow the regex stack at this size.
+	if (typeof audio !== "string" || !audio || /[^A-Za-z0-9+/]/.test(audio.replace(/={1,2}$/, "")))
+		return fail(400, "bad_request", "audio must be base64.");
+	if (
+		!Array.isArray(terms) ||
+		terms.length > MAX_TERMS ||
+		!terms.every((t) => typeof t === "string")
+	)
+		return fail(400, "bad_request", `terms must be a list of at most ${MAX_TERMS} texts.`);
+	const keyterms = terms.map(term).filter(Boolean);
+	const body = (keyterms: string[]) =>
+		JSON.stringify({
+			model: TRANSCRIBE_MODEL,
+			input_audio: { data: audio, format },
+			response_format: "verbose_json",
+			diarize: true,
+			// Terms add a quarter to the price, so none are sent when there are none.
+			...(keyterms.length ? { keyterms } : {}),
+			provider: {
+				only: ["elevenlabs"],
+				// The host hears the user's call.
+				zdr: true,
+				data_collection: "deny",
+				options: { elevenlabs: { num_speakers: 2, tag_audio_events: false } },
+			},
+		});
+
+	const amount = TRANSCRIBE_HOLD * Math.ceil(audio.length / HOLD_CHARS);
+
+	// Charged before it answers. This can outlast the 30 seconds waitUntil gives once a client hangs up; its holds then count as
+	// spent (meter.ts).
+	const work = (async () => {
+		const holds: [string, Hold][] = [];
+		let cost = 0;
+		let status = 0;
+		let seconds: number | undefined;
+		try {
+			const cap = num(env.DAILY_CAP_USD, 0.5);
+			const mine = await meter.allow(id, cap, amount);
+			if (!mine.ok) {
+				status = 429;
+				return limit("daily_limit", mine.resetsAt);
+			}
+			holds.push([id, mine.hold]);
+			const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
+			if (!all.ok) {
+				status = 429;
+				return limit("global_limit", all.resetsAt);
+			}
+			holds.push([GLOBAL, all.hold]);
+			const deadline = AbortSignal.timeout(TRANSCRIBE_DEADLINE_MS);
+			let heard: Heard;
+			try {
+				const post = (keyterms: string[]) =>
+					fetch(`${env.UPSTREAM_URL}/audio/transcriptions`, {
+						method: "POST",
+						headers: {
+							Authorization: `Bearer ${env.OPENROUTER_KEY}`,
+							"Content-Type": "application/json",
+							"HTTP-Referer": "https://askmitten.com",
+							"X-Title": "Mitten",
+						},
+						body: body(keyterms),
+						signal: deadline,
+					});
+				let up = await post(keyterms);
+				// Terms only help with names, so one it still refuses must not cost the call.
+				if (up.status === 400 && keyterms.length) {
+					await up.body?.cancel();
+					up = await post([]);
+				}
+				status = up.status;
+				if (!up.ok) {
+					await up.body?.cancel();
+					if (up.status === 401 || up.status === 403)
+						return fail(
+							502,
+							"upstream_auth",
+							"Mitten's AI service isn't set up right; try again later.",
+						);
+					if (up.status === 402)
+						return fail(
+							503,
+							"upstream_credits",
+							"Mitten's AI service is out of credit; try again later.",
+						);
+					if (up.status === 408 || up.status === 504 || up.status === 524)
+						return fail(504, "too_slow", "Writing out the recording took too long.");
+					return fail(
+						502,
+						"transcribe_failed",
+						`Writing out the recording failed (HTTP ${up.status}).`,
+					);
+				}
+				cost = amount;
+				heard = await up.json();
+			} catch {
+				if (deadline.aborted) {
+					// Cut off by the deadline, the request may still be billed.
+					cost = amount;
+					status = 504;
+					return fail(504, "too_slow", "Writing out the recording took too long.");
+				}
+				status = 502;
+				return fail(502, "upstream_unreachable", "Couldn't reach the speech service.");
+			}
+			cost = heard.usage?.cost ?? cost;
+			seconds = heard.usage?.seconds;
+			const segments = turns(heard);
+			// Silence is an answer with no turns; words that came back in another shape are not.
+			if (typeof heard.text !== "string" || (heard.text.trim() && !segments.length)) {
+				status = 502;
+				return fail(502, "transcribe_failed", "The speech service sent a broken answer.");
+			}
+			return Response.json(
+				{ language: heard.language, seconds, segments },
+				{ headers: { "Cache-Control": "no-store" } },
+			);
+		} catch (e) {
+			status = 500;
+			log({
+				at: "transcribe",
+				install: who,
+				error: e instanceof Error ? e.name : "unknown",
+			});
+			return fail(500, "internal", "Something went wrong in Mitten's AI service.");
+		} finally {
+			const charged = await Promise.all(holds.map(([key, h]) => meter.charge(key, h, cost))).then(
+				() => true,
+				() => false,
+			);
+			log({
+				at: "transcribe",
+				install: who,
+				status,
+				cost,
+				charged,
+				seconds,
+				kb: Math.round(audio.length / 1024),
+				ms: Date.now() - t0,
+			});
+		}
+	})();
+	ctx.waitUntil(work);
+	return work;
+}
+
 const MAX_END = 256 * 1024;
 
 // The app says a run is over, for its trace only, so the answer doesn't wait for it or say whether it was stored.
@@ -838,6 +1072,10 @@ export default {
 		if (pathname === "/v1/look") {
 			if (req.method !== "POST") return fail(405, "method", "Use POST.");
 			return look(req, env, ctx, new DurableObjectMeter(ctx.exports.MeterObject));
+		}
+		if (pathname === "/v1/transcribe") {
+			if (req.method !== "POST") return fail(405, "method", "Use POST.");
+			return transcribe(req, env, ctx, new DurableObjectMeter(ctx.exports.MeterObject));
 		}
 		if (pathname === "/v1/runs/end") {
 			if (req.method !== "POST") return fail(405, "method", "Use POST.");
