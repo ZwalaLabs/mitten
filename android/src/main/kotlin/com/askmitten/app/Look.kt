@@ -131,12 +131,13 @@ object Look {
     // Headlines stop growing with Android's text size here, or one long name would outgrow a 360 dp phone.
     fun px(ctx: Context, t: Text) = minOf(sp(ctx, t.size), dp(ctx, Space.s48).toFloat())
 
+    fun line(ctx: Context, t: Text) = minOf(sp(ctx, t.size * t.line), px(ctx, t) * t.line).toInt()
+
     fun type(v: TextView, t: Text, weight: Int = Weight.text, color: Int? = null) {
         v.typeface = font(v.context, weight)
-        val size = px(v.context, t)
-        v.setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
+        v.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(v.context, t))
         v.letterSpacing = t.tracking
-        val line = minOf(sp(v.context, t.size * t.line), size * t.line).toInt()
+        val line = line(v.context, t)
         if (Build.VERSION.SDK_INT >= 28) v.lineHeight = line else v.setLineSpacing((line - v.paint.getFontMetricsInt(null)).toFloat(), 1f)
         color?.let(v::setTextColor)
     }

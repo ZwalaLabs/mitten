@@ -15,7 +15,6 @@ import android.text.StaticLayout
 import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.text.TextUtils
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -247,11 +246,14 @@ class Highlight(private val svc: MittenService, private val say: String, private
         }
 
         private fun wrapped(max: Int): StaticLayout {
+            val step = context.texts.row
             ink.typeface = Look.font(context, Weight.strong)
-            ink.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, Type.text16.size, resources.displayMetrics)
+            ink.textSize = Look.px(context, step)
+            ink.letterSpacing = step.tracking
             ink.color = tone("ink")
+            val gap = (Look.line(context, step) - ink.getFontMetricsInt(null)).toFloat()
             fun lay(w: Int) = StaticLayout.Builder.obtain(say, 0, say.length, ink, w).setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR).setMaxLines(4).setEllipsize(TextUtils.TruncateAt.END).build()
+                .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR).setLineSpacing(gap, 1f).setMaxLines(4).setEllipsize(TextUtils.TruncateAt.END).build()
             val l = lay(max)
             return lay((0 until l.lineCount).maxOf { ceil(l.getLineWidth(it)).toInt() }.coerceIn(1, max))
         }
@@ -275,7 +277,7 @@ class Highlight(private val svc: MittenService, private val say: String, private
             val room = room()
             val padX = dp(Space.s16)
             val padY = dp(Space.s12)
-            val text = wrapped((minOf(room.right - room.left, dp(300f)) - 2 * padX).coerceAtLeast(1))
+            val text = wrapped((minOf(room.right - room.left, dp(340f)) - 2 * padX).coerceAtLeast(1))
             fun placed(m: Keys.Box?) = place(box, text.width + 2 * padX, text.height + 2 * padY, room, dp(Space.s8), dp(40f), dp(72f), dp(20f), m)
             val around = menu?.let { Keys.Box(minOf(it.left - at[0], box.left), minOf(it.top - at[1], box.top), maxOf(it.right - at[0], box.right), maxOf(it.bottom - at[1], box.bottom)) }
             val spot = around?.let { placed(it) } ?: placed(null) ?: return
