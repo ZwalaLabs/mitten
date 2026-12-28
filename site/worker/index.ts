@@ -209,7 +209,7 @@ let known: { version: string | null; at: number } | undefined;
 // the empty list, and unlike GitHub's API has no limit of 60 requests an hour.
 async function released() {
   if (known && Date.now() - known.at < RELEASED_MS) return known.version;
-  const res = await fetch(`${RELEASES}/latest`, { method: 'HEAD', redirect: 'manual' });
+  const res = await fetch(`${RELEASES}/latest`, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(3000) });
   const to = res.headers.get('location');
   const version = to?.match(/\/releases\/tag\/v(\d+\.\d+\.\d+)$/)?.[1] ?? null;
   if (!version && to !== RELEASES) throw new Error(`GitHub answered ${res.status}`);
@@ -224,6 +224,16 @@ async function latest(request: Request) {
     () => `${RELEASES}/latest`,
   );
   return new Response(null, { status: 302, headers: { location: to, 'cache-control': 'no-store' } });
+}
+
+// Once a release is out, the early-access pages and their links would only hand out an older app for an email.
+async function early(request: Request, env: Env, pathname: string) {
+  const page = pathname.split('/')[1];
+  if (await released().catch(() => null)) {
+    const to = page === 'dl' ? '/dl/latest' : `/download/?utm_source=${page}`;
+    return new Response(null, { status: 302, headers: { location: new URL(to, request.url).toString(), 'cache-control': 'no-store' } });
+  }
+  return page === 'dl' ? download(request, env, pathname.slice(4)) : env.ASSETS.fetch(request);
 }
 
 const POSTHOG_EU = 'https://eu.i.posthog.com';
@@ -266,13 +276,14 @@ export default {
         return new Response(null, { status: 502, headers: { 'cache-control': 'no-store' } });
       }
     }
+    if (Object.hasOwn(EARLY_PAGES, pathname.split('/')[1])) return early(request, env, pathname);
     if (!pathname.startsWith('/api/') && !pathname.startsWith('/dl/')) return env.ASSETS.fetch(request);
     const { method } = request;
     const reading = method === 'GET' || method === 'HEAD';
 
     try {
       if (pathname === '/dl/latest' && reading) return await latest(request);
-      if (pathname.startsWith('/dl/') && reading) return await download(request, env, pathname.slice(4));
+      if (pathname.startsWith('/dl/') && reading) return await early(request, env, pathname);
       if (pathname === '/api/hn' && reading) {
         const country = (request as Request & { cf?: { country?: string } }).cf?.country;
         const pilot = country ? PLAY_PROTECT_PILOT.has(country) : null;
