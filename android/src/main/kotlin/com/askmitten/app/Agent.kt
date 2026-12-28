@@ -53,6 +53,7 @@ object Agent {
     private const val ID_LOOK = 5
     private const val ID_SENDING = 12
     private const val ID_TURN = 13
+    private const val ID_PENDING = 14
     // Long enough to finish most steps undisturbed; three reminders in a five-minute hand-off.
     private const val TURN_REMIND_MS = 90_000L
     private const val TURN_SAID_MS = 10_000L
@@ -2112,6 +2113,13 @@ object Agent {
             ctx, nid, OpenActivity.intent(ctx, client), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = tap, shown = if (client == null) title else "A client's page is ready")
+    }
+
+    // With nothing to say, an older note still in the shade goes too. The lock screen leaves the names out.
+    fun pendingNotice(ctx: Context, note: Pair<String, String>?) {
+        val (title, text) = note ?: return cancel(ctx, ID_PENDING)
+        val tap = PendingIntent.getActivity(ctx, ID_PENDING, OpenActivity.intent(ctx), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        post(ctx, ID_PENDING, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = tap, shown = "Here's what's pending")
     }
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)

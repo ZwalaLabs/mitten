@@ -17,6 +17,8 @@ object Schedules {
     const val GRAMMAR_EVERY = "use one of: daily HH:MM, weekdays HH:MM, weekends HH:MM, mon,wed,fri HH:MM, every Nd HH:MM [from YYYY-MM-DD] (24-hour, phone's local time); for a single time use phone once \"HH:MM\" \"task\""
     const val GRAMMAR_ONCE = "use +10m for 10 minutes from now, HH:MM for the next time it comes round, or YYYY-MM-DD HH:MM (24-hour, phone's local time)"
     private const val MAX_SCHEDULES = 20
+    // Mitten's own routine: its task is these words, and it posts a note from the saved pages instead of starting a run.
+    const val PENDING = "tell me what's pending"
 
     class Last(val at: Long, val title: String, val text: String)
 
@@ -44,6 +46,8 @@ object Schedules {
     ) {
         // A one-time task, which the user sees apart from a routine; the spec is the only place that says which.
         val once get() = parse(spec) is When.Once
+
+        val note get() = task.equals(PENDING, ignoreCase = true)
     }
 
     sealed class When(val time: LocalTime) {
@@ -285,6 +289,23 @@ object Schedules {
         Scheduler.plan(ctx)
         Analytics.capture("saved_task_created", "kind" to if (s.once) "once" else "routine", "from" to "agent", "say" to say)
         return "saved ${Wording.noun(s)} ${s.id}: ${describe(s)}: ${s.task}\n" + Rules.promise(ctx, s.task, routine = !s.once) + SavedTasks.list(ctx)
+    }
+
+    // Saved once, with the first client, so it stays gone when the user deletes it.
+    fun tellPending(ctx: Context) {
+        if (Prefs.tellPendingSaved(ctx)) return
+        synchronized(this) {
+            if (load(ctx).none { it.note }) save(ctx, load(ctx) + Schedule(UUID.randomUUID().toString().take(6), "daily 8:30", PENDING, handled = now().toString()))
+        }
+        Prefs.setTellPendingSaved(ctx)
+        Scheduler.plan(ctx)
+    }
+
+    fun move(ctx: Context, id: String, time: LocalTime) {
+        synchronized(this) {
+            save(ctx, load(ctx).map { if (it.id == id) it.copy(spec = it.spec.substringBeforeLast(' ') + " " + clock(time), handled = now().toString()) else it })
+        }
+        Scheduler.plan(ctx)
     }
 
     fun remove(ctx: Context, id: String): String {
