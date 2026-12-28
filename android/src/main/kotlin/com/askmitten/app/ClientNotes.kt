@@ -177,6 +177,8 @@ object ClientNotes {
     // By the message and the words in it, since the model's title changes between readings. Other words may be something new, and showing a settled item
     // again costs less than hiding that. When a message held several items, the one whose words the quote shares most.
     private fun covers(s: Settled, n: ClientNote): Boolean {
+        // The user may have removed it only because it stood on the wrong side of a call.
+        if (n.call != null && !s.done && s.note.kind != n.kind) return false
         val most = shared(n, s.note.quote)
         return same(s.note, n) && most > 0 && (n.quote == s.note.quote && n.what == s.note.what || s.beside.all { shared(n, it) < most })
     }

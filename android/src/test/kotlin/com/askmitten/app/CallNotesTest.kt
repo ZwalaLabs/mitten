@@ -78,6 +78,15 @@ class CallNotesTest {
     }
 
     @Test
+    fun whatIsRemovedFromACallStaysAwayOnlyOnThatSide() {
+        val all = CallNotes.notes(told(setOf(1)))
+        val plan = all.single { it.what == "send the floor plan" && it.line.at == 61_000L }
+        val p = ClientNotes.settle(client(all), plan, done = false)
+        fun left(call: Call) = ClientNotes.left(CallNotes.notes(call), p.settled).size
+        assertEquals(listOf(2, 3, 3), listOf(told(setOf(1)), told(setOf(4)), told(null).copy(both = true)).map(::left))
+    }
+
+    @Test
     fun aCallAndAChatDontSettleEachOther() {
         val line = ChatLine(60_000, true, "I'll send you the floor plan")
         val (chat, call) = listOf(null, "c").map { ClientNote(NoteKind.OWE, "send the floor plan", "send you the floor plan", line, it) }
