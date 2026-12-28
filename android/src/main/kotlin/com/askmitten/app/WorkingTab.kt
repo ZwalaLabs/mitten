@@ -86,6 +86,16 @@ class WorkingTab(private val svc: MittenService) {
             }
         }
 
+        @Volatile
+        private var pointed = emptyList<Rect>()
+
+        // A highlight's target and words, which the tab would cover and whose taps it would take.
+        fun clearOf(rs: List<Rect>) {
+            if (rs == pointed) return
+            pointed = rs
+            current?.let { it.main.post { it.show() } }
+        }
+
         // The tab is drawn into a screenshot like any window, so it is hidden, and the frame without it shown, before one is taken.
         fun <T> unseen(shot: () -> T): T {
             val t = current ?: return shot()
@@ -373,16 +383,17 @@ class WorkingTab(private val svc: MittenService) {
     private fun show() {
         val t = tab ?: return
         val p = lp ?: return
-        val hidden = covered() || shooting.get() > 0
+        val off = covered() || shooting.get() > 0
+        val right = t.right
+        // While off it keeps its place, so no window list is read.
+        val (x, y) = if (t.dragging || off) p.x to p.y else spot(t)
+        val hidden = off || !t.dragging && pointed.any { it.intersects(x, y, x + t.w, y + t.h) }
         val take = !hidden && inFlight.get() == 0 && state != State.STOPPED
         val dark = Look.wanted(svc)
         t.render(state, dark, sendingFrom)
         t.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
         val flags = if (take) p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv() else p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         if (p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0 && !take) untouchableAt = SystemClock.uptimeMillis()
-        val right = t.right
-        // While hidden it keeps its place, so no window list is read.
-        val (x, y) = if (t.dragging || hidden) p.x to p.y else spot(t)
         if (flags != p.flags || x != p.x || y != p.y) {
             p.flags = flags
             p.x = x

@@ -47,4 +47,16 @@ class HighlightTest {
         assertEquals(Box(80, 1125, 680, 1275), place(Box(700, 80, 1000, 2320))!!.label)
         assertNull(place(Box(0, 0, 1080, 2400)))
     }
+
+    @Test
+    fun inAMenuTheWordsStayOffItsOtherItems() {
+        val item = Box(513, 179, 1028, 305)
+        val menu = Box(513, 159, 1028, 455)
+        for (w in listOf(300, 600)) {
+            val s = Highlight.place(item, w, 150, room, 20, 100, 190, 50, menu)!!
+            assertTrue("$s", apart(menu, s.label))
+            assertNotNull(s.from)
+        }
+        assertNull(Highlight.place(item, 300, 150, room, 20, 100, 190, 50, Box(0, 0, 1080, 2400)))
+    }
 }

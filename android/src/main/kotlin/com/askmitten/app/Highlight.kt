@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextDirectionHeuristics
@@ -30,43 +31,54 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 // A box around the one thing the user is asked to tap, with a few words beside it, for as long as the run waits for them.
-class Highlight(private val svc: MittenService, private val say: String, private val touched: () -> Unit, private val where: () -> Rect?) {
+class Highlight(private val svc: MittenService, private val say: String, private val touched: (Long) -> Unit, private val where: () -> Aimed?) {
+    // menu: the bounds of the pop-up or dialog the target is in, if it is in one.
+    data class Aimed(val at: Rect, val menu: Rect?)
+
     // label: where the words go. from and to: the arrow's ends, when it has one.
     data class Spot(val label: Keys.Box, val from: Pair<Int, Int>? = null, val to: Pair<Int, Int>? = null)
 
     companion object {
         private const val STEADY_MS = 250L
         private const val MOVING_MS = 60L
+        private const val QUIET_MS = 200L
+        private const val GAP_MS = 150L
         private const val WAIT_MS = 300L
 
         // Below the target, else above, else on the roomier side; null when w by h fits nowhere in room without covering it. The
-        // arrow is for a target under `small` both ways, or one so near an edge that the words can't sit centred on it.
-        fun place(target: Keys.Box, w: Int, h: Int, room: Keys.Box, near: Int, far: Int, small: Int, inset: Int): Spot? {
+        // arrow is for a target under `small` both ways, or one so near an edge that the words can't sit centred on it. With a menu
+        // the words go outside it, beside it first: on it they would cover another item, and a tap on them would land there.
+        fun place(target: Keys.Box, w: Int, h: Int, room: Keys.Box, near: Int, far: Int, small: Int, inset: Int, menu: Keys.Box? = null): Spot? {
             if (w > room.right - room.left || h > room.bottom - room.top) return null
             val cx = (target.left + target.right) / 2
             val cy = (target.top + target.bottom) / 2
             val tiny = target.right - target.left < small && target.bottom - target.top < small
             val x = (cx - w / 2).coerceIn(room.left, room.right - w)
             val y = (cy - h / 2).coerceIn(room.top, room.bottom - h)
-            val arrowUp = tiny || abs(x + w / 2 - cx) > (target.right - target.left) / 2
-            val arrowAside = tiny || abs(y + h / 2 - cy) > (target.bottom - target.top) / 2
+            val off = menu ?: target
+            val arrowUp = menu != null || tiny || abs(x + w / 2 - cx) > (target.right - target.left) / 2
+            val arrowAside = menu != null || tiny || abs(y + h / 2 - cy) > (target.bottom - target.top) / 2
             val gap = if (arrowUp) far else near
             val aside = if (arrowAside) far else near
             val fromX = cx.coerceIn(x + inset, maxOf(x + inset, x + w - inset))
             val fromY = cy.coerceIn(y + inset, maxOf(y + inset, y + h - inset))
-            val below = maxOf(target.bottom + gap, room.top)
-            val above = minOf(target.top - gap, room.bottom) - h
-            val after = maxOf(target.right + aside, room.left)
-            val before = minOf(target.left - aside, room.right) - w
+            val below = maxOf(off.bottom + gap, room.top)
+            val above = minOf(off.top - gap, room.bottom) - h
+            val after = maxOf(off.right + aside, room.left)
+            val before = minOf(off.left - aside, room.right) - w
             fun spot(l: Int, t: Int, arrow: Boolean, from: Pair<Int, Int>, to: Pair<Int, Int>) =
                 Keys.Box(l, t, l + w, t + h).let { if (arrow) Spot(it, from, to) else Spot(it) }
-            return when {
+            val upright = when {
                 below + h <= room.bottom -> spot(x, below, arrowUp, fromX to below, cx to target.bottom)
                 above >= room.top -> spot(x, above, arrowUp, fromX to above + h, cx to target.top)
-                after + w <= room.right && (before < room.left || room.right - target.right >= target.left - room.left) ->
+                else -> null
+            }
+            if (menu == null && upright != null) return upright
+            return when {
+                after + w <= room.right && (before < room.left || room.right - off.right >= off.left - room.left) ->
                     spot(after, y, arrowAside, after to fromY, target.right to cy)
                 before >= room.left -> spot(before, y, arrowAside, before + w to fromY, target.left to cy)
-                else -> null
+                else -> upright
             }
         }
     }
@@ -78,6 +90,9 @@ class Highlight(private val svc: MittenService, private val say: String, private
 
     @Volatile
     private var on = true
+
+    @Volatile
+    private var movedAt = 0L
 
     fun start() {
         main.post {
@@ -96,13 +111,21 @@ class Highlight(private val svc: MittenService, private val say: String, private
         }
         // Shown only where two looks in a row agree, so it is gone while its target moves.
         thread(name = "mitten-highlight", isDaemon = true) {
-            var last: Rect? = null
+            var last: Aimed? = null
             while (on) {
+                val from = SystemClock.uptimeMillis()
+                // Each look asks the app's main thread, which is busy drawing while it scrolls.
+                val wait = movedAt + QUIET_MS - from
+                if (wait > 0) {
+                    Thread.sleep(wait)
+                    continue
+                }
                 val now = runCatching { where() }.getOrNull()
-                val at = now.takeIf { it == last }
+                val at = now.takeIf { it == last && movedAt < from }
                 main.post { view.aim(at) }
-                Thread.sleep(MOVING_MS)
-                if (now == last && bell.tryAcquire(STEADY_MS - MOVING_MS, TimeUnit.MILLISECONDS)) bell.drainPermits()
+                // A slow look means a busy app, so it gets at least as long to itself.
+                Thread.sleep(maxOf(SystemClock.uptimeMillis() - from, if (now == last || now == null) GAP_MS else MOVING_MS))
+                if (now == last && bell.tryAcquire(STEADY_MS - GAP_MS, TimeUnit.MILLISECONDS)) bell.drainPermits()
                 last = now
             }
         }
@@ -111,11 +134,18 @@ class Highlight(private val svc: MittenService, private val say: String, private
     // Something on the screen changed, so it looks again now rather than at the next tick.
     fun look() = bell.release()
 
+    // Its target is moving: gone at once, and back once it has been still for a moment.
+    fun moving() {
+        movedAt = SystemClock.uptimeMillis()
+        main.post { view.aim(null) }
+    }
+
     // Returns once it is off the screen, so nothing read or captured after a wait still shows it.
     fun end() {
         on = false
         val gone = CountDownLatch(1)
         val off = Runnable {
+            WorkingTab.clearOf(emptyList())
             if (view.isAttachedToWindow || view.parent != null) runCatching { wm.removeViewImmediate(view) }
             gone.countDown()
         }
@@ -127,7 +157,8 @@ class Highlight(private val svc: MittenService, private val say: String, private
     }
 
     private inner class Sheet(ctx: Context) : View(ctx) {
-        private var target: Rect? = null
+        private var target: Aimed? = null
+        private var hiddenAt = 0L
         private val at = IntArray(2)
         private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -141,16 +172,19 @@ class Highlight(private val svc: MittenService, private val say: String, private
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
 
-        fun aim(r: Rect?) {
-            if (r == target) return
-            target = r
+        fun aim(a: Aimed?) {
+            if (a == target || !on) return
+            target = a
+            if (a == null) hiddenAt = SystemClock.uptimeMillis()
+            val r = a?.at
+            WorkingTab.clearOf(listOfNotNull(r))
             android.util.Log.i("mitten", if (r == null) "highlight: hidden" else "highlight: at ${r.toShortString()}")
             invalidate()
         }
 
-        // Android tells it only that a touch began somewhere below, never where.
+        // Android tells it only that a touch began somewhere below, never where, and can say so after what it tapped is gone.
         override fun onTouchEvent(e: MotionEvent): Boolean {
-            if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) touched()
+            if (e.actionMasked == MotionEvent.ACTION_OUTSIDE && (target != null || e.eventTime < hiddenAt)) touched(e.eventTime)
             return false
         }
 
@@ -185,7 +219,7 @@ class Highlight(private val svc: MittenService, private val say: String, private
         }
 
         override fun onDraw(c: Canvas) {
-            val r = target ?: return
+            val (r, menu) = target ?: return
             // The window may not start at the screen's corner, and the target's bounds are the screen's.
             getLocationOnScreen(at)
             val stroke = dp(3f)
@@ -202,9 +236,12 @@ class Highlight(private val svc: MittenService, private val say: String, private
             val padX = dp(Space.s16)
             val padY = dp(Space.s12)
             val text = words((minOf(room.right - room.left, dp(300f)) - 2 * padX).coerceAtLeast(1))
-            val spot = place(box, text.width + 2 * padX, text.height + 2 * padY, room, dp(Space.s8), dp(40f), dp(72f), dp(20f)) ?: return
+            fun placed(m: Keys.Box?) = place(box, text.width + 2 * padX, text.height + 2 * padY, room, dp(Space.s8), dp(40f), dp(72f), dp(20f), m)
+            val around = menu?.let { Keys.Box(minOf(it.left - at[0], box.left), minOf(it.top - at[1], box.top), maxOf(it.right - at[0], box.right), maxOf(it.bottom - at[1], box.bottom)) }
+            val spot = around?.let { placed(it) } ?: placed(null) ?: return
             if (spot.from != null && spot.to != null) twice(c, stroke) { arrow(this, spot.from, spot.to) }
             val l = spot.label
+            WorkingTab.clearOf(listOf(r, Rect(l.left + at[0], l.top + at[1], l.right + at[0], l.bottom + at[1])))
             val bubble = RectF(l.left.toFloat(), l.top.toFloat(), l.right.toFloat(), l.bottom.toFloat())
             fill.color = tone("peach")
             fill.setShadowLayer(dp(4f).toFloat(), 0f, dp(1f).toFloat(), 0x33000000)

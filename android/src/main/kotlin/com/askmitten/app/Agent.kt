@@ -60,6 +60,8 @@ object Agent {
     const val CONTINUE = "continue"
     // They tapped what the run pointed at (`phone highlight`), so no Continue was needed.
     const val TAPPED = "tapped"
+    // What it pointed at went away after a touch, so they likely tapped it, but no tap on it was heard.
+    const val LEFT = "left"
     // One notice per schedule: ids from here up are taken by missed-schedule notices.
     const val ID_MISSED = 1000
     // A saved task's last outcome when it was handed back, so a payment it left for the user doesn't read as done.
@@ -1921,7 +1923,7 @@ object Agent {
 
     // Holds the run while the user does a step only they may do, with the screen left as it is. Returns CONTINUE once they
     // tap Continue, or why it ended: stopped, the run ended, or no answer within timeoutSeconds. pointed: a highlight shows the
-    // step in place, so until the first reminder nothing else pops up over it, and TAPPED can come instead of CONTINUE.
+    // step in place, so until the first reminder nothing else pops up over it, and TAPPED or LEFT can come instead of CONTINUE.
     fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int, pointed: Boolean = false): String {
         val step = Memory.maskSeen(raw, HashMap(seenCodes))
         val log: String?
@@ -1948,7 +1950,7 @@ object Agent {
         sayTurn(ctx, pointed)
         val from = SystemClock.elapsedRealtime()
         val until = from + timeoutSeconds * 1000
-        var remindAt = from + TURN_REMIND_MS
+        remindAt = from + TURN_REMIND_MS
         // A keyboard the agent left open isn't the user typing.
         val keysAtStart = MittenService.keyboardShown()
         var answer: String? = null
@@ -1988,14 +1990,23 @@ object Agent {
         val a = answer ?: "the task has ended"
         Analytics.approval("turn", a, SystemClock.elapsedRealtime() - from)
         // Their own step is done or given up, so what was still being said about it would only talk over what comes next.
-        val did = a == CONTINUE || a == TAPPED
+        val did = a == CONTINUE || a == TAPPED || a == LEFT
         if (did || a.startsWith("stopped")) Speaker.stop(ctx)
         if (did && synchronized(this) { running && runId == run }) {
             answeredAt = SystemClock.elapsedRealtime()
-            log?.let { Runs.step(ctx, it, if (a == TAPPED) "you tapped" else "you tapped continue", asked = true) }
+            log?.let { Runs.step(ctx, it, if (a == CONTINUE) "you tapped continue" else "you tapped", asked = true) }
             note("carrying on", log = false)
         }
         return a
+    }
+
+    @Volatile
+    private var remindAt = 0L
+
+    // They touched the screen and the run can't tell whether the step is done, so Continue is shown and said now.
+    fun remindNow() {
+        lastTurnSaid = 0L
+        remindAt = 0L
     }
 
     // Whether a notification on the question channel can pop up now.
