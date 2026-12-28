@@ -31,6 +31,15 @@ object Prefs {
 
     fun setSpeakAnswers(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(SPEAK, on).apply()
 
+    private const val TWO_SIDED = "two_sided_apps"
+
+    // Chat apps seen to put the user's messages on their own side, so a screen of only the other person's reads as theirs.
+    fun twoSided(ctx: Context, pkg: String) = pkg in prefs(ctx).getStringSet(TWO_SIDED, null).orEmpty()
+
+    fun setTwoSided(ctx: Context, pkg: String) {
+        if (!twoSided(ctx, pkg)) prefs(ctx).edit().putStringSet(TWO_SIDED, prefs(ctx).getStringSet(TWO_SIDED, null).orEmpty() + pkg).apply()
+    }
+
     private const val TAB = "show_tab"
 
     fun showTab(ctx: Context) = prefs(ctx).getBoolean(TAB, true)

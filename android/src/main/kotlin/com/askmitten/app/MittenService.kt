@@ -298,6 +298,7 @@ class MittenService : AccessibilityService() {
             "so you can find people by name; for now, find the person in the app"
         private const val MAX_DELETE = 300
         private const val MAX_SEND_SHOWN = 500
+        private const val MAX_THEIRS = 5
         private const val MIN_SWIPE_ROOM = 0.3
         private const val KEYBOARD_GONE_MS = 1000L
         private const val CALL_POLL_MS = 300L
@@ -2285,13 +2286,18 @@ class MittenService : AccessibilityService() {
     // The newest is the lowest timed line on screen, since some apps print theirs newest first; said only when that line is
     // marked, as an unmarked photo or sticker leaves the times to decide. Each line's number indexes `bounds`.
     private fun newest(screen: String): String {
-        val last = screen.lineSequence().mapNotNull { l ->
+        val timed = screen.lineSequence().mapNotNull { l ->
             val i = l.takeIf { it.startsWith('[') }?.substringAfter('[')?.substringBefore(']')?.toIntOrNull()?.minus(1) ?: return@mapNotNull null
             bounds.getOrNull(i)?.takeIf { CLOCK.containsMatchIn(l) }?.let { l to it.bottom }
-        }.maxByOrNull { it.second }?.first ?: return ""
+        }.sortedByDescending { it.second }.map { it.first }.toList()
+        val last = timed.firstOrNull() ?: return ""
+        // Rows show a time but no day, so a model took 21:40 last week for newer than 18:10 yesterday; the order is said outright.
+        val order = if (theirs.isEmpty()) "" else "\nfrom them on this screen, newest first:\n" +
+            theirs.withIndex().joinToString("\n") { (i, t) -> "${i + 1}. $t" }
         return when {
-            last.endsWith(" (you)") -> "; the newest message is the user's own, with nothing from them after it"
-            last.endsWith(" (them)") -> "; the newest message is theirs"
+            last.endsWith(" (${Sides.YOU})") -> "; the newest message is the user's own, with nothing from them after it$order"
+            last.endsWith(" (${Sides.THEM})") -> "; the newest message is theirs$order"
+            last.endsWith(" (${Sides.UNSURE})") -> "; the screen doesn't show who wrote the newest message"
             else -> ""
         }
     }
@@ -2911,12 +2917,13 @@ class MittenService : AccessibilityService() {
         borrowed.clear()
         screenHeight = dm.heightPixels
         val lines = ArrayList<Printed>()
+        theirs = emptyList()
+        days.clear()
         chatScreen = Gate.messagingApp(pkg, smsApp())
         walk(root, false, lines, ArrayList(), 0)
         bare = lines.isEmpty()
         // A row's title comes before the toggle named after it, so it drops out only once the whole screen is read.
-        // Which side is the user's follows the app's own layout, read off a control pinned to one edge, so a right-to-left app never reads backwards.
-        val sided = sides(lines).takeIf { it.isNotEmpty() }?.let { m -> rtl(root)?.let { r -> m.mapValues { (_, side) -> if ((side == "left") == r) "you" else "them" } } }.orEmpty()
+        val sided = if (chatScreen && pkg != null) sides(root, lines, pkg) else emptyMap()
         for (l in lines) if (!l.plain || l.n !in said) emit(l.n, l.text, sb, sided[l])
         if (nodes.isEmpty()) sb.append(if (lines.isEmpty() && Gate.moneyApp(pkg)) NOTHING_READABLE else "(no readable elements)")
         if (!Gate.moneyApp(pkg) && thin(dm) && Endpoint.canLook(this)) sb.append('\n').append(LOOK_HINT)
@@ -2973,38 +2980,81 @@ class MittenService : AccessibilityService() {
 
     private var chatScreen = false
 
-    private class Sided(val list: AccessibilityNodeInfo, val box: Rect)
+    // The other person's messages on the screen last read, the lowest first.
+    private var theirs: List<String> = emptyList()
 
-    // One person's messages line up on one edge and the other's on the other, so marks go only where at least two items share
-    // a left edge and at least two others share a right edge. Items on both shared edges (a chat list's rows, full-width
-    // notices) belong to neither, nor do a left and a right on one line (a row's name and its date), and a list without
-    // both groups gets no marks at all.
-    private fun sides(lines: List<Printed>): Map<Printed, String> = lines.filter { it.box != null }.groupBy { it.list }.values.flatMap { found ->
-        val lb = Rect().also { found[0].list!!.getBoundsInScreen(it) }
-        val tight = lb.width() / 40
-        // WhatsApp's read ticks end a one-line message's words about width/18 short of a wrapped one's.
-        val loose = lb.width() / 12
-        // Date chips and notices sit centred and are no one's.
-        val all = found.filter { Math.abs((it.box!!.left - lb.left) - (lb.right - it.box.right)) > tight }
-        fun common(items: List<Printed>, slack: Int, edge: (Printed) -> Int) = items.map(edge).maxByOrNull { e -> items.count { Math.abs(edge(it) - e) <= slack } }
-        fun beside(p: Printed, others: List<Printed>) = others.any { o -> o.box!!.top < p.box!!.bottom && p.box.top < o.box.bottom }
-        // One person's short replies ("ok", "hi") share a far edge too, so the other edge is looked for only among the items off the
-        // first one, and the reading with the most on its smaller side wins. The first edge is exact (words start where the bubble
-        // does); the second is loose, and an item at the first edge stays there unless it is exactly at the second too.
-        fun split(leftFirst: Boolean): Pair<List<Printed>, List<Printed>> {
-            val first = if (leftFirst) { p: Printed -> p.box!!.left } else { p: Printed -> p.box!!.right }
-            val second = if (leftFirst) { p: Printed -> p.box!!.right } else { p: Printed -> p.box!!.left }
-            val a = common(all, tight, first) ?: return emptyList<Printed>() to emptyList()
-            val b = common(all.filter { Math.abs(first(it) - a) > tight }, loose, second) ?: return emptyList<Printed>() to emptyList()
-            val atA = { p: Printed -> Math.abs(first(p) - a) <= tight }
-            val g1 = all.filter { atA(it) && Math.abs(second(it) - b) > tight }
-            val g2 = all.filter { !atA(it) && Math.abs(second(it) - b) <= loose }
-            val (l0, r0) = if (leftFirst) g1 to g2 else g2 to g1
-            return l0.filter { !beside(it, r0) } to r0.filter { !beside(it, l0) }
+    // The dates between messages on that screen, each with its top.
+    private val days = ArrayList<Pair<Int, String>>()
+
+    private class Sided(val list: AccessibilityNodeInfo, val row: AccessibilityNodeInfo)
+
+    // Every piece of a row carries the row's side: a photo's time alone sits where the other person's would.
+    private fun sides(root: AccessibilityNodeInfo, lines: List<Printed>, pkg: String): Map<Printed, String> {
+        val items = lines.filter { it.sided != null }
+        if (items.isEmpty()) return emptyMap()
+        val all = flatten(root)
+        if (isMail(all, pkg)) return emptyMap()
+        val box = all.any { it.isEditable && it.isVisibleToUser && !notAMessage(it) && !recipientField(it) }
+        val rtl = rtl(root)
+        val out = HashMap<Printed, String>()
+        for ((list, found) in items.groupBy { it.sided!!.list }) {
+            val lb = Rect().also { list.getBoundsInScreen(it) }
+            val rows = found.map { it.sided!!.row }.distinct().mapNotNull { r -> drawn(r, lb)?.let { r to it } }
+            val at = rows.map { it.second }
+            if (box && Sides.twoSided(at, lb.left, lb.right, rtl)) Prefs.setTwoSided(this, pkg)
+            val marks = rows.map { it.first }.zip(Sides.of(at, lb.left, lb.right, rtl, box, Prefs.twoSided(this, pkg))).toMap()
+            for (p in found) marks[p.sided!!.row]?.let { out[p] = it }
+            // Other apps give a date a row of its own.
+            for (r in rows.map { it.first }) if (marks[r] == null) found.first { it.sided!!.row == r }.let { p -> days.add(Rect().also { r.getBoundsInScreen(it) }.top to p.text) }
+            if (theirs.isEmpty()) theirs = rows.filter { marks[it.first] == Sides.THEM }.map { (r, _) -> r to Rect().also { r.getBoundsInScreen(it) } }
+                .sortedByDescending { it.second.bottom }.take(MAX_THEIRS).map { (r, at) ->
+                    val day = days.filter { it.first < at.bottom }.maxByOrNull { it.first }?.let { ", under “${it.second}”" }
+                        ?: days.minByOrNull { it.first }?.let { ", before “${it.second}”, on a day the screen doesn't show" }
+                    "“" + clip(found.filter { it.sided!!.row == r }.joinToString(" · ") { it.text }, 80) + "”" + day.orEmpty()
+                }
         }
-        val (left, right) = listOf(split(true), split(false)).maxByOrNull { minOf(it.first.size, it.second.size) }!!
-        if (left.size < 2 || right.size < 2) emptyList() else left.map { it to "left" } + right.map { it to "right" }
-    }.toMap()
+        return out
+    }
+
+    // The date a chat draws over the first message of a day, inside that message's own row: printed as its own line, since as
+    // part of the message it made the undated ones above it read as today's.
+    private fun dayLine(row: AccessibilityNodeInfo, path: List<AccessibilityNodeInfo>): Pair<AccessibilityNodeInfo, Rect>? {
+        val list = side(row, path)?.let { s -> Rect().also { s.list.getBoundsInScreen(it) } } ?: return null
+        val found = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+        fun add(n: AccessibilityNodeInfo, depth: Int) {
+            for (i in 0 until minOf(n.childCount, MAX_ROW_CHILDREN)) {
+                val c = n.getChild(i)?.takeIf { it.isVisibleToUser } ?: continue
+                if (!c.text.isNullOrBlank()) found.add(c to Rect().also { c.getBoundsInScreen(it) })
+                if (depth < 8) add(c, depth + 1)
+            }
+        }
+        add(row, 0)
+        val top = found.minByOrNull { it.second.top } ?: return null
+        if (found.size < 2 || !Sides.centred(top.second.left, top.second.right, list.left, list.right)) return null
+        return top.takeIf { t -> found.all { it === t || it.second.top >= t.second.bottom } }
+    }
+
+    // What a row draws: its words, pictures, ticks and buttons, but not containers as wide as the list.
+    private fun drawn(row: AccessibilityNodeInfo, list: Rect): Sides.Row? {
+        var all: Rect? = null
+        var words: Rect? = null
+        fun add(n: AccessibilityNodeInfo, depth: Int) {
+            if (!n.isVisibleToUser) return
+            val text = !n.text.isNullOrBlank()
+            if (text || !n.contentDescription.isNullOrBlank() || n.isClickable) {
+                val b = Rect().also { n.getBoundsInScreen(it) }
+                if (b.width() in 1..list.width() * 9 / 10) {
+                    all = all?.apply { union(b) } ?: Rect(b)
+                    if (text) words = words?.apply { union(b) } ?: Rect(b)
+                }
+            }
+            if (depth < 8) for (i in 0 until minOf(n.childCount, MAX_ROW_CHILDREN)) n.getChild(i)?.let { add(it, depth + 1) }
+        }
+        add(row, 0)
+        val a = all ?: return null
+        val w = words ?: a
+        return Sides.Row(a.left, a.right, w.left, w.right)
+    }
 
     // Null unless a control pinned to one edge shows which way the app runs: the send button beside or below the message box
     // sits at the end, the top bar's first icon (back) at the start. Only clickable controls outside any scrolling list count,
@@ -3034,10 +3084,7 @@ class MittenService : AccessibilityService() {
         return all.firstOrNull { n -> val r = box(n); n.isClickable && !n.isEditable && r.bottom <= bar && r.width() < w.width() / 4 && !inList(n) }?.let { onRight(box(it)) }
     }
 
-    private class Printed(val n: AccessibilityNodeInfo, val text: String, val plain: Boolean = false, sided: Sided? = null) {
-        val list = sided?.list
-        val box = sided?.box
-    }
+    private class Printed(val n: AccessibilityNodeInfo, val text: String, val plain: Boolean = false, val sided: Sided? = null)
 
     private fun walk(n: AccessibilityNodeInfo?, absorbed: Boolean, out: MutableList<Printed>, path: ArrayList<AccessibilityNodeInfo>, depth: Int) {
         if (n == null || depth > 60) return
@@ -3054,11 +3101,16 @@ class MittenService : AccessibilityService() {
                 if (text.isEmpty() && tappable) {
                     val pieces = ArrayList<String>()
                     collect(n, pieces, 0, described = true)
+                    val day = dayLine(n, path)?.takeIf { (d, _) -> pieces.remove(label(d, described = true)) }
                     val joined = pieces.joinToString(" · ")
                     // A list that is itself tappable (a chat's messages) would lose all but its first words, so list its texts one by one.
                     if (pieces.size <= MAX_ABSORBED_PIECES && joined.length <= MAX_LABEL) {
                         text = joined
                         childAbsorbed = true
+                        day?.let { (d, at) ->
+                            out.add(Printed(d, label(d, described = true), plain = true))
+                            days.add(at.top to out.last().text)
+                        }
                     }
                 }
                 out.add(Printed(n, text, sided = if (n.isEditable || n.isCheckable || slider || text.isEmpty()) null else side(n, path)))
@@ -3155,31 +3207,19 @@ class MittenService : AccessibilityService() {
         return words
     }
 
-    // An item of a tall list in a chat app, with the box sides() compares; a row spanning the list counts by its words.
+    // An item of a tall list in a chat app and the list's row it is in. A tab strip scrolls sideways; a short chat doesn't scroll at all.
     private fun side(n: AccessibilityNodeInfo, path: List<AccessibilityNodeInfo>): Sided? {
         if (!chatScreen) return null
-        val node = path.lastOrNull { it.isScrollable } ?: return null
-        val list = Rect().also { node.getBoundsInScreen(it) }
-        var b = Rect().also { n.getBoundsInScreen(it) }
-        val inner = textBounds(n, 0)
-        if (b.width() > list.width() * 9 / 10) b = inner ?: return null
-        // Only words are messages: a picture or an icon button sits at an edge too. A label alone counts once it is wide enough to be more than an avatar.
-        else if (n.text.isNullOrBlank() && inner == null && b.width() < list.width() / 5) return null
-        // A tab strip scrolls sideways; a conversation is a tall list.
-        if (list.width() <= 0 || list.height() < list.width() / 2 || b.width() > list.width() * 9 / 10) return null
-        return Sided(node, b)
+        val list = Rect()
+        val at = path.indexOfLast { (it.isScrollable || it.collectionInfo != null) && list.run { it.getBoundsInScreen(this); width() > 0 && height() >= width() / 2 } }
+        if (at < 0) return null
+        // An icon button beside a message says nothing itself; a label alone counts once it is wide enough to be more than an avatar.
+        if (n.text.isNullOrBlank() && Rect().also { n.getBoundsInScreen(it) }.width() < list.width() / 5 && !hasText(n, 0)) return null
+        return Sided(path[at], path.getOrNull(at + 1) ?: n)
     }
 
-    private fun textBounds(n: AccessibilityNodeInfo, depth: Int): Rect? {
-        if (depth > 6) return null
-        var out: Rect? = null
-        for (i in 0 until minOf(n.childCount, MAX_ROW_CHILDREN)) {
-            val c = n.getChild(i) ?: continue
-            if (!c.isVisibleToUser) continue
-            val r = if (!c.text.isNullOrBlank()) Rect().also { c.getBoundsInScreen(it) } else textBounds(c, depth + 1)
-            if (r != null) out = out?.apply { union(r) } ?: r
-        }
-        return out
+    private fun hasText(n: AccessibilityNodeInfo, depth: Int): Boolean = depth <= 6 && (0 until minOf(n.childCount, MAX_ROW_CHILDREN)).any { i ->
+        n.getChild(i)?.let { it.isVisibleToUser && (!it.text.isNullOrBlank() || hasText(it, depth + 1)) } == true
     }
 
     private fun emit(n: AccessibilityNodeInfo, text: String, sb: StringBuilder, side: String? = null) {
