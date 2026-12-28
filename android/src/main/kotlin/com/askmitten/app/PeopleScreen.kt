@@ -131,8 +131,10 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         body.removeAllViews()
         title(p.name, if (p.sample) "a sample. i made up this person and their chat." else if (p.upTo > 0) "from your chat up to ${at(c, p.upTo)}." + (if (aged) "\nthings may have changed since." else "") else if (theirs.isNotEmpty()) "from your calls." else null)
         if (aged) body.addView(c.button("get the latest chat", Btn.QUIET, small = true) {
-            val task = "add a client: ${Clients.plain(p.name)}"
-            app.startActivity(AskActivity.retry(app, Agent.Retry(task, task, null, interactive = true)))
+            val name = Clients.plain(p.name)
+            val task = "get the latest WhatsApp chat for my client ‘$name’"
+            // A name only the shared file gives may be anyone's words, so the user reads it before it starts.
+            app.startActivity(if (p.contact != null || Contacts.isNumber(name)) AskActivity.retry(app, Agent.Retry(task, task, null, interactive = true)) else AskActivity.open(app, AskActivity.OPEN_FILL, task))
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8) })
         body.addView(calls.asks)
         val who = People(Clients.list(c)).short(p)
