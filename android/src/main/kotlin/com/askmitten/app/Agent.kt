@@ -2109,8 +2109,7 @@ object Agent {
     fun pageNotice(ctx: Context, client: String?, title: String, text: String) {
         val nid = ID_PAGE_BASE + (client?.let { 1 + (it.hashCode() and 63) } ?: 0)
         val tap = PendingIntent.getActivity(
-            ctx, nid, client?.let { MittenActivity.openClient(ctx, it) } ?: MittenActivity.open(ctx, MittenActivity.Page.PEOPLE),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            ctx, nid, OpenActivity.intent(ctx, client), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = tap, shown = if (client == null) title else "A client's page is ready")
     }
