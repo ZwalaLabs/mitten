@@ -165,10 +165,10 @@ object Endpoint {
     fun limited(e: Http) = e.code == 429 && (e.kind == "daily_limit" || e.kind == "global_limit")
 
     // What the user reads when a limit stops a task, with the reset in the phone's own time.
-    fun limitText(e: Http, zone: ZoneId, clock: (LocalTime) -> String): String {
+    fun limitText(e: Http, zone: ZoneId, can: String = "take new tasks", clock: (LocalTime) -> String): String {
         val at = e.resetsAt?.let { clock(it.atZone(zone).toLocalTime()) } ?: "midnight UTC"
         return if (e.kind == "global_limit") "Mitten's free AI has reached its limit for everyone today. It's back at $at."
-        else "You've used today's free allowance. I can take new tasks again at $at."
+        else "You've used today's free allowance. I can $can again at $at."
     }
 
     // `phone search`, answered by the proxy: a few web results read by the model, in one call. True with the answer, false
@@ -237,7 +237,7 @@ object Endpoint {
         if (code == 404) return null to "writing out calls isn't available yet."
         if (code !in 200..299) {
             val e = http(code, text)
-            return null to if (limited(e)) limitText(e, ZoneId.systemDefault()) { Wording.clockText(ctx, it) }.lowercase() else "writing out this call didn't work. try again in a few minutes."
+            return null to if (limited(e)) limitText(e, ZoneId.systemDefault(), "write out calls") { Wording.clockText(ctx, it) }.lowercase() else "writing out this call didn't work. try again in a few minutes."
         }
         return runCatching { JSONObject(text).also { it.getJSONArray("segments") } }.getOrNull()?.let { it to "" }
             ?: (null to "writing out this call didn't work. try again in a few minutes.")

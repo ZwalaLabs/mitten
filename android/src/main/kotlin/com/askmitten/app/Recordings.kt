@@ -41,10 +41,10 @@ object CallFile {
     fun inFolder(path: String) = folder.containsMatchIn(path)
 
     // Whether a file last written at `written` is of the call that ran from start to end. A dialer writes the file until the call is over,
-    // and some names give only the minute, or the moment of dialling, so a call may seem to begin up to a minute early.
+    // and some names give only the minute, or the moment of dialling or of saving, so a call may seem to begin up to a minute early or late.
     fun ofCall(file: String, written: Long, start: Long, end: Long, zone: ZoneId): Boolean {
         val at = read(file)?.let { millis(it.at, zone) }
-        return written >= start / 1000 * 1000 && (at == null || at > start - 60_000 && at <= end)
+        return written >= start / 1000 * 1000 && (at == null || at > start - 60_000 && at < end + 60_000)
     }
 
     fun millis(at: LocalDateTime, zone: ZoneId) = at.atZone(zone).toInstant().toEpochMilli()
@@ -134,14 +134,14 @@ object Recordings {
     // MediaStore's own size is only as fresh as its last scan.
     private fun size(ctx: Context, uri: Uri): Long = runCatching { ctx.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: 0
 
-    // who: a contact's name or a number, as the dialer wrote it. A name two contacts share could be either's, so it is nobody's.
+    // who: a contact's name or a number, as the dialer wrote it. A name alone could be someone else's, so its contact must hold the client's number.
     fun client(ctx: Context, who: String): Boolean {
         val iso = Contacts.country(ctx)
-        if (Contacts.isNumber(who)) return ClientList.all(ctx).any { (_, n) -> n.isNotEmpty() && Contacts.e164(n, iso) == Contacts.e164(who, iso) }
-        fun same(name: String) = name.trim().equals(who.trim(), ignoreCase = true)
-        if (ClientList.all(ctx).none { (name, _) -> same(name) }) return false
-        val saved = (Contacts.pick(ctx, who) as? Contacts.Pick.Many)?.all.orEmpty()
-        return saved.filter { same(it.name) }.distinctBy { it.id }.size < 2
+        val number = Contacts.isNumber(who)
+        val named = ClientList.all(ctx).filter { (name, n) -> n.isNotEmpty() && (number || name.trim().equals(who.trim(), ignoreCase = true)) }
+        if (named.isEmpty()) return false
+        val theirs = (if (number) listOf(who) else Contacts.numbers(ctx, who)).map { Contacts.e164(it, iso) }
+        return named.any { (_, n) -> Contacts.e164(n, iso) in theirs }
     }
 
     // ended: when the file was last written, which is when the call ended; null for a copy, whose date is its own.

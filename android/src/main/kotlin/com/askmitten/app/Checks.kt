@@ -332,7 +332,8 @@ object Checks {
         val on = Recordings.allowed(ctx)
         return Check(
             Id.RECORDINGS, false, if (on) State.ON else State.OFF, "find your recorded calls",
-            if (!on) "so i can write out your calls with clients" else if (NotifReader.connected) "on" else "turn on reading notifications too, so i know when a call ends", R.drawable.ic_phone,
+            if (!on) "so i can write out your calls with clients" else if (!NotifReader.connected) "turn on reading notifications too, so i know when a call ends"
+            else if (!Contacts.allowed(ctx)) "turn on your contacts too, so i know whose call it is" else "on", R.drawable.ic_phone,
             tag = "recorded calls are off",
             button = "turn on",
             fix = { a ->

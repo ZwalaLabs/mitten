@@ -52,6 +52,7 @@ class CallFileTest {
         assertTrue(ofCall("Kenji Sato-2612281030.amr", end))
         assertTrue(ofCall("Kenji Sato-2612281030.amr", end.plusSeconds(4)))
         assertTrue(ofCall("Call recording Mei Lin_261228_103023.m4a", end))
+        assertTrue(ofCall("Call recording Mei Lin_261228_103402.m4a", end.plusSeconds(2)))
         assertTrue(ofCall("recording.m4a", end))
         // An earlier call, one that ended in the minute this one began, a later one, and an old one touched since.
         assertFalse(ofCall("Kenji Sato-2612280930.amr", at.withHour(9).withMinute(40)))
