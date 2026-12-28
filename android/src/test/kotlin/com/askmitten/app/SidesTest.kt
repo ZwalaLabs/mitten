@@ -29,7 +29,7 @@ class SidesTest {
 
     @Test
     fun aPictureIsJudgedByWhatItDrawsNotItsTime() {
-        assertEquals("them you", marks(listOf(Row(20, 540, 460, 516), Row(180, 700, 620, 676))))
+        assertEquals("them you", marks(listOf(Row(20, 540, 460, 516), Row(180, 700, 620, 676)), known = true))
     }
 
     @Test
@@ -38,15 +38,23 @@ class SidesTest {
         assertEquals("them them", marks(theirs, known = true))
         assertEquals("you you", marks(mine.take(2), known = true))
         assertEquals("you you", marks(listOf(Row(124, 670), Row(560, 670))))
-        assertTrue(Sides.twoSided(listOf(Row(560, 670)), 0, width, false))
+        assertFalse(Sides.twoSided(listOf(Row(560, 670)), 0, width, false))
         assertTrue(Sides.twoSided(theirs + mine, 0, width, false))
         assertFalse(Sides.twoSided(theirs + mine.take(1), 0, width, false))
     }
 
-    // An operator's texts in ColorOS Messages, which nobody answers.
     @Test
-    fun aLongLineThatWrapsEarlyShowsTheRoomKeptForTheOtherSide() {
-        assertEquals("them them", marks(listOf(Row(48, 584, 78, 554, wraps = true), Row(48, 300))))
+    fun aFirstShortReplyIsEnoughForItsScreen() {
+        assertEquals("them you", marks(listOf(Row(58, 300), Row(500, 670))))
+        assertFalse(Sides.twoSided(listOf(Row(58, 300), Row(500, 670)), 0, width, false))
+    }
+
+    @Test
+    fun longLinesThatAllWrapEarlyShowTheRoomKeptForTheOtherSide() {
+        val long = Row(48, 584, 78, 554, wraps = true)
+        assertEquals("them them them", marks(listOf(long, long, Row(48, 300))))
+        assertFalse(Sides.twoSided(listOf(long, long), 0, width, false))
+        assertEquals("who? who?", marks(listOf(long, Row(48, 300))))
         assertEquals("who? who?", marks(listOf(Row(32, 640, 144, 640, wraps = true), Row(144, 300))))
     }
 
@@ -56,6 +64,26 @@ class SidesTest {
         val rows = listOf(Row(32, 400, 144, 400), Row(144, 690), Row(144, 300), Row(144, 688))
         assertEquals("who? who? who? who?", marks(rows))
         assertFalse(Sides.twoSided(rows, 0, width, false))
+    }
+
+    // One odd row among them must not turn everyone into the other person, least of all for good.
+    @Test
+    fun anOddRowInAnAppWithOneEdgeProvesNothing() {
+        val head = Row(32, 400, 144, 400)
+        val long = Row(32, 690, 144, 690, wraps = true)
+        val short = Row(32, 300, 144, 300)
+        val odd = mapOf(
+            "a New label" to Row(640, 700, pressable = false), "a quote" to Row(168, 690, wraps = true),
+            "a card" to Row(32, 600, 160, 570, wraps = true), "a label among long messages" to Row(600, 700),
+        )
+        for ((what, row) in odd) for (rows in listOf(listOf(head, short, short, row), listOf(head, long, short, row), listOf(head, long, row, long))) {
+            if (what == "a label among long messages" && long !in rows) continue
+            assertFalse(what, Sides.twoSided(rows, 0, width, false))
+            assertFalse(what, "you" in marks(rows) || "them" in marks(rows))
+        }
+        // A tablet's column, capped well short of the edge.
+        val wide = List(3) { Row(32, 900, 144, 900, wraps = true) }
+        assertEquals(List(3) { "who?" }, Sides.of(wide, 0, 1600, false, box = true, known = false))
     }
 
     @Test

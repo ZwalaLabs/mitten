@@ -3061,12 +3061,14 @@ class MittenService : AccessibilityService() {
         add(row, 0)
         val a = all ?: return null
         val w = words ?: a
-        return Sides.Row(a.left, a.right, w.left, w.right, wraps)
+        return Sides.Row(a.left, a.right, w.left, w.right, wraps, pressable)
     }
 
     // Null unless a control pinned to one edge shows which way the app runs: the send button beside or below the message box
+        var pressable = false
     // sits at the end, the top bar's first icon (back) at the start. Only clickable controls outside any scrolling list count,
     // so a message's own words never decide it.
+            if (n.isClickable || n.isLongClickable) pressable = true
     private fun rtl(root: AccessibilityNodeInfo): Boolean? {
         val w = Rect().also { root.getBoundsInScreen(it) }
         fun box(n: AccessibilityNodeInfo) = Rect().also { n.getBoundsInScreen(it) }
@@ -3094,7 +3096,9 @@ class MittenService : AccessibilityService() {
 
     private class Printed(val n: AccessibilityNodeInfo, val text: String, val plain: Boolean = false, val sided: Sided? = null)
 
-    private fun walk(n: AccessibilityNodeInfo?, absorbed: Boolean, out: MutableList<Printed>, path: ArrayList<AccessibilityNodeInfo>, depth: Int) {
+    // within: 1 in a chat's row with words of its own, 2 in a box to tap inside that, such as the message a reply quotes, whose words
+    // may be anyone's, so they get no mark.
+    private fun walk(n: AccessibilityNodeInfo?, absorbed: Boolean, out: MutableList<Printed>, path: ArrayList<AccessibilityNodeInfo>, depth: Int, within: Int = 0) {
         if (n == null || depth > 60) return
         var childAbsorbed = absorbed
         if (n.isVisibleToUser) {
@@ -3107,7 +3111,6 @@ class MittenService : AccessibilityService() {
                 var text = if (slider && own.isEmpty()) sliderName(n) else own
                 childAbsorbed = false
                 if (text.isEmpty() && tappable) {
-                    val pieces = ArrayList<String>()
                     collect(n, pieces, 0, described = true)
                     val day = dayLine(n, path)?.takeIf { (d, _) -> pieces.remove(label(d, described = true)) }
                     val joined = pieces.joinToString(" · ")
@@ -3117,20 +3120,24 @@ class MittenService : AccessibilityService() {
                         childAbsorbed = true
                         day?.let { (d, at) ->
                             out.add(Printed(d, label(d, described = true), plain = true))
+        var childWithin = within
                             days.add(at.top to out.last().text)
                         }
                     }
                 }
-                out.add(Printed(n, text, sided = if (n.isEditable || n.isCheckable || slider || text.isEmpty()) null else side(n, path)))
+                val sided = if (n.isEditable || n.isCheckable || slider || text.isEmpty() && pieces.isEmpty()) null else side(n, path)
+                if (within == 1 && n.text.isNullOrBlank() && hasText(n, 0)) childWithin = 2 else if (within == 0 && sided != null) childWithin = 1
+                out.add(Printed(n, text, sided = sided.takeIf { childWithin < 2 && text.isNotEmpty() }))
             } else if (n.isScrollable) {
                 out.add(Printed(n, own))
                 childAbsorbed = false
             } else if (own.isNotEmpty() && !absorbed) {
-                out.add(Printed(n, label(n, MAX_TEXT, described = true), plain = true, sided = side(n, path)))
+                val pieces = ArrayList<String>()
+                out.add(Printed(n, label(n, MAX_TEXT, described = true), plain = true, sided = if (within == 2) null else side(n, path)))
             }
         }
         path.add(n)
-        for (i in 0 until n.childCount) walk(n.getChild(i), childAbsorbed, out, path, depth + 1)
+        for (i in 0 until n.childCount) walk(n.getChild(i), childAbsorbed, out, path, depth + 1, childWithin)
         path.removeAt(path.lastIndex)
     }
 
