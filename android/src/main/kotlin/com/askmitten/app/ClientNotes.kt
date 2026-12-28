@@ -17,6 +17,9 @@ enum class NoteKind { OWE, WAIT, WANTS, BUDGET, PRICE }
 // line is the message it came from, as the chat has it.
 data class ClientNote(val kind: NoteKind, val what: String, val quote: String, val line: ChatLine)
 
+// A pending item the user marked done or removed. beside: the quotes of the items from the same message that stayed open.
+data class Settled(val note: ClientNote, val done: Boolean, val beside: List<String>)
+
 // What is pending with a client, read out of their chat by one model call.
 object ClientNotes {
     // At 300, a 328-message chat lost its opening lines, where the client said what they wanted and their budget.
@@ -53,6 +56,9 @@ object ClientNotes {
         If nothing was promised or asked, write the one word none in place of those lines.
     """.trimIndent()
 
+    // The page hides a settled item by its message; only the model can tell when another message is about the same thing.
+    private const val SETTLED = "The seller has settled the things below. End every line about one of them with settled in place of the number, also when it comes from another message, like the request behind a promise. Only a message sent after it that asks for it again is open."
+
     private val turns = ConcurrentHashMap<String, Int>()
     private val failures = ConcurrentHashMap<String, String>()
     private val working = ConcurrentHashMap.newKeySet<String>()
@@ -72,7 +78,8 @@ object ClientNotes {
         thread(name = "mitten-notes", isDaemon = true) {
             val recent = lines.takeLast(RECENT)
             val made = runCatching {
-                val said = Endpoint.said(ctx, listOf(PROMPT, numbered(recent, ZoneId.systemDefault())), MAX_TOKENS, RunSource.USER, whole = true, what = "client notes",
+                val prompt = listOfNotNull(PROMPT, settled(Clients.find(ctx, id)?.settled.orEmpty(), recent)).joinToString("\n\n")
+                val said = Endpoint.said(ctx, listOf(prompt, numbered(recent, ZoneId.systemDefault())), MAX_TOKENS, RunSource.USER, whole = true, what = "client notes",
                     deadlineMs = DEADLINE_MS, owned = false, traced = false)
                 read(said, recent) ?: error("no usable line in the answer")
             }
@@ -99,6 +106,10 @@ object ClientNotes {
         else -> "i got no usable answer from the AI model, so i couldn't look for what's pending. try again in a minute."
     }
 
+    private fun settled(all: List<Settled>, lines: List<ChatLine>): String? =
+        all.mapNotNull { s -> lines.indexOfFirst { same(it, s.note.line) }.takeIf { it >= 0 }?.let { "message ${it + 1}: ${s.note.what}" } }
+            .ifEmpty { null }?.joinToString("\n", "$SETTLED\n")
+
     fun numbered(lines: List<ChatLine>, zone: ZoneId): String {
         val day = DateTimeFormatter.ofPattern("EEE d MMM yyyy HH:mm", Locale.ENGLISH)
         return lines.mapIndexed { i, l ->
@@ -116,7 +127,7 @@ object ClientNotes {
     fun read(said: String, lines: List<ChatLine>): List<ClientNote>? {
         val rows = said.lines().mapNotNull(::row)
         // The model settles better which things are over when it must name the message that ended each one.
-        val open = rows.filterNot { it.by != null && it.by in it.n + 1..lines.size }
+        val open = rows.filterNot { it.settled || it.by != null && it.by in it.n + 1..lines.size }
         if (rows.isEmpty()) return if (said.lines().any { it.trim().trimEnd('.').equals("none", ignoreCase = true) }) emptyList() else null
         val sent = lines.flatMapTo(HashSet()) { numbers(flat(it.text), POINTS) + numbers(flat(it.text), "$POINTS ") }
         val kept = open.mapNotNull { (n, word, what, quote) ->
@@ -128,12 +139,48 @@ object ClientNotes {
             val title = if (sent.containsAll(numbers(what, POINTS))) what else quote.takeIf { clear } ?: return@mapNotNull null
             if (holds(text, quote) && (clear || bare(quote).equals(bare(text), ignoreCase = true))) n to ClientNote(kind, title.take(MAX_TITLE), quote, l) else null
         }.distinctBy { (n, note) -> Triple(n, note.kind, note.quote) }.sortedByDescending { it.first }.map { it.second }
-        val pending = kept.filter { it.kind == NoteKind.OWE || it.kind == NoteKind.WAIT }
+        val pending = kept.filter(::pending)
         if (pending.isEmpty() && open.any { it.word in PENDING }) return null
-        return pending.take(MAX_PENDING) + FACTS.values.mapNotNull { k -> kept.firstOrNull { it.kind == k } }
+        return pending + FACTS.values.mapNotNull { k -> kept.firstOrNull { it.kind == k } }
     }
 
-    private data class Row(val n: Int, val word: String, val what: String, val quote: String, val by: Int?)
+    // What the page shows of a reading: nothing the user settled, and not too much.
+    fun left(notes: List<ClientNote>, settled: List<Settled>): List<ClientNote> {
+        val (pending, facts) = notes.partition(::pending)
+        return pending.filterNot { n -> settled.any { covers(it, n) } }.take(MAX_PENDING) + facts
+    }
+
+    fun settle(p: Client, note: ClientNote, done: Boolean): Client {
+        if (p.settled.any { covers(it, note) }) return p
+        val beside = p.notes.orEmpty().filter { pending(it) && same(it.line, note.line) && !within(it.quote, note.quote) && !within(note.quote, it.quote) }.map { it.quote }
+        val settled = p.settled + Settled(note, done, beside)
+        return p.copy(notes = p.notes?.let { left(it, settled) }, settled = settled)
+    }
+
+    fun putBack(p: Client, s: Settled): Client {
+        if (s !in p.settled) return p
+        val settled = (p.settled - s).map { if (same(it.note.line, s.note.line)) it.copy(beside = it.beside + s.note.quote) else it }
+        return p.copy(notes = p.notes?.let { (it - s.note + s.note).sortedByDescending { n -> n.line.at } }, settled = settled)
+    }
+
+    // By the message, never the model's title, which changes between readings. When a message held several items, the one whose words the quote shares most.
+    private fun covers(s: Settled, n: ClientNote) = same(s.note.line, n.line) && s.beside.all { shared(n, it) < shared(n, s.note.quote) }
+
+    private fun shared(n: ClientNote, quote: String): Int {
+        val text = flat(n.line.text)
+        val (a, b) = text.indexOf(n.quote, ignoreCase = true) to text.indexOf(quote, ignoreCase = true)
+        return (minOf(a + n.quote.length, b + quote.length) - maxOf(a, b)).coerceAtLeast(0)
+    }
+
+    private fun within(a: String, b: String) = b.contains(a, ignoreCase = true)
+
+    // An export with media puts the file's name above the caption, one without doesn't.
+    private fun same(a: ChatLine, b: ChatLine) = a.at == b.at && a.mine == b.mine &&
+        (a.text == b.text || a.mark == ChatMark.MEDIA && b.mark == ChatMark.MEDIA && (a.text.endsWith("\n" + b.text) || b.text.endsWith("\n" + a.text)))
+
+    private fun pending(n: ClientNote) = n.kind == NoteKind.OWE || n.kind == NoteKind.WAIT
+
+    private data class Row(val n: Int, val word: String, val what: String, val quote: String, val by: Int?, val settled: Boolean)
 
     private fun row(s: String): Row? {
         val p = s.trimEnd(' ', '|').split("|", limit = 4).map { flat(it) }
@@ -141,9 +188,9 @@ object ClientNotes {
         val n = p[0].trim('-', '*', '#', '[', ']', ' ').toIntOrNull() ?: return null
         val word = p[1].lowercase(Locale.ROOT).takeIf { it in PENDING || it in FACTS } ?: return null
         val by = if (word in PENDING) p[3].substringAfterLast('|', "").trim().trimEnd('.') else ""
-        val text = if (by.toIntOrNull() != null || by.equals("open", ignoreCase = true)) p[3].substringBeforeLast('|').trim() else p[3]
+        val text = if (by.toIntOrNull() != null || by.lowercase(Locale.ROOT) in setOf("open", "settled")) p[3].substringBeforeLast('|').trim() else p[3]
         val quote = if (text.length > 2 && (text.first() to text.last()) in QUOTES) text.substring(1, text.length - 1).trim() else text
-        return if (p[2].isEmpty() || quote.isEmpty()) null else Row(n, word, p[2], quote, by.toIntOrNull())
+        return if (p[2].isEmpty() || quote.isEmpty()) null else Row(n, word, p[2], quote, by.toIntOrNull(), by.equals("settled", ignoreCase = true))
     }
 
     // The side comes from who wrote the message, which the chat says for certain; the model, asked for the side itself, sometimes swapped it.

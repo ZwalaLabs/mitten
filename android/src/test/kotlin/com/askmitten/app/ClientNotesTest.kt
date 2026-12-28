@@ -111,9 +111,48 @@ class ClientNotesTest {
     fun eightPendingAtMostAndTheLatestOfEachFact() {
         val many = (1..10).map { ChatLine(it * 60_000L, true, "Price is $it lakh, will send paper $it") }
         val said = (1..10).joinToString("\n") { "$it | promised | send a paper | will send paper $it\n$it | price | $it lakh | Price is $it lakh" }
-        val notes = ClientNotes.read(said, many)!!
+        val notes = ClientNotes.left(ClientNotes.read(said, many)!!, emptyList())
         assertEquals((10 downTo 3).toList(), notes.filter { it.kind == NoteKind.OWE }.map { (it.line.at / 60_000).toInt() })
         assertEquals(listOf("Price is 10 lakh"), notes.filter { it.kind == NoteKind.PRICE }.map { it.quote })
+    }
+
+    private fun asked(text: String, quote: String, at: Long = 0, mark: ChatMark? = null) = ClientNote(NoteKind.OWE, "some title", quote, ChatLine(at, false, text, mark))
+    private fun client(vararg notes: ClientNote) = Client("1", "Amara", upTo = 0, notes = notes.toList())
+
+    @Test
+    fun whatTheUserSettledStaysAwayHoweverItIsWorded() {
+        val bills = asked("Can you send me the last three service charge bills?", "send me the last three")
+        val p = ClientNotes.settle(client(bills), bills, done = true)
+        assertEquals(emptyList<ClientNote>(), p.notes)
+        fun hidden(n: ClientNote) = ClientNotes.left(listOf(n), p.settled).isEmpty()
+        assertEquals(true, hidden(bills.copy(kind = NoteKind.WAIT, what = "the bills", quote = "service charge bills")))
+        assertEquals(false, hidden(asked(bills.line.text, bills.quote, at = 60_000)))
+        assertEquals(false, hidden(bills.copy(line = bills.line.copy(mine = true))))
+        assertEquals(false, hidden(asked("Are pets allowed?", "Are pets allowed")))
+        assertEquals(false, hidden(bills.copy(kind = NoteKind.WANTS)))
+    }
+
+    @Test
+    fun aSettledItemLeavesTheOtherOneInItsMessage() {
+        val text = "Can you send the floor plan, and is the parking space included?"
+        val (plan, parking) = asked(text, "send the floor plan") to asked(text, "is the parking space included")
+        val p = ClientNotes.settle(client(plan, parking), plan, done = false)
+        assertEquals(listOf(parking), p.notes)
+        val again = listOf(asked(text, "Can you send the floor plan"), asked(text, "the parking space included"))
+        assertEquals(again.drop(1), ClientNotes.left(again, p.settled))
+        val both = ClientNotes.settle(p, parking, done = true)
+        assertEquals(emptyList<ClientNote>(), ClientNotes.left(again, both.settled))
+        assertEquals(again.take(1), ClientNotes.left(again, ClientNotes.putBack(both, both.settled.first()).settled))
+        // Listed twice from the same words, both go at once.
+        assertEquals(emptyList<ClientNote>(), ClientNotes.settle(client(plan, plan.copy(kind = NoteKind.WAIT)), plan, done = false).notes)
+    }
+
+    @Test
+    fun aCaptionIsTheSameWithItsFileOrWithout() {
+        val with = asked("IMG-1.jpg\nCan you do this in teal?", "do this in teal", mark = ChatMark.MEDIA)
+        val without = asked("Can you do this in teal?", "do this in teal", mark = ChatMark.MEDIA)
+        assertEquals(emptyList<ClientNote>(), ClientNotes.left(listOf(without), ClientNotes.settle(client(with), with, done = true).settled))
+        assertEquals(emptyList<ClientNote>(), ClientNotes.left(listOf(with), ClientNotes.settle(client(without), without, done = true).settled))
     }
 
     @Test

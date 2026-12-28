@@ -1,9 +1,15 @@
 package com.askmitten.app
 
 import android.content.Context
+import android.content.Intent
+import android.graphics.Paint
+import android.text.TextUtils
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.time.LocalDate
@@ -16,43 +22,49 @@ private fun clock(ctx: Context, at: Long) = Wording.clockText(ctx, java.time.Ins
 
 private fun at(ctx: Context, at: Long) = day(RunRows.date(at)) + ", " + clock(ctx, at)
 
-private fun words(l: ChatLine) = when (l.mark) {
-    ChatMark.DELETED -> "deleted message"
-    ChatMark.MEDIA -> l.text.ifEmpty { "photo, voice note or file" }
-    else -> l.text
-}
+private const val LOOKING = "looking for what's pending in your chat…"
+private const val NOT_LOOKED = "i didn't get to look for what's pending."
 
-class PeopleScreen(app: MittenActivity) : PageScreen(app) {
-    private val list = c.column()
+class PeopleScreen(app: MittenActivity) : PageScreen(
+    app,
+    app.button("add a client", Btn.QUIET, small = true) { app.startActivity(AskActivity.open(app, AskActivity.OPEN_FILL, "add a client: ")) },
+) {
     private var drawn: Any? = null
 
-    init {
-        title("people", "from the chats you shared with me.")
-        body.addView(list, lp { topMargin = c.dp(Space.s24) })
-    }
-
     override fun refresh() {
-        val people = Clients.list(c)
-        val key = people to LocalDate.now()
+        val all = Clients.list(c)
+        val key = listOf(all, all.map { ClientNotes.working(it.id) }, LocalDate.now())
         if (key == drawn) return
         drawn = key
-        list.removeAllViews()
-        list.addView(if (people.isEmpty()) empty() else c.group(people.map(::person)))
+        body.removeAllViews()
+        title("people")
+        if (all.isEmpty()) return body.addView(empty())
+        val who = People(all)
+        if (who.unread.isNotEmpty()) body.addView(c.group(who.unread.map { row(it, if (ClientNotes.working(it.id)) LOOKING else NOT_LOOKED, it.upTo) }), lp { topMargin = c.dp(Space.s24) })
+        part("pending", who.pending)
+        part("follow up", who.followUp)
+        part("nothing pending", who.nothing)
     }
 
-    private fun person(p: Client): View {
-        val line = (if (p.last.mine) "you: " else "") + words(p.last)
-        val day = day(RunRows.date(p.upTo))
-        return c.groupRow(c.lead(R.drawable.ic_person, Look.well, Look.ink), p.name, line, trailing = c.text(Type.text14, day, Look.soft)).apply {
-            (getChildAt(1) as? LinearLayout)?.let { words ->
-                for (i in 0 until words.childCount) (words.getChildAt(i) as? TextView)?.apply {
+    private fun part(label: String, some: List<Client>) {
+        if (some.isEmpty()) return
+        body.addView(c.section(label))
+        body.addView(c.group(some.map { p -> row(p, p.top?.what.orEmpty(), p.top?.line?.at ?: p.upTo) }))
+    }
+
+    private fun row(p: Client, line: String, at: Long): View {
+        val day = day(RunRows.date(at))
+        return c.groupRow(null, p.name, line, trailing = c.text(Type.text14, day, Look.soft)).apply {
+            minimumHeight = c.dp(Size.touch + Space.s8)
+            (getChildAt(0) as LinearLayout).let { words ->
+                for (i in 0 until words.childCount) (words.getChildAt(i) as TextView).apply {
                     maxLines = 2
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                    // An Arabic name would otherwise sit against the time, away from the other names.
+                    ellipsize = TextUtils.TruncateAt.END
+                    // An Arabic name would otherwise sit against the day, away from the other names.
                     gravity = Gravity.LEFT
                 }
             }
-            contentDescription = "${p.name}. $line. $day"
+            contentDescription = listOf(p.name, line, day).filter { it.isNotEmpty() }.joinToString(". ")
             setOnClickListener { app.push(MittenActivity.Page.CLIENT, p.id) }
             pressable()
         }
@@ -60,90 +72,147 @@ class PeopleScreen(app: MittenActivity) : PageScreen(app) {
 
     private fun empty() = centred(c.column {
         gravity = Gravity.CENTER_HORIZONTAL
-        setPadding(c.dp(Space.s16), c.dp(Space.s48), c.dp(Space.s16), 0)
+        setPadding(c.dp(Space.s16), c.dp(Space.s64), c.dp(Space.s16), 0)
         addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
         addView(c.text(Type.text24, "no one yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
-        addView(c.text(Type.text16, "in WhatsApp, open a client's chat, tap Export chat and pick me. i'll make their page.", Look.soft).apply {
+        addView(c.text(Type.text16, "add a client and i'll make their page from your WhatsApp chat.", Look.soft).apply {
             gravity = Gravity.CENTER
+            balanced()
             maxWidth = c.dp(Space.s256)
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8) })
     })
 }
 
-class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
-    private val chat = c.column()
+private fun openWhatsApp(app: MittenActivity, id: String): View? {
+    val p = Clients.find(app, id) ?: return null
+    val number = Contacts.international(p.number.ifEmpty { p.name }, Contacts.country(app)) ?: return null
+    val chat = listOf(Gate.WHATSAPP, Gate.WHATSAPP_BUSINESS).firstNotNullOfOrNull { pkg -> Agent.chatIntent(app, pkg, Gate.chatLink(pkg, number))?.takeIf { it.data != null } } ?: return null
+    return app.button("open WhatsApp", Btn.QUIET, small = true) { runCatching { app.startActivity(chat.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+}
+
+class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app, openWhatsApp(app, id)) {
+    // What the user marked done on this visit, and whether it still is: those rows stay until the page is left.
+    private val touched = LinkedHashMap<ClientNote, Boolean>()
+    private var items = emptyList<Item>()
+    private var opened: ClientNote? = null
     private var drawn: Any? = null
 
     override fun refresh() {
         val p = Clients.find(c, id) ?: return view.post { app.back() }.let {}
-        val key = listOf(p, LocalDate.now(), ClientNotes.working(id), ClientNotes.failure(id))
-        if (key == drawn) return
+        val working = ClientNotes.working(id)
+        val failure = ClientNotes.failure(id)
+        if (p.notes == null) touched.clear()
+        val now = p.pending(NoteKind.OWE) + p.pending(NoteKind.WAIT) + touched.keys
+        val notes = (items.map { it.note }.filter { it in now } + now).distinct().sortedByDescending { it.line.at }
+        val facts = p.notes.orEmpty().filter { it.kind in FACTS }
+        val key = listOf(p.name, p.upTo, notes, facts, working, failure, LocalDate.now())
+        if (key == drawn) return items.forEach { it.draw() }
         drawn = key
         body.removeAllViews()
         title(p.name, "from your chat up to ${at(c, p.upTo)}.")
-        if (p.number.isNotEmpty() && p.number != p.name) body.addView(c.text(Type.text16, p.number, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
-        notes(p)
-        body.addView(c.section("last heard"))
-        body.addView(c.group(listOf(
-            c.groupRow(c.lead(R.drawable.ic_person, Look.well, Look.ink), "from them", p.theirs?.let { at(c, it) } ?: "nothing yet."),
-            c.groupRow(c.lead(R.drawable.ic_send, Look.well, Look.ink), "from you", p.mine?.let { at(c, it) } ?: "nothing yet."),
-        )))
-        body.addView(c.section("latest messages"))
-        body.addView(chat)
-        Clients.messages(c, id) { draw(p, it.takeLast(SHOWN)) }
-    }
-
-    private fun notes(p: Client) {
-        val made = p.notes.orEmpty().groupBy { it.kind }
-        val working = ClientNotes.working(id)
-        val failure = ClientNotes.failure(id)
-        fun part(label: String, rows: List<View>) {
-            if (rows.isEmpty()) return
-            body.addView(c.section(label))
-            body.addView(c.group(rows))
-        }
-        part("you owe", made[NoteKind.OWE].orEmpty().map { source(it.what, it) })
-        part("waiting on them", made[NoteKind.WAIT].orEmpty().map { source(it.what, it) })
+        val who = People(Clients.list(c)).short(p)
+        items = notes.map { Item(it, who) }
+        part("pending", items.filter { it.note.kind == NoteKind.OWE }.map { it.view })
+        part("follow up", items.filter { it.note.kind == NoteKind.WAIT }.map { it.view })
         val said = when {
-            working -> "looking for what's pending in your chat…"
-            failure != null -> failure
-            p.notes == null -> "i haven't looked for what's pending yet."
-            NoteKind.OWE !in made && NoteKind.WAIT !in made -> "nothing pending in what i've seen."
+            working -> c.text(Type.text16, LOOKING).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
+            p.notes == null -> c.banner(failure ?: NOT_LOOKED, c.button("try again", Btn.PRIMARY, small = true) { Clients.note(c, id) })
+            notes.isEmpty() -> c.text(Type.text16, "nothing pending in what i've seen.").apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
             else -> null
         }
-        said?.let { body.addView(if (failure != null && !working) c.banner(it) else c.text(Type.text16, it).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }, lp { topMargin = c.dp(Space.s24) }) }
-        part("what i know", listOf(NoteKind.WANTS to "what they want", NoteKind.BUDGET to "their budget", NoteKind.PRICE to "a price you gave").mapNotNull { (k, label) -> made[k]?.firstOrNull()?.let { source(label, it) } })
-        if (!working) body.addView(c.button(if (p.notes == null) "look for what's pending" else "look again", Btn.QUIET, small = true) { Clients.note(c, id) }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s12) })
+        said?.let { body.addView(it, lp { topMargin = c.dp(Space.s24) }) }
+        part("what i know", FACTS.mapNotNull { (k, label) -> facts.firstOrNull { it.kind == k }?.let { fact(label, it.what) } })
     }
 
-    private fun source(title: String, n: ClientNote) =
-        c.groupRow(null, title, "“${if (n.line.text.length > LONG) "…${n.quote}…" else n.line.text}”\n${if (n.line.mine) "you" else "them"}, ${at(c, n.line.at)}")
-
-    private fun draw(p: Client, lines: List<ChatLine>) {
-        chat.removeAllViews()
-        lines.groupBy { RunRows.date(it.at) }.forEach { (d, those) ->
-            chat.addView(c.text(Type.text14, day(d), Look.soft, Weight.strong).apply { gravity = Gravity.CENTER }, lp { topMargin = c.dp(Space.s12); bottomMargin = c.dp(Space.s8) })
-            those.forEach { l ->
-                chat.addView(bubble(p, l), lp(WRAP_CONTENT, WRAP_CONTENT) {
-                    gravity = if (l.mine) Gravity.END else Gravity.START
-                    bottomMargin = c.dp(Space.s8)
-                    if (l.mine) marginStart = c.dp(Space.s48) else marginEnd = c.dp(Space.s48)
-                })
-            }
-        }
+    private fun part(label: String, rows: List<View>) {
+        if (rows.isEmpty()) return
+        body.addView(c.section(label))
+        body.addView(c.group(rows))
     }
 
-    private fun bubble(p: Client, l: ChatLine) = c.card(color = if (l.mine) Look.well else Look.card).apply {
-        setPadding(c.dp(Space.s16), c.dp(Space.s12), c.dp(Space.s16), c.dp(Space.s12))
-        val time = clock(c, l.at) + if (l.mark == ChatMark.EDITED) " · edited" else ""
-        addView(c.text(Type.text16, words(l), if (l.mark == ChatMark.MEDIA || l.mark == ChatMark.DELETED) Look.soft else Look.ink), lp(WRAP_CONTENT, WRAP_CONTENT))
-        addView(c.text(Type.text12, time, Look.soft), lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s4); gravity = Gravity.END })
-        contentDescription = "${if (l.mine) "you" else p.name}: ${words(l)}. $time"
+    private fun fact(label: String, value: String) = c.row {
+        gravity = Gravity.TOP
+        setPadding(0, c.dp(Space.s12), 0, c.dp(Space.s12))
+        val name = c.text(Type.text14, label, Look.soft)
+        val wide = FACTS.values.maxOf { name.paint.measureText(it) }.toInt() + c.dp(Space.s16)
+        addView(name, lp(wide, WRAP_CONTENT))
+        addView(c.text(Type.text14, value), lp(0, WRAP_CONTENT, 1f))
         together()
     }
 
+    private inner class Item(val note: ClientNote, who: String) {
+        // The mark keeps "Layla, yesterday, 12:00" in that order when the name is in Arabic.
+        private val source = "\u200e${if (note.line.mine) "you" else who}, ${at(c, note.line.at)}"
+        private val title = c.text(Type.text16, note.what, Look.ink, Weight.strong).apply { gravity = Gravity.LEFT }
+        private val line = c.text(Type.text14, source, Look.soft).apply {
+            gravity = Gravity.LEFT
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        private val said = c.column {
+            addView(c.text(Type.text14, "“${if (note.line.text.length > LONG) "…${note.quote}…" else note.line.text}”").apply {
+                background = c.box(Look.well, Radius.row)
+                setPadding(c.dp(Space.s12), c.dp(Space.s8), c.dp(Space.s12), c.dp(Space.s8))
+            }, lp { topMargin = c.dp(Space.s8) })
+            addView(c.button("remove", Btn.QUIET, small = true) { remove() }.apply { contentDescription = "remove, ${note.what}" }, lp(WRAP_CONTENT, WRAP_CONTENT))
+        }
+        private val check = c.glyph(R.drawable.ic_check, Look.card)
+        private val circle = FrameLayout(c).apply { addView(check, FrameLayout.LayoutParams(c.dp(Size.iconSmall), c.dp(Size.iconSmall), Gravity.CENTER)) }
+        private val tick = FrameLayout(c).apply {
+            addView(circle, FrameLayout.LayoutParams(c.dp(Size.icon), c.dp(Size.icon), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = c.dp(Space.s4) })
+            setOnClickListener { mark() }
+            pressable()
+        }
+        val view = c.row {
+            gravity = Gravity.TOP
+            addView(c.column {
+                setPadding(0, c.dp(Space.s12), 0, c.dp(Space.s12))
+                addView(title)
+                addView(line)
+                addView(said, lp { bottomMargin = -c.dp(Space.s8) })
+                setOnClickListener { tapped() }
+                pressable()
+            }, lp(0, WRAP_CONTENT, 1f))
+            addView(tick, lp(c.dp(Size.touch), c.dp(Size.touch)) { topMargin = c.dp(Space.s8) })
+        }
+
+        init {
+            draw()
+        }
+
+        fun draw() {
+            val done = touched[note] == true
+            title.setTextColor(if (done) Look.soft else Look.ink)
+            title.paintFlags = if (done) title.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG else title.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
+            line.say(if (done) "done. tap again to undo." else source)
+            said.visibility = if (opened == note && !done) View.VISIBLE else View.GONE
+            check.visibility = if (done) View.VISIBLE else View.INVISIBLE
+            circle.background = Look.pill(if (done) Look.good else 0, c.dp(Radius.pill(Size.icon)).toFloat(), if (done) 0 else c.dp(Border.strong), Look.soft)
+            tick.contentDescription = "${if (done) "undo" else "mark done"}, ${note.what}"
+        }
+
+        private fun remove() = Clients.settle(c, id, note, done = false)
+
+        private fun mark() {
+            val done = touched[note] != true
+            touched[note] = done
+            if (done) Clients.settle(c, id, note, done = true) else Clients.putBack(c, id, note)
+            redraw()
+        }
+
+        private fun tapped() {
+            if (touched[note] == true) return mark()
+            opened = note.takeIf { it != opened }
+            redraw()
+        }
+    }
+
+    private fun redraw() {
+        TransitionManager.beginDelayedTransition(content, AutoTransition().setOrdering(AutoTransition.ORDERING_TOGETHER).setDuration(Motion.fast).setInterpolator(Motion.ease()))
+        items.forEach { it.draw() }
+    }
+
     private companion object {
-        const val SHOWN = 30
         const val LONG = 240
+        val FACTS = linkedMapOf(NoteKind.WANTS to "wants", NoteKind.BUDGET to "budget", NoteKind.PRICE to "your price")
     }
 }
