@@ -123,11 +123,16 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         val now = p.pending + p.followUp + touched.keys
         val notes = (items.map { it.note }.filter { it in now } + now).distinct().sortedByDescending { it.line.at }
         val facts = p.notes.orEmpty().filter { it.kind in FACTS }
-        val key = listOf(p.name, p.upTo, notes, facts, working, failure, p.unread, theirs.size, waits, LocalDate.now())
+        val aged = p.aged(System.currentTimeMillis())
+        val key = listOf(p.name, p.upTo, aged, notes, facts, working, failure, p.unread, theirs.size, waits, LocalDate.now())
         if (key == drawn) return items.forEach { it.draw() }
         drawn = key
         body.removeAllViews()
-        title(p.name, if (p.upTo > 0) "from your chat up to ${at(c, p.upTo)}." else if (theirs.isNotEmpty()) "from your calls." else null)
+        title(p.name, if (p.upTo > 0) "from your chat up to ${at(c, p.upTo)}." + (if (aged) "\nthings may have changed since." else "") else if (theirs.isNotEmpty()) "from your calls." else null)
+        if (aged) body.addView(c.button("get the latest chat", Btn.QUIET, small = true) {
+            val task = "add a client: ${Clients.plain(p.name)}"
+            app.startActivity(AskActivity.retry(app, Agent.Retry(task, task, null, interactive = true)))
+        }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8) })
         body.addView(calls.asks)
         val who = People(Clients.list(c)).short(p)
         items = notes.map { Item(it, who) }

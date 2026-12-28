@@ -30,6 +30,8 @@ data class Client(
     // Messages came in after the notes were made.
     val stale: Boolean = false,
     val settled: List<Settled> = emptyList(),
+    // When the chat last came in, 0 on a page from before this was kept.
+    val shared: Long = 0,
 ) {
     // An item nobody is sure whose it is stands with what the user has to do, where it is seen first.
     val pending get() = notes.orEmpty().filter { it.kind == NoteKind.OWE || it.kind == NoteKind.OPEN }
@@ -37,8 +39,15 @@ data class Client(
 
     val unread get() = upTo > 0 && (notes == null || stale)
 
+    // Counted from when the chat came in, so one that has gone quiet isn't offered again right after an export.
+    fun aged(now: Long) = upTo > 0 && now - maxOf(shared, upTo) > AGED_MS
+
     // The one thing the list shows for them.
     val top get() = (pending + followUp).firstOrNull()
+
+    private companion object {
+        const val AGED_MS = 3 * 86_400_000L
+    }
 }
 
 // Each client once: with something not looked through or a call to answer for, else with something pending, else to follow up, else with nothing. Newest first.
@@ -272,7 +281,7 @@ object Clients {
         // An older export may still go by the number the client had no name for.
         val name = if (old != null && chat.lines.last().at < old.upTo) old.name else chat.name
         val client = Client(id, name, contact, who?.number.orEmpty(), last.at, lines.lastOrNull { !it.mine }?.at,
-            old?.notes?.map(::now), old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty().map { it.copy(note = now(it.note)) })
+            old?.notes?.map(::now), old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty().map { it.copy(note = now(it.note)) }, System.currentTimeMillis())
         write(ctx, "client-$id.json", JSONArray(lines.map(::json)))
         save(ctx, (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo })
         Schedules.tellPending(ctx)
@@ -341,6 +350,7 @@ object Clients {
         c.theirs?.let { put("theirs", it) }
         c.notes?.let { l -> put("notes", JSONArray(l.map(::json))) }
         put("stale", c.stale)
+        put("shared", c.shared)
         put("settled", JSONArray(c.settled.map { json(it.note).put("done", it.done).put("beside", JSONArray(it.beside)) }))
     }
 
@@ -350,6 +360,7 @@ object Clients {
         o.optJSONArray("notes")?.let { a -> (0 until a.length()).map { note(a.getJSONObject(it)) } },
         o.optBoolean("stale"),
         o.optJSONArray("settled")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { s -> Settled(note(s), s.getBoolean("done"), s.getJSONArray("beside").let { b -> (0 until b.length()).map(b::getString) }) } }.orEmpty(),
+        o.optLong("shared"),
     )
 
     private fun json(n: ClientNote) = JSONObject().put("kind", n.kind.name).put("what", n.what).put("quote", n.quote).put("line", json(n.line)).put("call", n.call)
