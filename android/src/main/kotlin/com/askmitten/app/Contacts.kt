@@ -59,9 +59,8 @@ object Contacts {
 
     fun numbers(ctx: Context, id: Long): List<String> = rows(ctx, Phone.CONTENT_URI, "${Phone.CONTACT_ID} = $id") { true }.map { it.number }
 
-    // The numbers of the one contact with exactly this name; none when two share it, or without access.
-    fun numbers(ctx: Context, name: String): List<String> =
-        exactly(ctx, name).takeIf { l -> l.distinctBy { it.id }.size == 1 }.orEmpty().map { it.number }
+    // The one contact with exactly this name, by each of their numbers; none when two share it, or without access.
+    fun one(ctx: Context, name: String): List<Number> = exactly(ctx, name).takeIf { l -> l.distinctBy { it.id }.size == 1 }.orEmpty()
 
     // Scripts written without spaces (田中 in 田中太郎) fit anywhere in the name; any other script only by whole words.
     fun fits(given: String, name: String) = key(given) == key(name) || unspaced(given) && key(given).isNotEmpty() && key(name).contains(key(given)) ||

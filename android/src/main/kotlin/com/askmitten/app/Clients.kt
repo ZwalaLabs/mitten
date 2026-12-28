@@ -45,15 +45,20 @@ object Clients {
 
     fun find(ctx: Context, id: String) = list(ctx).firstOrNull { it.id == id }
 
-    // Whose call it is; who: a contact's name or a number, as the dialer wrote it. Numbers decide, as a name alone could be someone
-    // else's. Null when it fits no page, or more than one.
+    // Whose call it is; who: a contact's name or a number, as the dialer wrote it. Null when it fits no page, or more than one.
     fun of(ctx: Context, who: String): Client? {
         val iso = Contacts.country(ctx)
         val given = plain(who)
-        val theirs = (if (Contacts.isNumber(given)) listOf(given) else Contacts.numbers(ctx, given)).map { Contacts.e164(it, iso) }
-        if (theirs.isEmpty()) return null
-        return list(ctx).filter { p ->
-            (p.contact?.let { Contacts.numbers(ctx, it) }.orEmpty() + p.number + plain(p.name)).any { Contacts.isNumber(it) && Contacts.e164(it, iso) in theirs }
+        val named = if (Contacts.isNumber(given)) null else Contacts.one(ctx, given).ifEmpty { return null }
+        val theirs = (named?.map { it.number } ?: listOf(given)).map { Contacts.e164(it, iso) }
+        val all = list(ctx)
+        return all.filter { it.contact != null && it.contact == named?.first()?.id }.ifEmpty {
+            all.filter { p ->
+                // Families and offices share a number, so for a named caller it counts only on a page that isn't someone else's: one titled with
+                // that number, or with the caller's own name, whose contact was saved again since.
+                (named == null || p.contact == null || plain(p.name).trim().equals(given.trim(), ignoreCase = true)) &&
+                    (p.contact?.let { Contacts.numbers(ctx, it) }.orEmpty() + p.number + plain(p.name)).any { Contacts.isNumber(it) && Contacts.e164(it, iso) in theirs }
+            }
         }.singleOrNull()
     }
 
@@ -207,7 +212,7 @@ object Clients {
     }
 
     // WhatsApp writes an unsaved number with spaces and hyphens that don't break.
-    private fun plain(name: String) = name.replace(Regex("\\p{Z}"), " ").replace('\u2011', '-')
+    fun plain(name: String) = name.replace(Regex("\\p{Z}"), " ").replace('\u2011', '-')
 
     private fun load(ctx: Context): List<Client> = cache ?: read(ctx, FILE, ::client).also { cache = it }
 
