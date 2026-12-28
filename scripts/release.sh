@@ -1,7 +1,9 @@
 #!/bin/bash
 # Builds the signed release APK for the version in android/gradle.properties, checks it, and prints the command that
 # publishes it on GitHub Releases. It publishes nothing itself.
-# Usage: scripts/release.sh        (raise mitten.version in android/gradle.properties and commit first)
+# Usage: scripts/release.sh        (on origin/main, with mitten.version raised in android/gradle.properties)
+# ALLOW_DIRTY=1, ALLOW_NOT_MAIN=1, ALLOW_NO_PROXY=1 and ALLOW_NO_POSTHOG=1 each skip a check for a test build, which prints no
+# publish command.
 set -euo pipefail
 set +x
 cd "$(dirname "$0")/.."
@@ -19,7 +21,14 @@ if [ -n "$(git status --porcelain)" ] && [ "${ALLOW_DIRTY:-}" != 1 ]; then
   echo "the tree has uncommitted changes; a release must be a commit (ALLOW_DIRTY=1 to build anyway)" >&2
   exit 1
 fi
-git fetch -q --tags origin 2>/dev/null || true
+if ! git fetch -q --tags origin && [ "${ALLOW_NOT_MAIN:-}" != 1 ]; then
+  echo "couldn't fetch origin, so there's no telling whether this commit is origin/main (ALLOW_NOT_MAIN=1 to build anyway, for testing only)" >&2
+  exit 1
+fi
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse -q --verify refs/remotes/origin/main)" ] && [ "${ALLOW_NOT_MAIN:-}" != 1 ]; then
+  echo "this commit isn't origin/main, so a release could miss what was merged there or ship what wasn't. Merge first, then build from main (ALLOW_NOT_MAIN=1 to build anyway, for testing only)." >&2
+  exit 1
+fi
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
   echo "$TAG is already tagged. Raise mitten.version in android/gradle.properties: phones only update to a higher version." >&2
   exit 1
@@ -34,6 +43,12 @@ if [ "${ALLOW_NO_PROXY:-}" != 1 ]; then
   fi
   if ! curl -fsS -o /dev/null --max-time 15 https://api.askmitten.com/v1/models; then
     echo "https://api.askmitten.com/v1/models isn't answering, so a release build couldn't run tasks. Deploy the proxy first (ALLOW_NO_PROXY=1 builds anyway, for testing only)." >&2
+    exit 1
+  fi
+  # A live route turns a GET away with 405; a proxy from before calls answers 404.
+  transcribe=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 https://api.askmitten.com/v1/transcribe || true)
+  if [ "$transcribe" != 405 ]; then
+    echo "https://api.askmitten.com/v1/transcribe answered $transcribe, not 405, so a release build couldn't write out calls. Deploy the proxy first (ALLOW_NO_PROXY=1 builds anyway, for testing only)." >&2
     exit 1
   fi
 fi
@@ -114,6 +129,19 @@ Built $DEST
   APK SHA-256  $sha
   signer       $signer_colons
   commit       $commit
+EOF
+
+skipped=
+for flag in ALLOW_DIRTY ALLOW_NOT_MAIN ALLOW_NO_PROXY ALLOW_NO_POSTHOG; do
+  if [ "${!flag:-}" = 1 ]; then skipped="$skipped $flag=1"; fi
+done
+if [ -n "$skipped" ]; then
+  echo
+  echo "WARNING: built with$skipped, so a release check was skipped. Test with this APK, don't publish it."
+  exit 0
+fi
+
+cat <<EOF
 
 To publish (not run; check the notes first):
 
@@ -122,11 +150,3 @@ gh release create $TAG "$DEST" --target $commit --title "Mitten $VERSION" --note
 APK SHA-256: $sha
 Signing certificate SHA-256: $signer_colons"
 EOF
-if [ "${ALLOW_NO_PROXY:-}" = 1 ]; then
-  echo
-  echo "WARNING: built with ALLOW_NO_PROXY=1. This APK can't run tasks until the hosted proxy is live: test with it, don't publish it."
-fi
-if [ "${ALLOW_NO_POSTHOG:-}" = 1 ]; then
-  echo
-  echo "WARNING: built with ALLOW_NO_POSTHOG=1. This APK may count nothing: no installs, setup steps or crashes. Test with it, don't publish it."
-fi
