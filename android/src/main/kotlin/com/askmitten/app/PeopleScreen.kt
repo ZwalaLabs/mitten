@@ -63,7 +63,7 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
     }
 
     private fun row(p: Client, line: String, at: Long): View {
-        val day = if (at > 0) day(RunRows.date(at)) else ""
+        val day = if (p.sample) "sample" else if (at > 0) day(RunRows.date(at)) else ""
         return c.groupRow(null, p.name, line, trailing = c.text(c.texts.line, day, Look.soft)).apply {
             minimumHeight = c.dp(Size.touch + Space.s8)
             (getChildAt(0) as LinearLayout).let { words ->
@@ -90,11 +90,12 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
             balanced()
             maxWidth = c.dp(Space.s256)
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8) })
+        addView(c.button("try it with a sample", Btn.QUIET, small = true) { Clients.trySample(c) { app.push(MittenActivity.Page.CLIENT, it) } }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s16) })
     })
 }
 
 private fun openWhatsApp(app: MittenActivity, id: String): View? {
-    val p = Clients.find(app, id) ?: return null
+    val p = Clients.find(app, id)?.takeUnless { it.sample } ?: return null
     val number = Contacts.international(p.number.ifEmpty { p.name }, Contacts.country(app)) ?: return null
     val chat = listOf(Gate.WHATSAPP, Gate.WHATSAPP_BUSINESS).firstNotNullOfOrNull { pkg -> Agent.chatIntent(app, pkg, Gate.chatLink(pkg, number))?.takeIf { it.data != null } } ?: return null
     return app.button("open WhatsApp", Btn.QUIET, small = true) { runCatching { app.startActivity(chat.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
@@ -128,7 +129,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         if (key == drawn) return items.forEach { it.draw() }
         drawn = key
         body.removeAllViews()
-        title(p.name, if (p.upTo > 0) "from your chat up to ${at(c, p.upTo)}." + (if (aged) "\nthings may have changed since." else "") else if (theirs.isNotEmpty()) "from your calls." else null)
+        title(p.name, if (p.sample) "a sample, not a real person. i filled this page from a made-up chat." else if (p.upTo > 0) "from your chat up to ${at(c, p.upTo)}." + (if (aged) "\nthings may have changed since." else "") else if (theirs.isNotEmpty()) "from your calls." else null)
         if (aged) body.addView(c.button("get the latest chat", Btn.QUIET, small = true) {
             val task = "add a client: ${Clients.plain(p.name)}"
             app.startActivity(AskActivity.retry(app, Agent.Retry(task, task, null, interactive = true)))
@@ -148,12 +149,13 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         said?.let { body.addView(it, lp { topMargin = c.dp(Space.s24) }) }
         part("what i know", FACTS.mapNotNull { (k, label) -> facts.firstOrNull { it.kind == k }?.let { fact(label, it.what) } })
         body.addView(calls.view)
-        val delete = "delete $who's page"
+        val delete = if (p.sample) "delete this sample" else "delete $who's page"
+        fun gone() {
+            Clients.delete(c, id)
+            app.back()
+        }
         body.addView(c.button(delete, Btn.QUIET, small = true) {
-            app.confirm.show("$delete?", "i'll delete their chat, what's pending and what was said on your calls, for good. your WhatsApp chat stays.", delete) {
-                Clients.delete(c, id)
-                app.back()
-            }
+            if (p.sample) gone() else app.confirm.show("$delete?", "i'll delete their chat, what's pending and what was said on your calls, for good. your WhatsApp chat stays.", delete, onYes = ::gone)
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s32) })
     }
 

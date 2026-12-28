@@ -10,6 +10,10 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.InputStream
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -32,6 +36,8 @@ data class Client(
     val settled: List<Settled> = emptyList(),
     // When the chat last came in, 0 on a page from before this was kept.
     val shared: Long = 0,
+    // Invented, to show what a page looks like: never someone to write to, call, export or be reminded of.
+    val sample: Boolean = false,
 ) {
     // An item nobody is sure whose it is stands with what the user has to do, where it is seen first.
     val pending get() = notes.orEmpty().filter { it.kind == NoteKind.OWE || it.kind == NoteKind.OPEN }
@@ -40,7 +46,7 @@ data class Client(
     val unread get() = upTo > 0 && (notes == null || stale)
 
     // Counted from when the chat came in, so one that has gone quiet isn't offered again right after an export.
-    fun aged(now: Long) = upTo > 0 && now - maxOf(shared, upTo) > AGED_MS
+    fun aged(now: Long) = !sample && upTo > 0 && now - maxOf(shared, upTo) > AGED_MS
 
     // The one thing the list shows for them.
     val top get() = (pending + followUp).firstOrNull()
@@ -91,6 +97,7 @@ class People(private val all: List<Client>, calls: List<Call> = emptyList()) {
 object Clients {
     private const val FILE = "clients.json"
     private const val COPY = "share"
+    private const val SAMPLE = "WhatsApp Chat with Murph Cooper.txt"
     // Around 200,000 messages; the biggest chat WhatsApp exports is far smaller.
     private const val MAX_BYTES = 20_000_000
     private val io = Executors.newSingleThreadExecutor()
@@ -109,6 +116,9 @@ object Clients {
 
     fun list(ctx: Context): List<Client> = synchronized(this) { load(ctx) }
 
+    // Everyone but the sample.
+    fun real(ctx: Context) = list(ctx).filter { !it.sample }
+
     fun find(ctx: Context, id: String) = list(ctx).firstOrNull { it.id == id }
 
     // Whose call it is; who: a contact's name or a number, as the dialer wrote it. Null when it fits no page, or more than one.
@@ -117,7 +127,7 @@ object Clients {
         val given = plain(who)
         val named = if (Contacts.isNumber(given)) null else Contacts.one(ctx, given).ifEmpty { return null }
         val theirs = (named?.map { it.number } ?: listOf(given)).map { Contacts.e164(it, iso) }
-        val all = list(ctx)
+        val all = real(ctx)
         return all.filter { it.contact != null && it.contact == named?.first()?.id }.ifEmpty {
             all.filter { p ->
                 // Families and offices share a number, so for a named caller it counts only on a page that isn't someone else's: one titled with
@@ -168,7 +178,7 @@ object Clients {
                 Calls.list(ctx).filter { it.client == id }.forEach { Calls.forget(ctx, it.id) }
                 ClientNotes.forget(id)
                 if (arrival?.client == id) arrival = null
-                Agent.dropClient(ctx, id, People(list(ctx)).note())
+                Agent.dropClient(ctx, id, People(real(ctx)).note())
             }.onFailure { Log.w("mitten", "client not deleted: ${it.javaClass.simpleName}") }
             changed()
         }
@@ -223,6 +233,27 @@ object Clients {
         }
     }
 
+    // An invented chat goes the way of a shared one, for a user with none on this phone. Its days move so that it ends yesterday, so it names no date or weekday.
+    fun trySample(context: Context, then: (String) -> Unit) {
+        val ctx = context.applicationContext
+        io.execute {
+            if (list(ctx).isNotEmpty()) return@execute
+            runCatching {
+                val chat = ChatExport.read(ctx.assets.open("sample/$SAMPLE").use { it.reader().readText() }, listOf(SAMPLE), null, Locale.ROOT) as ChatExport.Read.Chat
+                fun day(at: Long) = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
+                val by = ChronoUnit.DAYS.between(day(chat.lines.last().at).toLocalDate(), LocalDate.now()) - 1
+                val lines = chat.lines.map { it.copy(at = day(it.at).plusDays(by).toInstant().toEpochMilli()) }
+                val p = Client(newId(), chat.name, upTo = lines.last().at, theirs = lines.last { !it.mine }.at, shared = System.currentTimeMillis(), sample = true)
+                write(ctx, "client-${p.id}.json", JSONArray(lines.map(::json)))
+                save(ctx, listOf(p))
+                ClientNotes.make(ctx, p.id, lines)
+                main.post { then(p.id) }
+            }.onFailure { Log.w("mitten", "no sample: ${it.javaClass.simpleName}") }
+        }
+    }
+
+    private fun newId() = UUID.randomUUID().toString().take(8)
+
     private fun held(ctx: Context, work: () -> Unit) = CallService.hold(ctx, "Reading your chat") { io.submit(Runnable(work)).get() }
 
     private fun read(ctx: Context, titles: List<String>, stream: InputStream): ChatExport.Read {
@@ -272,7 +303,7 @@ object Clients {
             return tell(null, "I made no page from that chat", "You deleted that person's page while the chat was waiting to be read. Share it again if you want a new one.")
         val old = page(ctx, chat, contact, saved)
         chat.me?.let { Prefs.setExportName(ctx, it) }
-        val id = old?.id ?: UUID.randomUUID().toString().take(8)
+        val id = old?.id ?: newId()
         val kept = if (old == null) emptyList() else lines(ctx, id)
         val lines = ChatExport.merge(kept, chat.lines)
         val timed = ChatExport.timed(kept, chat.lines)
@@ -300,7 +331,7 @@ object Clients {
 
     // The page this chat belongs on, or null for a new one: two people can have one name, and one person can be renamed.
     private fun page(ctx: Context, chat: ChatExport.Read.Chat, contact: Long?, saved: List<Contacts.Number>): Client? {
-        val all = list(ctx)
+        val all = real(ctx)
         // Until a client has written, a file named in another language names their page after the whole title.
         val named = all.filter { it.name == chat.name }.ifEmpty { all.filter { it.theirs == null && it.name == chat.titled } }
         named.firstOrNull { ChatExport.shares(lines(ctx, it.id), chat.lines) }?.let { return it }
@@ -351,6 +382,7 @@ object Clients {
         c.notes?.let { l -> put("notes", JSONArray(l.map(::json))) }
         put("stale", c.stale)
         put("shared", c.shared)
+        if (c.sample) put("sample", true)
         put("settled", JSONArray(c.settled.map { json(it.note).put("done", it.done).put("beside", JSONArray(it.beside)) }))
     }
 
@@ -360,7 +392,7 @@ object Clients {
         o.optJSONArray("notes")?.let { a -> (0 until a.length()).map { note(a.getJSONObject(it)) } },
         o.optBoolean("stale"),
         o.optJSONArray("settled")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { s -> Settled(note(s), s.getBoolean("done"), s.getJSONArray("beside").let { b -> (0 until b.length()).map(b::getString) }) } }.orEmpty(),
-        o.optLong("shared"),
+        o.optLong("shared"), o.optBoolean("sample"),
     )
 
     private fun json(n: ClientNote) = JSONObject().put("kind", n.kind.name).put("what", n.what).put("quote", n.quote).put("line", json(n.line)).put("call", n.call)

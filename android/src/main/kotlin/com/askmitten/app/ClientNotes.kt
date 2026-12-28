@@ -30,6 +30,9 @@ object ClientNotes {
     // Under the proxy's 1,024-token cap on an answer.
     private const val MAX_TOKENS = 1000
     private const val DEADLINE_MS = 90_000
+    private const val SAMPLE_DEADLINE_MS = 20_000
+    // What the model finds in the sample chat, for when it can't be reached.
+    private const val SAMPLE = "sample/notes.txt"
 
     private fun prompt(settled: Int) = """
         You read a WhatsApp chat between a seller and one client and list what is still open between them.
@@ -87,11 +90,16 @@ object ClientNotes {
         CallService.hold(ctx, "Looking for what's pending") {
             if (turns[id] != turn) return@hold
             val recent = lines.takeLast(RECENT)
+            val p = Clients.find(ctx, id)
             val made = runCatching {
-                val settled = Clients.find(ctx, id)?.settled.orEmpty().filter { s -> s.note.call == null && recent.any { same(it, s.note.line) } }
+                val settled = p?.settled.orEmpty().filter { s -> s.note.call == null && recent.any { same(it, s.note.line) } }
                 val said = Endpoint.said(ctx, listOf(prompt(settled.size), numbered(recent, ZoneId.systemDefault(), settled)), MAX_TOKENS, RunSource.USER, whole = true, what = "client notes",
-                    deadlineMs = DEADLINE_MS, owned = false, traced = false, model = Chat.NOTES_MODEL)
+                    deadlineMs = if (p?.sample == true) SAMPLE_DEADLINE_MS else DEADLINE_MS, owned = false, traced = false, model = Chat.NOTES_MODEL)
                 read(said, recent) ?: error("no usable line in the answer")
+            }.recoverCatching {
+                if (p?.sample != true) throw it
+                Log.i("mitten", "sample filled without the model: ${it.javaClass.simpleName}")
+                read(ctx.assets.open(SAMPLE).use { s -> s.reader().readText() }, recent)!!
             }
             Clients.keep(ctx, id, made.getOrNull()) {
                 if (turns[id] != turn) return@keep false

@@ -1,0 +1,7 @@
+3 | wants | a wall of oak bookshelves for the study | A wall of bookshelves for my study
+6 | budget | around 2,000, more for solid oak | Around 2,000, a bit more if it's solid oak
+9 | price | 2,330 with the ladder and fitting | With a ladder on a rail it's 2,330 in all
+21 | asked | send an invoice made out to Cooper Farm | none | not answered | open | send me an invoice made out to my company
+20 | promised | pay the 500 deposit | 19 | not paid yet | open | Sure, I'll pay it this week
+18 | promised | check if the shelf holds the record player | 17 | never told | open | Let me check if it can carry that much
+11 | promised | send the drawing with the ladder | 8 | never sent | open | I'll send you a drawing with the ladder in it

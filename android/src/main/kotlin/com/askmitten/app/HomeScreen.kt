@@ -290,7 +290,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
             else -> {
                 eye.mood = PebbleView.Mood.IDLE
                 title.say("what\u00A0should i do?")
-                val who = People(Clients.list(c))
+                val who = People(Clients.real(c))
                 if (who.pending.isNotEmpty()) {
                     val said = "pending with ${who.names(who.pending)}."
                     open.text = "$said\u00a0›"
@@ -345,7 +345,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
     }
 
     private fun people() {
-        val one = People(Clients.list(c)).pending.singleOrNull() ?: return app.push(MittenActivity.Page.PEOPLE)
+        val one = People(Clients.real(c)).pending.singleOrNull() ?: return app.push(MittenActivity.Page.PEOPLE)
         app.push(MittenActivity.Page.CLIENT, one.id, under = MittenActivity.Page.PEOPLE)
     }
 

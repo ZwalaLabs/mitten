@@ -31,7 +31,7 @@ class CallScreen(app: MittenActivity, private val callId: String) : PageScreen(a
 
     override fun refresh() {
         val call = Calls.find(c, callId)?.takeIf { it.client == null } ?: return view.post { app.back() }.let {}
-        val people = Clients.list(c)
+        val people = Clients.real(c)
         val key = listOf(call, people, LocalDate.now())
         if (key == drawn) return
         drawn = key
