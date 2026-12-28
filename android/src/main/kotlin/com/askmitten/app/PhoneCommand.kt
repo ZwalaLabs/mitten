@@ -335,7 +335,7 @@ phone call "NAME" --app APP   a call in another app (WhatsApp, Telegram…) to a
                         for video): tap its call button; otherwise it opens the person's chat: tap its voice or video call button
 phone who "NAME"        the contact a name the user gave matches, with their numbers and the chat apps they're on; for any question about a contact
                         (WhatsApp, Telegram…, from those apps' own entries in the contacts), before picking how to reach them
-phone client            right after a chat was shared with Mitten in this task: waits until that person's page is filled, opens it
+phone client            right after exporting a chat: picks Mitten in the share list, waits until that person's page is filled, opens it
                         for the user and says what it holds, or why there is no page
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone look "question"   only when phone screen shows too little (a game, map, drawing or canvas page): a quick

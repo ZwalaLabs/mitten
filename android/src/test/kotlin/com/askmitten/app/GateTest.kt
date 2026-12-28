@@ -203,7 +203,7 @@ class GateTest {
     fun onlyMittensOwnRowInAShareListIsItsOwn() {
         assertTrue(Gate.ownRow(listOf("Mitten"), "Mitten"))
         assertTrue(Gate.ownRow(listOf("Mitten Dev", " Mitten Dev "), "Mitten Dev"))
-        for (other in listOf(emptyList(), listOf("Amara Okafor"), listOf("WhatsApp"), listOf("Mitten Dev"), listOf("Mitten Patel"), listOf("Mitten", "WhatsApp"), listOf("Mitten", "Telegram", "Gmail")))
+        for (other in listOf(emptyList(), listOf("Amara Okafor"), listOf("WhatsApp"), listOf("Mitten Dev"), listOf("Mitten Patel"), listOf("Mitten", "WhatsApp"), listOf("Mitten", "Mitten  Telegram"), listOf("Mitten", "Telegram", "Gmail")))
             assertFalse(other.toString(), Gate.ownRow(other, "Mitten"))
     }
 

@@ -6,7 +6,7 @@ metadata:
   covers: chats, send a message, read messages, send a photo, calls, export a chat
   rom: any
   verified-on: Oppo A5 2020, ColorOS 7.1, WhatsApp Business 2.26.49.78
-  version: 9
+  version: 10
 ---
 
 ## Fast paths
@@ -19,14 +19,15 @@ metadata:
 
 ## Where things are
 
+- Chats: unread rows end "· 2 unread messages"; none says who wrote last.
 - A chat: oldest first; the user's own end "· Read", "· Delivered" or "· Sent"; a photo shows only its time.
 
 ## Recipes
 
-- A client's page: in their chat, `phone do 'tap "More options"' 'tap "More"' 'tap "Export chat"' 'tap "Without media"' 'expect "Mitten"'`. Tap no share row but Mitten, or they get the chat: `phone tap "Mitten"` once, then `phone client`, even if the list still shows. No Mitten: tap nothing, the user does: `phone wait "tap Mitten in the list"`, then the same. If WhatsApp refuses, say why.
+- A client's page: in their chat, `phone do 'tap "More options"' 'tap "More"' 'tap "Export chat"' 'tap "Without media"'`, then `phone client`, even if the last one fails: it picks Mitten in the share list. Never tap there: any other row gets the chat. Other language: same steps, never "Clear chat". If WhatsApp refuses, say why.
 - Read aloud: last rows (`phone swipe down` for older), newest first: sender and text. A voice note can't be read: say so.
 - A photo, latest or by date: in the chat tap "Attach"; its gallery lists `"Photo, date …"`, newest first. Tap it, then "Send 1 media" under the sending rules. One a tap won't select is broken: take the next and say so (dated: tell the user).
-- Not on WhatsApp (no chat opens): tell the user; message no one else.
+- No chat opens: say so; message no one else.
 
 ## Gotchas
 
