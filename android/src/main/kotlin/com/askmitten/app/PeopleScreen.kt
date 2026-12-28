@@ -22,7 +22,7 @@ private fun clock(ctx: Context, at: Long) = Wording.clockText(ctx, java.time.Ins
 
 private fun at(ctx: Context, at: Long) = day(RunRows.date(at)) + ", " + clock(ctx, at)
 
-private const val LOOKING = "looking for what's pending in your chat…"
+private const val LOOKING = "looking for what's pending in the chat…"
 private const val LOOKING_AT_CALL = "looking for what's pending on your call…"
 private const val NOT_LOOKED = "i didn't get to look for what's pending."
 

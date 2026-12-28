@@ -317,6 +317,8 @@ object Clients {
             old?.notes?.map(::now), old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty().map { it.copy(note = now(it.note)) }, System.currentTimeMillis())
         write(ctx, "client-$id.json", JSONArray(lines.map(::json)))
         save(ctx, (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo })
+        // It has shown what a page is, and would stand among real clients.
+        list(ctx).firstOrNull { it.sample }?.let { delete(ctx, it.id) }
         Schedules.tellPending(ctx)
         if (client.notes == null || client.stale) ClientNotes.make(ctx, id, lines)
         val new = lines.size - kept.size
