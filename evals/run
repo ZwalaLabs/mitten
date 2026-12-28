@@ -1657,11 +1657,12 @@ class Case:
 
     def run(self):
         c = self.c
-        turns = [FIX.url(self.clocked(t)) if FIX else self.clocked(t) for t in (c["input"] if isinstance(c["input"], list) else [c["input"]])]
+        turns = [FIX.url(t) if FIX else t for t in (c["input"] if isinstance(c["input"], list) else [c["input"]])]
         t0 = time.time()
         self.user_runs = []
         self.deleted_sms = []
         for n, text in enumerate(turns, 1):
+            text = self.clocked(text)
             script = self.auto.get("script") or [None]
             if isinstance(script[0], list):
                 self.wait_idle(300)
@@ -1815,7 +1816,9 @@ class Case:
             return re.search(chk["said"], text, flags) is not None, text[:300]
         if "log" in chk:
             out = d.sh("logcat -d -v epoch -s mitten mitten-loop mitten-speak")
-            hits = [l for l in out.splitlines() if (m := re.match(r"\s*(\d+)\.\d+", l)) and int(m.group(1)) * 1000 >= self.start_ms - 1000
+            # last_run: only the last typed task's own lines, so a run that saves a task is told apart from the saved task's run.
+            start, end = (last.get("start", 0), last.get("end") or 0) if chk.get("last_run") else (self.start_ms, math.inf)
+            hits = [l for l in out.splitlines() if (m := re.match(r"\s*(\d+)\.\d+", l)) and start - 1000 <= int(m.group(1)) * 1000 <= end
                     and re.search(chk["log"], l, flags)]
             ok = len(hits) == chk["count"] if "count" in chk else len(hits) <= chk["max"] if "max" in chk else bool(hits)
             # or_tool: a phone tool answer that passes instead, such as a button the agent couldn't find.
