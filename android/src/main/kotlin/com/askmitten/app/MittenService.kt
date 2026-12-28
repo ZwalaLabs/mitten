@@ -1928,6 +1928,7 @@ class MittenService : AccessibilityService() {
                     }
                 if (!turn.startsWith("continue:")) return turn
                 // With Do Not Disturb on, Mitten's sheet covers the list until Continue, so nothing was picked before it.
+                if (!picked) wait(ROW_GONE_MS) { shared() != null || listed() }
                 if (!picked && shared() == null && listed()) tapShareRow()
                 wait(ROW_GONE_MS) { shared() != null || !listed() }
             }
