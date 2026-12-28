@@ -344,7 +344,7 @@ class AskActivity : Activity() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun build(): View {
-        head = Head(this)
+        head = Head(this, lead = true)
         head.line.maxLines = 6
 
         steps = Steps(this)
@@ -360,7 +360,7 @@ class AskActivity : Activity() {
         // About six lines tall, so a long question scrolls inside its card and never pushes the slide or "no" off screen.
         questionScroll = object : ScrollView(this) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
-                super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(question.lineHeight * 6, View.MeasureSpec.AT_MOST))
+                super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(minOf(question.lineHeight * 6, View.MeasureSpec.getSize(heightMeasureSpec)), View.MeasureSpec.AT_MOST))
         }.apply {
             isVerticalFadingEdgeEnabled = true
             setFadingEdgeLength(dp(Space.s24))
@@ -372,10 +372,10 @@ class AskActivity : Activity() {
         question.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> checkRead() }
         readHint = row {
             addView(glyph(R.drawable.ic_chev, Look.ember).apply { rotation = 90f }, lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s4) })
-            addView(text(Type.text14, "scroll to read it all", Look.ember, Weight.strong))
+            addView(text(Type.text16, "scroll to read it all", Look.ember, Weight.strong))
         }
         sourceIcon = glyph(R.drawable.ic_clock, Look.soft)
-        source = text(Type.text14, "", Look.soft).apply {
+        source = text(Type.text16, "", Look.soft).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -385,7 +385,7 @@ class AskActivity : Activity() {
             // A focused scroller would carry its own ring along as it scrolls, so the card wears it.
             setAddStatesFromChildren(true)
             ring(Radius.card)
-            addView(questionScroll)
+            addView(questionScroll, lp(weight = 1f))
             addView(readHint, lp { topMargin = dp(Space.s8) })
             addView(row {
                 addView(sourceIcon, lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s8) })
@@ -405,7 +405,7 @@ class AskActivity : Activity() {
             background = box(Look.card, Radius.card)
             setPadding(dp(Space.s16), dp(Space.s16), dp(Space.s16), dp(Space.s16))
             addView(memoText)
-            memoError = text(Type.text14, "", Look.ember).apply { visibility = View.GONE }
+            memoError = text(Type.text16, "", Look.ember).apply { visibility = View.GONE }
             addView(memoError, lp { topMargin = dp(Space.s8) })
         }
         memoButtons = row {
@@ -438,7 +438,7 @@ class AskActivity : Activity() {
 
         field = EditText(this).apply {
             hint = "ask me anything…"
-            Look.type(this, Type.text16)
+            Look.type(this, Type.text18)
             setTextColor(Look.ink)
             setHintTextColor(Look.soft)
             background = null
@@ -510,11 +510,10 @@ class AskActivity : Activity() {
         menu = round(R.drawable.ic_menu, "menu") { if (!settling()) openHome(MittenActivity.Page.MENU) }
         voiceEye = PebbleView(this).apply { mood = PebbleView.Mood.LISTENING }
         ripples = Ripples(this).apply { inner = dp(Space.s48).toFloat() }
-        voiceText = text(Type.text20, "", Look.ink, Weight.strong).apply {
+        voiceText = Headline(this, lead = true).apply {
             gravity = Gravity.CENTER
             maxLines = 5
             ellipsize = TextUtils.TruncateAt.START
-            balanced()
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
         }
         voice = column {
@@ -535,9 +534,10 @@ class AskActivity : Activity() {
             val chipBleed = dp((Size.touch - Size.chip) / 2f)
             addView(voice, lp { topMargin = dp(Space.s8) })
             addView(steps, lp { topMargin = dp(Space.s24) })
-            addView(askCard, lp { topMargin = dp(Space.s24) })
+            // On a small screen or with large text these two give up height and scroll, so the buttons under them stay on screen.
+            addView(askCard, lp(weight = 1f) { topMargin = dp(Space.s24) })
             addView(memoCard, lp { topMargin = dp(Space.s24) })
-            addView(resultBox, lp { topMargin = dp(Space.s8); bottomMargin = -dp(Space.s8); marginStart = -dp(Space.s12); marginEnd = -dp(Space.s12) })
+            addView(resultBox, lp(weight = 1f) { topMargin = dp(Space.s8); bottomMargin = -dp(Space.s8); marginStart = -dp(Space.s12); marginEnd = -dp(Space.s12) })
             addView(chips, lp { topMargin = dp(Space.s16) - chipBleed; bottomMargin = -chipBleed })
             addView(slide, lp { topMargin = dp(Space.s16) })
             addView(yes, lp { topMargin = dp(Space.s16) })
@@ -564,7 +564,7 @@ class AskActivity : Activity() {
             setPadding(dp(Space.s24), 0, dp(Space.s24), dp(Space.s24))
             addView(handle, LinearLayout.LayoutParams(MATCH_PARENT, dp(Space.s32)))
             addView(head.view)
-            addView(block)
+            addView(block, lp(weight = 1f))
             // The answer's focus ring reaches into this padding.
             clipChildren = false
             clipToPadding = false
@@ -669,7 +669,7 @@ class AskActivity : Activity() {
     private fun loudLine(on: Boolean) {
         if (on == loud) return
         loud = on
-        if (on) Look.type(head.line, Type.text20, color = Look.ink) else Look.type(head.line, Type.text16, color = Look.soft)
+        if (on) Look.type(head.line, Type.text24, color = Look.ink) else Look.type(head.line, Type.text18, color = Look.soft)
     }
 
     // What the open question is about; an answer meant for one question must never land on the next.
@@ -752,7 +752,7 @@ class AskActivity : Activity() {
                     else -> "i've stopped until you say."
                 }
                 if (answering) head.eye.mood = PebbleView.Mood.LISTENING
-                question.say(Agent.question)
+                question.answer(Agent.question, Weight.strong)
                 val (icon, from) = origin()
                 sourceIcon.setImageResource(icon)
                 source.text = from
@@ -784,7 +784,7 @@ class AskActivity : Activity() {
                 head.title.say("run your rule?")
                 head.line.text = "this just came in."
                 val at = proposal.second.lastIndexOf("\n\n")
-                question.say(if (at < 0) proposal.second else proposal.second.substring(0, at))
+                question.answer(if (at < 0) proposal.second else proposal.second.substring(0, at), Weight.strong)
                 sourceIcon.setImageResource(R.drawable.ic_bell)
                 source.text = if (at < 0) "" else proposal.second.substring(at + 2)
                 slideLabel = "slide to run it"
@@ -850,7 +850,7 @@ class AskActivity : Activity() {
                 })
                 head.line.text = "“${Agent.task}”"
                 val fresh = shownState != "result" || result.text.toString() != Agent.result
-                result.text = Agent.result
+                result.answer(Agent.result)
                 // With a movement method a TextView keeps its scroll across new text, so an answer would open where the
                 // last one was scrolled to: blank when it's shorter.
                 if (fresh) result.scrollTo(0, 0)
@@ -907,11 +907,11 @@ class AskActivity : Activity() {
         }
         menu.visibility = if (resting) View.VISIBLE else View.GONE
         head.eye.isClickable = Agent.waiting
+        // With large text the question needs his room more than he does.
+        head.eye.visibility = if (approveVisible && large()) View.GONE else View.VISIBLE
         head.view.visibility = if (taskMic) View.GONE else View.VISIBLE
         voice.visibility = if (taskMic) View.VISIBLE else View.GONE
         ripples.active = taskMic
-        // Clear of the menu button, which reaches this far past the sheet's padding.
-        head.title.setPadding(0, 0, if (resting) dp(Space.s16 + Size.round - Space.s24) else 0, 0)
         if (justStarted) stopShown = SystemClock.uptimeMillis()
         steps.visibility = if (stepsVisible) View.VISIBLE else View.GONE
         // The next run starts from an empty list, not from where the last one left off.
@@ -930,12 +930,13 @@ class AskActivity : Activity() {
             readAll = false
             slide.locked = true
             slide.arm(slideLabel)
+            readHint.visibility = View.GONE
             questionScroll.scrollTo(0, 0)
             question.requestLayout()
             if (Agent.waiting) sheet.post { askAloud(key) }
         }
         if (memo != null) {
-            memoText.text = "“${memo.second}”" + (Agent.memoryReplaces(memo.first)?.let { "\ninstead of “$it”" } ?: "")
+            memoText.answer("“${memo.second}”" + (Agent.memoryReplaces(memo.first)?.let { "\ninstead of “$it”" } ?: ""), Weight.strong)
             val err = Agent.memoryError(memo.first)
             memoError.text = err.orEmpty()
             memoError.visibility = if (err == null) View.GONE else View.VISIBLE
@@ -1017,7 +1018,8 @@ class AskActivity : Activity() {
         val more = questionScroll.canScrollVertically(1)
         if (!more) readAll = true
         slide.locked = !readAll
-        readHint.visibility = if (more) View.VISIBLE else View.GONE
+        // Posted, because a change made during layout can leave the card at its old height.
+        readHint.post { readHint.visibility = if (more) View.VISIBLE else View.GONE }
     }
 
     private fun renderStop() {
@@ -1391,6 +1393,7 @@ class AskActivity : Activity() {
         field.hint = when {
             listening -> "or type it…"
             Agent.running -> "add to this task…"
+            large() -> "ask me…"
             else -> "ask me anything…"
         }
         chips.visibility = if (chipsWanted && !typed) View.VISIBLE else View.GONE

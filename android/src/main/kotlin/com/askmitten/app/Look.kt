@@ -128,9 +128,12 @@ object Look {
 
     fun type(v: TextView, t: Text, weight: Int = Weight.text, color: Int? = null) {
         v.typeface = font(v.context, weight)
-        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, t.size)
+        fun sp(size: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, v.resources.displayMetrics)
+        // Headlines stop growing with Android's text size here, or one long name would outgrow a 360 dp phone.
+        val size = minOf(sp(t.size), dp(v.context, Space.s48).toFloat())
+        v.setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
         v.letterSpacing = t.tracking
-        val line = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, t.size * t.line, v.resources.displayMetrics).toInt()
+        val line = minOf(sp(t.size * t.line), size * t.line).toInt()
         if (Build.VERSION.SDK_INT >= 28) v.lineHeight = line else v.setLineSpacing((line - v.paint.getFontMetricsInt(null)).toFloat(), 1f)
         color?.let(v::setTextColor)
     }

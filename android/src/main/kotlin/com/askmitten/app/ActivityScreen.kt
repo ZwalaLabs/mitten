@@ -51,14 +51,14 @@ object RunRows {
     fun row(app: MittenActivity, e: RunEntry, trailing: String): View {
         val c = app
         val warn = e.outcome == RunOutcome.DIDNT_FINISH
-        val time = c.text(Type.text14, trailing, Look.soft)
+        val time = c.text(Type.text16, trailing, Look.soft)
         return c.groupRow(c.mark(mark(e.outcome)), e.task, line(e), if (warn) Look.ember else Look.soft, time).apply {
             gravity = Gravity.TOP
             (getChildAt(1) as? LinearLayout)?.let { words ->
                 (words.getChildAt(0) as? TextView)?.apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
                 (words.getChildAt(1) as? TextView)?.apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
             }
-            time.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = c.dp(Space.s12); topMargin = c.dp(Space.s4) }
+            (time.layoutParams as LinearLayout.LayoutParams).topMargin = c.dp(Space.s4)
             contentDescription = "${e.task}. ${line(e)}. $trailing"
             setOnClickListener { app.push(MittenActivity.Page.RUN, e.id) }
             pressable()
@@ -120,8 +120,8 @@ class ActivityScreen(app: MittenActivity) : PageScreen(app) {
             background = c.box(if (waiting) Look.peach else Look.card, Radius.card)
             setPadding(c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16), c.dp(Space.s16))
             addView(c.column {
-                addView(c.text(Type.text16, title, Look.ink, Weight.strong).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
-                addView(c.ellipsized(Type.text14, if (waiting) Look.ember else Look.soft).apply { text = line })
+                addView(c.text(Type.text18, title, Look.ink, Weight.strong).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+                addView(c.ellipsized(Type.text16, if (waiting) Look.ember else Look.soft).apply { text = line })
             }, lp(0, WRAP_CONTENT, 1f) { marginEnd = c.dp(Space.s12) })
             val bleed = -c.dp((Size.touch - Size.buttonSmall) / 2f)
             addView(c.button("look", Btn.PRIMARY, small = true) { c.startActivity(AskActivity.look(c)) }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = bleed; bottomMargin = bleed })
@@ -135,7 +135,7 @@ class ActivityScreen(app: MittenActivity) : PageScreen(app) {
             addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
             addView(c.text(Type.text24, "nothing yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
             val power = Checks.one(c, Checks.Id.POWER)?.state == Checks.State.ON
-            addView(c.text(Type.text16, if (power) "hold the power button and ask me something." else "tap below and ask me something.", Look.soft).apply {
+            addView(c.text(Type.text18, if (power) "hold the power button and ask me something." else "tap below and ask me something.", Look.soft).apply {
                 gravity = Gravity.CENTER
                 maxWidth = c.dp(Space.s256)
             }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8); bottomMargin = c.dp(Space.s24) })
@@ -158,11 +158,11 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
             addView(outcomeTag(e), lp(WRAP_CONTENT, WRAP_CONTENT) { marginEnd = c.dp(Space.s8) })
             addView(sourceTag(e), lp(WRAP_CONTENT, WRAP_CONTENT))
         }, lp(WRAP_CONTENT, c.dp(Size.touch)) { marginStart = c.dp(Space.s4) })
-        body.addView(c.text(Type.text30, e.task, Look.ink, Weight.strong).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
+        body.addView(Headline(c, e.task).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
         val end = e.end
         val took = if (end != null && e.outcome != RunOutcome.MISSED) " · took " + RunRows.took(end - e.start) else ""
-        body.addView(c.text(Type.text14, Wording.at(c, e.start) + took, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
-        if (e.result.isNotBlank()) body.addView(c.text(Type.text18, e.result).apply { setPadding(c.dp(Space.s4), c.dp(Space.s16), c.dp(Space.s4), 0) })
+        body.addView(c.text(Type.text16, Wording.at(c, e.start) + took, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
+        if (e.result.isNotBlank()) body.addView(c.text(Type.answer(e.result.length), e.result).apply { setPadding(c.dp(Space.s4), c.dp(Space.s16), c.dp(Space.s4), 0) })
         val steps = e.steps.orEmpty()
         if (steps.isEmpty() && end != null) {
             body.addView(c.note("i didn't keep the steps for this one."))
@@ -236,7 +236,7 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
                 gravity = Gravity.TOP
                 addView(Tick(c, color, above = i > 0, below = !last), lp(c.dp(Space.s24), MATCH_PARENT) { marginEnd = c.dp(Space.s12) })
                 addView(
-                    c.text(Type.text16, s.text, Look.ink, if (s.asked) Weight.strong else Weight.text).apply {
+                    c.text(Type.text18, s.text, Look.ink, if (s.asked) Weight.strong else Weight.text).apply {
                         setPadding(0, c.dp(Space.s4), 0, c.dp(Space.s4))
                     },
                     lp(0, WRAP_CONTENT, 1f),

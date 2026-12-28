@@ -26,6 +26,8 @@ import android.widget.TextView
 
 fun Context.dp(v: Float) = Look.dp(this, v)
 
+fun Context.large() = resources.configuration.fontScale >= 1.5f
+
 fun Context.text(t: Text, s: CharSequence = "", color: Int = Look.ink, weight: Int = Weight.text) = TextView(this).apply {
     Look.type(this, t, weight, color)
     text = s
@@ -143,10 +145,12 @@ fun Context.button(label: String, kind: Btn, icon: Int? = null, small: Boolean =
     // A small button still draws 32 dp tall but takes touches across 48.
     val inset = dp((Size.touch - tall) / 2f)
     background = if (small) InsetDrawable(fill, 0, inset, 0, inset) else fill
-    setPadding(dp(if (small) Space.s16 else Space.s24), 0, dp(if (small) Space.s16 else Space.s24), 0)
+    val side = dp(if (small) Space.s16 else Space.s24)
+    val ends = if (small) 0 else dp(Space.s8)
+    setPadding(side, ends, side, ends)
     minimumHeight = dp(Size.touch)
     icon?.let { addView(glyph(it, fg), lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s8) }) }
-    addView(text(if (small) Type.text14 else Type.text16, label, fg, Weight.strong))
+    addView(text(if (small) Type.text16 else Type.text18, label, fg, Weight.strong).apply { gravity = Gravity.CENTER })
     contentDescription = label
     // A hardware Enter that sends a task would otherwise land on a button once focus moves off the text box.
     isFocusable = false
@@ -158,7 +162,7 @@ fun Context.textButton(label: String, icon: Int, onClick: () -> Unit) = row {
     minimumHeight = dp(Size.touch)
     setPadding(dp(Space.s4), 0, dp(Space.s12), 0)
     addView(glyph(icon, Look.soft), lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s8) })
-    addView(text(Type.text16, label, Look.soft, Weight.strong))
+    addView(text(Type.text18, label, Look.soft, Weight.strong))
     contentDescription = label
     setOnClickListener { onClick() }
     pressable()
@@ -184,7 +188,7 @@ fun Context.chip(label: String, onClick: () -> Unit) = row {
     background = InsetDrawable(Look.pill(Look.card, dp(Radius.pill(Size.chip)).toFloat(), dp(Border.hair), Look.line), 0, inset, 0, inset)
     setPadding(dp(Space.s12), 0, dp(Space.s12), 0)
     minimumHeight = dp(Size.touch)
-    addView(text(Type.text14, label).apply { maxLines = 1 })
+    addView(text(Type.text16, label).apply { maxLines = 1 })
     isFocusable = false
     setOnClickListener { onClick() }
     pressable(morph = true)
@@ -196,10 +200,10 @@ fun Context.tag(label: String, icon: Int? = null, warn: Boolean = false) = row {
     setPadding(dp(Space.s8), 0, dp(Space.s12), 0)
     minimumHeight = dp(Size.tag)
     icon?.let { addView(glyph(it, fg), lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s4) }) }
-    addView(text(Type.text14, label, fg, Weight.strong))
+    addView(text(Type.text16, label, fg, Weight.strong))
 }
 
-fun Context.section(label: String) = text(Type.text20, label, Look.ink, Weight.strong).apply {
+fun Context.section(label: String) = text(Type.text24, label, Look.soft, Weight.strong).apply {
     setPadding(dp(Space.s4), dp(Space.s24), dp(Space.s4), dp(Space.s12))
     heading()
 }
@@ -214,7 +218,7 @@ fun View.heading() {
     if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
 }
 
-fun Context.note(s: String) = text(Type.text14, s, Look.soft).apply { setPadding(dp(Space.s4), dp(Space.s16), dp(Space.s4), 0) }
+fun Context.note(s: String) = text(Type.text16, s, Look.soft).apply { setPadding(dp(Space.s4), dp(Space.s16), dp(Space.s4), 0) }
 
 fun Context.banner(s: String, action: View? = null) = row {
     gravity = Gravity.TOP
@@ -222,7 +226,7 @@ fun Context.banner(s: String, action: View? = null) = row {
     setPadding(dp(Space.s16), dp(Space.s12), dp(Space.s16), dp(Space.s12))
     addView(glyph(R.drawable.ic_alert, Look.ember), lp(dp(Size.iconSmall), dp(Size.iconSmall)) { marginEnd = dp(Space.s8); topMargin = dp(Space.s4) })
     addView(column {
-        addView(text(Type.text14, s))
+        addView(text(Type.text16, s))
         action?.let { addView(it, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = dp(Space.s4); bottomMargin = -dp((Size.touch - Size.buttonSmall) / 2f) }) }
     }, lp(0, WRAP_CONTENT, 1f))
 }
@@ -239,19 +243,33 @@ fun topRounded(color: Int, radius: Float) = GradientDrawable().apply {
     cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
 }
 
-class Head(ctx: Context) {
+class Head(ctx: Context, lead: Boolean = false) {
     val eye = PebbleView(ctx)
-    val title = ctx.text(Type.text24, "", Look.ink, Weight.strong).apply { balanced() }
-    val line = ctx.text(Type.text16, "", Look.soft).apply { balanced() }
-    val words = ctx.column {
-        addView(title)
-        addView(line, lp { topMargin = ctx.dp(Space.s4) })
+    val title = Headline(ctx, lead = lead)
+    val line = ctx.text(Type.text18, "", Look.soft).apply { balanced() }
+    val view = ctx.column {
+        addView(eye, lp(ctx.dp(Space.s64), ctx.dp(Space.s64)))
+        addView(title, lp { topMargin = ctx.dp(Space.s12) })
+        addView(line, lp { topMargin = ctx.dp(Space.s8) })
     }
-    val view = ctx.row {
-        gravity = Gravity.TOP
-        addView(eye, lp(ctx.dp(Space.s64), ctx.dp(Space.s64)) { marginEnd = ctx.dp(Space.s16) })
-        addView(words, lp(0, WRAP_CONTENT, 1f) { topMargin = ctx.dp(Space.s8) })
+}
+
+class Headline(ctx: Context, words: CharSequence = "", private val lead: Boolean = false) : TextView(ctx) {
+    init {
+        setTextColor(Look.ink)
+        balanced()
+        text = words
     }
+
+    override fun onTextChanged(s: CharSequence, start: Int, before: Int, after: Int) {
+        super.onTextChanged(s, start, before, after)
+        Look.type(this, Type.headline(s.length, lead), Weight.strong)
+    }
+}
+
+fun TextView.answer(s: CharSequence, weight: Int = Weight.text) {
+    Look.type(this, Type.answer(s.length), weight)
+    say(s)
 }
 
 // Even lines, so a short sentence never leaves one word alone on the last line.
@@ -277,15 +295,18 @@ fun Context.groupRow(lead: View?, title: String, line: CharSequence, lineColor: 
     minimumHeight = dp(Size.round + 2 * Space.s12)
     setPadding(0, dp(Space.s12), 0, dp(Space.s12))
     lead?.let { addView(it, lp(dp(Size.round), dp(Size.round)) { marginEnd = dp(Space.s16) }) }
+    // Beside large text a time or a button would leave the words a syllable wide, so it goes under them.
+    val under = context.large() && (trailing is TextView || trailing is LinearLayout)
     // Read as one item; a tappable row already groups its words itself, so then the column steps aside.
     addView(object : LinearLayout(context) {
         override fun isScreenReaderFocusable() = !(parent as View).isClickable
     }.apply {
         orientation = LinearLayout.VERTICAL
-        addView(text(Type.text16, title, Look.ink, Weight.strong))
-        if (line.isNotEmpty()) addView(text(Type.text14, line, lineColor))
+        addView(text(Type.text18, title, Look.ink, Weight.strong))
+        if (line.isNotEmpty()) addView(text(Type.text16, line, lineColor))
+        if (under) addView(trailing, lp(WRAP_CONTENT, WRAP_CONTENT))
     }, lp(0, WRAP_CONTENT, 1f))
-    trailing?.let { addView(it, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(Space.s12) }) }
+    if (!under) trailing?.let { addView(it, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(Space.s12) }) }
 }
 
 fun Context.group(rows: List<View>) = card().apply {

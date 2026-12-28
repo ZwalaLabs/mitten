@@ -43,13 +43,13 @@ abstract class PageScreen(app: MittenActivity, action: View? = null) : Screen(ap
     }
 
     fun title(name: String, line: String? = null) {
-        body.addView(c.text(Type.text30, name, Look.ink, Weight.strong).apply {
+        body.addView(Headline(c, name).apply {
             setPadding(c.dp(Space.s4), c.dp(Space.s8), c.dp(Space.s4), 0)
             heading()
         })
         // TalkBack reads a page's name as it arrives.
         if (Build.VERSION.SDK_INT >= 28) view.accessibilityPaneTitle = name
-        line?.let { body.addView(c.text(Type.text16, it, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }) }
+        line?.let { body.addView(c.text(Type.text18, it, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }) }
     }
 
     override fun inset(top: Int, bottom: Int) {

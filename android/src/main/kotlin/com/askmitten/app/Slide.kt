@@ -20,7 +20,7 @@ class Slide(ctx: Context, private val ink: Boolean = false, icon: Int = R.drawab
 
     private val fg = if (ink) Look.paper else Look.ink
     private val fill = View(ctx).apply { background = ctx.box(Look.cheek, Radius.pill(TRACK)) }
-    private val words = ctx.text(Type.text16, "", fg, Weight.strong)
+    private val words = ctx.text(Type.text18, "", fg, Weight.strong)
     private val label = ctx.row {
         gravity = Gravity.CENTER
         addView(words)

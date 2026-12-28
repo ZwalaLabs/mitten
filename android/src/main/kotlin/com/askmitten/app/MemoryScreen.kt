@@ -24,14 +24,14 @@ class MemoryScreen(app: MittenActivity) : PageScreen(app) {
         setPadding(c.dp(Space.s16), c.dp(Space.s48), c.dp(Space.s16), c.dp(Space.s24))
         addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
         addView(c.text(Type.text24, "nothing yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
-        addView(c.text(Type.text16, "tell me “i'm vegetarian” and i'll keep it for next time. i say so when i do.", Look.soft).apply {
+        addView(c.text(Type.text18, "tell me “i'm vegetarian” and i'll keep it for next time. i say so when i do.", Look.soft).apply {
             gravity = Gravity.CENTER
             maxWidth = c.dp(Space.s256)
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8) })
     }
     private val field = EditText(c).apply {
         hint = "add something to remember…"
-        Look.type(this, Type.text16)
+        Look.type(this, Type.text18)
         setTextColor(Look.ink)
         setHintTextColor(Look.soft)
         background = null
@@ -61,7 +61,7 @@ class MemoryScreen(app: MittenActivity) : PageScreen(app) {
         addView(field, lp(0, WRAP_CONTENT, 1f))
         addView(send, lp(c.dp(Size.round), c.dp(Size.round)) { marginEnd = c.dp((Size.input - Size.round) / 2f) })
     }
-    private val secret = c.text(Type.text14, "i don't keep passwords, codes or card numbers.", Look.ember).apply { setPadding(c.dp(Space.s16), c.dp(Space.s8), c.dp(Space.s4), 0) }
+    private val secret = c.text(Type.text16, "i don't keep passwords, codes or card numbers.", Look.ember).apply { setPadding(c.dp(Space.s16), c.dp(Space.s8), c.dp(Space.s4), 0) }
     private val full = c.note("i can hold ${Memory.MAX} things. forget one to add another.")
     private val forgetAll = c.textButton("forget everything", R.drawable.ic_trash) {
         val n = Memory.load(c).size
@@ -109,8 +109,8 @@ class MemoryScreen(app: MittenActivity) : PageScreen(app) {
         }
         setPadding(c.dp(Space.s16), c.dp(Space.s12), c.dp(Space.s4), c.dp(Space.s12))
         addView(c.column {
-            addView(c.text(Type.text16, m.text))
-            addView(c.text(Type.text12, saved(m.at, today), Look.soft, Weight.strong), lp { topMargin = c.dp(Space.s4) })
+            addView(c.text(Type.text18, m.text))
+            addView(c.text(Type.text16, saved(m.at, today), Look.soft), lp { topMargin = c.dp(Space.s4) })
             together()
         }, lp(0, WRAP_CONTENT, 1f) { marginEnd = c.dp(Space.s4) })
         addView(FrameLayout(c).apply {

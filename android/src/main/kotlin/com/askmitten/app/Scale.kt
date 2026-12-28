@@ -75,7 +75,16 @@ object Type {
     val text24 = Text(24f, 1.3f, -0.02f)
     val text30 = Text(30f, 1.15f, -0.02f)
     val text36 = Text(36f, 1.15f, -0.02f)
-    val text48 = Text(48f, 1.0f, -0.04f)
+    // At 1.0 Hindi vowel signs on two lines touch.
+    val text48 = Text(48f, 1.1f, -0.04f)
+
+    fun headline(chars: Int, lead: Boolean) = when {
+        lead && chars <= 20 -> text48
+        chars <= 40 -> text36
+        else -> text24
+    }
+
+    fun answer(chars: Int) = if (chars <= 60) text24 else text18
 }
 
 object Weight {
