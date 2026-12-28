@@ -172,7 +172,7 @@ object Endpoint {
             "network_limit" -> "Your internet connection has used its free allowance for today; many people can share one. It's back at $at, and another network may work now."
             "calls_limit" -> "I've written out as many calls as I can for everyone today. I can $can again at $at."
             "your_calls_limit" -> "I've written out as many of your calls as I can today. I can $can again at $at."
-            "network_calls_limit" -> "I've written out as many calls as I can today for your internet connection; many people can share one. I can $can again at $at."
+            "network_calls_limit" -> "I've written out as many calls as I can today for your internet connection; many people can share one. I can $can again at $at, and another network may work now."
             else -> "You've used today's free allowance. I can $can again at $at."
         }
     }
@@ -245,8 +245,11 @@ object Endpoint {
         if (code !in 200..299) {
             val e = http(code, text)
             if (!limited(e)) return null to CALL_FAILED
+            val why = limitText(e, ZoneId.systemDefault(), "write out calls") { Wording.clockText(ctx, it) }.lowercase()
+            // The next call may come in on another network, which has its own allowance.
+            if (e.kind?.startsWith("network_") == true) return null to why
             e.resetsAt?.let { Prefs.setCallsBackAt(ctx, it.toEpochMilli()) }
-            return null to limitText(e, ZoneId.systemDefault(), "write out calls") { Wording.clockText(ctx, it) }.lowercase() + " until then i won't pick up new calls by myself."
+            return null to "$why until then i won't pick up new calls by myself."
         }
         return runCatching { JSONObject(text).also { it.getJSONArray("segments") } }.getOrNull()?.let { it to "" }
             ?: (null to CALL_FAILED)
