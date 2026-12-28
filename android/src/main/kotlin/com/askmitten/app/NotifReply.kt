@@ -43,8 +43,8 @@ object NotifReply {
         if (fits.size != 1) return null
         return fits.joinToString("\n") { (said, c) ->
             "A message notification from ${their(c)} (${c.app}) is showing with a reply box. Only if the task is to message this chat, not someone it " +
-                "merely mentions, nor another surname, use `phone reply \"$said\" \"text\"`: it sends through the notification without opening the app. " +
-                "If it fails, use the app."
+                "merely mentions, nor another surname, use `phone reply \"$said\" \"text\"`: it sends at once, through the notification without opening the app. " +
+                "If it fails, use the app. To draft the message or show it first, don't use it: type it in the app and leave it unsent."
         }
     }
 
