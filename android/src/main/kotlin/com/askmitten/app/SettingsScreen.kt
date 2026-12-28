@@ -545,7 +545,7 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
                 "if the recording is named after a person, that name goes too, so it's spelled right. once i know which client it was, the words and that client's name go to an AI model again, to find what's pending" +
                 (if (ep.ours) ", and i ask the server to keep no record of them" else "") + ". i keep the words on this phone, not the sound.",
             "“whenever…” rules" to "i read notifications from the app you chose, or from every app if you said any app. $whenever",
-            "new versions" to "when you open me, at most once a day, i ask askmitten.com which version is the newest. nothing about you or your phone goes with it.",
+            "new versions" to "when you open me, at most once a day, i ask askmitten.com which version is the newest. i send no id and nothing from your phone. like any request, it comes from your IP address, and our host's logs can keep that for up to 7 days.",
             "what stays here" to (if (inApp) "your one-time tasks, routines and rules, and your settings stay on this phone." else "your one-time tasks, routines and rules, your settings and the pairing with my engine stay on this phone.") +
                 " so do the things you asked me to remember, and activity: what you asked, what i did and how it ended, for your last ${RunLog.MAX} tasks. clear it from the activity page." +
                 (if (inApp) "" else " my engine keeps short notes of the same tasks.") + " none of it is backed up or copied to a new phone.",
