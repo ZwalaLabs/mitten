@@ -13,11 +13,7 @@ import android.widget.FrameLayout
 import java.lang.ref.WeakReference
 import java.util.UUID
 
-abstract class Screen(val app: MittenActivity, texts: Texts = Texts.MAIN) {
-    init {
-        app.texts = texts
-    }
-
+abstract class Screen(val app: MittenActivity) {
     abstract val view: View
     open fun refresh() {}
     open fun inset(top: Int, bottom: Int) {}
@@ -26,7 +22,7 @@ abstract class Screen(val app: MittenActivity, texts: Texts = Texts.MAIN) {
 }
 
 class MittenActivity : Activity() {
-    enum class Page { HOME, MENU, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP }
+    enum class Page(val texts: Texts = Texts.SMALL) { HOME(Texts.MAIN), MENU, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP(Texts.MAIN) }
 
     class Entry(val page: Page, val arg: Any? = null)
 
@@ -36,6 +32,7 @@ class MittenActivity : Activity() {
         private set
     private var current: Screen? = null
     var texts = Texts.MAIN
+        private set
     // Named apart from View.top/bottom: inside a view's apply block those would silently win, and Home got the root's
     // bottom edge (the screen height) as its inset after the sheet's keyboard made Android dispatch insets again.
     var barTop = 0
@@ -285,6 +282,8 @@ class MittenActivity : Activity() {
 
     private fun show(direction: Int) {
         val old = current?.view
+        // Set before the page is built: PageScreen's action button is made before its constructor runs.
+        texts = stack.last().page.texts
         val next = build(stack.last())
         current = next
         Analytics.screen(stack.last().page.name.lowercase())

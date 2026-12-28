@@ -128,7 +128,7 @@ object Setup {
     }
 }
 
-class SetupScreen(app: MittenActivity) : PageScreen(app, main = true) {
+class SetupScreen(app: MittenActivity) : PageScreen(app) {
     private var at = Setup.at(c)
     // The step on screen was off when shown, so turning it on in system settings moves on by itself.
     private var wasOff = false

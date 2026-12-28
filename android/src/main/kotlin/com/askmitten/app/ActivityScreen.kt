@@ -161,7 +161,7 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
         val end = e.end
         val took = if (end != null && e.outcome != RunOutcome.MISSED) " · took " + RunRows.took(end - e.start) else ""
         body.addView(c.text(c.texts.line, Wording.at(c, e.start) + took, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) })
-        if (e.result.isNotBlank()) body.addView(c.text(c.texts.row, e.result).apply { setPadding(c.dp(Space.s4), c.dp(Space.s16), c.dp(Space.s4), 0) })
+        if (e.result.isNotBlank()) body.addView(c.text(c.texts.row, e.result, Look.ink, Weight.strong).apply { setPadding(c.dp(Space.s4), c.dp(Space.s16), c.dp(Space.s4), 0) })
         val steps = e.steps.orEmpty()
         if (steps.isEmpty() && end != null) {
             body.addView(c.note("i didn't keep the steps for this one."))
