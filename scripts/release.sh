@@ -51,6 +51,11 @@ if [ "${ALLOW_NO_PROXY:-}" != 1 ]; then
     echo "https://api.askmitten.com/v1/transcribe answered $transcribe, not 405, so a release build couldn't write out calls. Deploy the proxy first (ALLOW_NO_PROXY=1 builds anyway, for testing only)." >&2
     exit 1
   fi
+  # The app only logs a failure here, so nobody would notice that it never tells of a newer version.
+  if ! curl -fsS -o /dev/null --max-time 15 https://askmitten.com/api/release; then
+    echo "https://askmitten.com/api/release isn't answering, so a release build couldn't tell anyone about a newer version. Deploy the site first (ALLOW_NO_PROXY=1 builds anyway, for testing only)." >&2
+    exit 1
+  fi
 fi
 
 # The password comes from release.properties or the environment; if neither has it, ask once, hidden, for this build only.
