@@ -161,6 +161,9 @@ class MittenService : AccessibilityService() {
         // How far up from the element under a fallback gesture's point the judged element may sit, as a row's text inside its row.
         private const val LANDS_DEPTH = 12
         private const val POLL_MS = 250L
+        private const val SHARED_MS = 15_000L
+        // Notes took about 5 s; their own deadline is 90 s, too long to keep someone waiting on a run.
+        private const val NOTES_MS = 45_000L
         private const val OPEN_WAIT_MS = 6000L
         private const val MAX_NEWEST_SCROLLS = 10
         private val CLOCK = Regex("\\b\\d{1,2}[:.]\\d{2}\\b")
@@ -309,7 +312,7 @@ class MittenService : AccessibilityService() {
         private const val ENDED = "error: this task has ended"
         const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
-        private val RUN_SCOPED = setOf("/ask", "/turn", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/replied", "/screenshot")
+        private val RUN_SCOPED = setOf("/ask", "/turn", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/replied", "/client", "/screenshot")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
         private const val SHOT_SETTLE_MS = 500L
@@ -1051,6 +1054,7 @@ class MittenService : AccessibilityService() {
         "/when" -> if (!Agent.running) NO_RUN else addRule(p, run)
         "/remember" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else remember(p["text"].orEmpty(), p["replace"], run)
         "/who" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else who(p["who"].orEmpty())
+        "/client" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else sharedClient()
         "/replied" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else replied(p).also {
             Agent.readThirdParty()
             Log.i("mitten", "phone replied ${p["app"]}: ${it.substringBefore(':')}")
@@ -1634,6 +1638,25 @@ class MittenService : AccessibilityService() {
             else -> ""
         }
         return lines.joinToString("\n") + note + "\nan app that doesn't share its contacts with the phone isn't listed, even if they are on it"
+    }
+
+    private fun sharedClient(): String {
+        fun wait(ms: Long, done: () -> Boolean) {
+            val until = SystemClock.elapsedRealtime() + ms
+            while (!done() && SystemClock.elapsedRealtime() < until && !Agent.halted()) Thread.sleep(POLL_MS)
+        }
+        fun shared() = Clients.arrival?.takeIf { it.run == Agent.logId }
+        wait(SHARED_MS) { shared() != null }
+        val got = shared()
+        val id = got?.client
+        if (id != null) wait(NOTES_MS) { Clients.find(this, id)?.unread != true || ClientNotes.failure(id) != null }
+        if (Agent.halted()) return STOPPED
+        if (got == null) return "error: no chat has reached Mitten in this task"
+        val p = id?.let { Clients.find(this, it) } ?: return "error: no page was made: ${got.said}"
+        val filled = if (p.unread) ClientNotes.failure(p.id) ?: "Still looking for what's pending."
+            else "Pending: ${p.pending(NoteKind.OWE).size}. To follow up: ${p.pending(NoteKind.WAIT).size}."
+        startActivity(OpenActivity.intent(this, p.id))
+        return "done: ${got.said} $filled The user is looking at the page now. It is Mitten's own, so you can't read it, and any other command takes it off their screen. Reply now in one sentence with only this, nothing from the chat and no \"Your turn\""
     }
 
     // Whether someone wrote after the user's last message, without opening the chat; "can't tell" sends the agent to phone chat.
@@ -3690,14 +3713,21 @@ class MittenService : AccessibilityService() {
         val root = n?.let(::windowRoot)
         val nodes = root?.let(::flatten).orEmpty()
         if (flattenCapped) return TestRecipients.refusal(this)
+        val list = TestRecipients.shareSheet(this, pkg)
+        if (n != null && list && ownRow(n)) return null
         val box = root == null || nodes.any { it.isEditable && it.isVisibleToUser && !notAMessage(it) }
         val chat = Gate.messagingApp(pkg, smsApp()) && TestRecipients.chatOpen(pkg, nodes, box)
         val lookup = n != null && (notAMessage(n) || n.viewIdResourceName?.let { ADDRESS_BAR.containsMatchIn(it) } == true)
         // The shade's suggested replies send their own words at once; measured on the Android 15 emulator only: Buttons without an id in a notification.
         val smart = pkg == SYSTEM_UI && n?.viewIdResourceName == null && n?.className == "android.widget.Button" &&
             generateSequence(n.parent) { it.parent }.any { it.viewIdResourceName?.endsWith("expandableNotificationRow") == true }
-        if (n != null && (!ime || lookup) && !chat && !smart && !TestRecipients.shareSheet(this, pkg) && !sends() && (n.isEditable || !sendControl(n))) return null
+        if (n != null && (!ime || lookup) && !chat && !smart && !list && !sends() && (n.isEditable || !sendControl(n))) return null
         return TestRecipients.refusal(this, pkg, pkg == smsApp(), root?.let(::chatTitle), nodes)
+    }
+
+    private fun ownRow(n: AccessibilityNodeInfo): Boolean {
+        val (row, own) = tapLabels(n)
+        return Gate.ownRow(own.toMutableList().also { collect(row, it, 0) }, Skills.label(this, packageName))
     }
 
     private fun sendControl(n: AccessibilityNodeInfo): Boolean {

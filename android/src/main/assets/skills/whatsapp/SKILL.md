@@ -3,10 +3,10 @@ name: whatsapp
 description: WhatsApp and WhatsApp Business. Open a chat, read it aloud, send a message, photo or voice note, call.
 metadata:
   packages: com.whatsapp, com.whatsapp.w4b
-  covers: chats, send a message, read messages, send a photo, calls
+  covers: chats, send a message, read messages, send a photo, calls, export a chat
   rom: any
-  verified-on: Oppo A5 2020, ColorOS 7.1, WhatsApp Business 2.26.49.74
-  version: 8
+  verified-on: Oppo A5 2020, ColorOS 7.1, WhatsApp Business 2.26.49.78
+  version: 9
 ---
 
 ## Fast paths
@@ -19,15 +19,14 @@ metadata:
 
 ## Where things are
 
-- Chats: "Search…", rows `"Mei Lin · 21:24 · see you at 6"`, unread ones ending "· 2 unread messages".
-- A chat: header "NAME"; messages `"see you at 6 · 21:24"`, oldest first, the user's own ending "· Read", "· Delivered" or "· Sent"; a photo shows only its time. "Message", "Attach", "Voice message", "Send" once there is text.
+- A chat: oldest first; the user's own end "· Read", "· Delivered" or "· Sent"; a photo shows only its time.
 
 ## Recipes
 
-- Read aloud: last rows (`phone swipe down` for older), newest first: sender and text. A voice note can't be read: say there's one.
+- A client's page: in their chat, `phone do 'tap "More options"' 'tap "More"' 'tap "Export chat"' 'tap "Without media"' 'expect "Mitten"'`. Tap no share row but Mitten, or they get the chat: `phone tap "Mitten"` once, then `phone client`, even if the list still shows. No Mitten: tap nothing, the user does: `phone wait "tap Mitten in the list"`, then the same. If WhatsApp refuses, say why.
+- Read aloud: last rows (`phone swipe down` for older), newest first: sender and text. A voice note can't be read: say so.
 - A photo, latest or by date: in the chat tap "Attach"; its gallery lists `"Photo, date …"`, newest first. Tap it, then "Send 1 media" under the sending rules. One a tap won't select is broken: take the next and say so (dated: tell the user).
 - Not on WhatsApp (no chat opens): tell the user; message no one else.
-- Waiting on the user: unread rows; rows don't say who wrote last, so open the others. They replied only if they wrote after the user's last message (by time).
 
 ## Gotchas
 

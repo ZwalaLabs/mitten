@@ -28,6 +28,7 @@ case "${1:-}" in
   call) a=(); k=; p=(); v=(); for x in "${@:2}"; do if [ "$k" = --app ]; then p=(--data-urlencode "app=$x"); k=; elif [ "$x" = --app ]; then k=$x; p=(--data-urlencode "app="); elif [ "$x" = --video ]; then v=(--data-urlencode "video=1"); else a+=("$x"); fi; done
     WAIT=330 call call --data-urlencode "who=${a[*]}" "${p[@]}" "${v[@]}" ;;
   wait) if [ $# -ge 2 ] && [[ "$2" =~ [[:alpha:]] && ! "$2" =~ ^[[:space:]]*[0-9.+-] ]]; then WAIT=330 call turn --data-urlencode "text=${*:2}"; elif [[ "${2:-}" =~ ^([0-9]{1,2})(\.[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} <= 60 )) && [[ ! "$2" =~ ^0*\.?0*$ ]]; then sleep "$2"; call screen; else echo "error: wait needs a number of seconds up to 60, such as \`phone wait 5\`"; fi ;;
+  client) WAIT=90 call client ;;
   replied) a=(); k=; s=(); for x in "${@:2}"; do if [ "$k" = --since ]; then s=(--data-urlencode "since=$x"); k=; elif [ "$x" = --since ]; then k=$x; s=(--data-urlencode "since="); else a+=("$x"); fi; done
     WAIT=200 call replied --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[*]:1}" "${s[@]}" ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
@@ -115,6 +116,8 @@ phone call "NAME"       place a phone call to a contact, by the name the user ga
                         call or asks the user itself, so run no phone ask first
 phone who "NAME"        the contact a name the user gave matches, with their numbers and the chat apps they're on
                         (WhatsApp, Telegram…, from those apps' own entries in the contacts), before picking how to reach them
+phone client            right after a chat was shared with Mitten in this task: waits until that person's page is filled, opens it
+                        for the user and says what it holds, or why there is no page
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
