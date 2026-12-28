@@ -116,9 +116,10 @@ object Clients {
 
     private fun put(ctx: Context, chat: ChatExport.Read.Chat) {
         val called = plain(chat.name)
-        val who = (Contacts.pick(ctx, called) as? Contacts.Pick.One)?.n?.takeIf { it.id > 0 && (Contacts.isNumber(called) || it.name.trim().equals(called, ignoreCase = true)) }
         val saved = if (Contacts.isNumber(called)) emptyList() else Contacts.exactly(ctx, called)
-        val contact = who?.id ?: saved.map { it.id }.distinct().singleOrNull()
+        val ids = saved.map { it.id }.distinct()
+        val who = (Contacts.pick(ctx, called) as? Contacts.Pick.One)?.n?.takeIf { ids.size < 2 && it.id > 0 && (Contacts.isNumber(called) || it.name.trim().equals(called, ignoreCase = true)) }
+        val contact = who?.id ?: ids.singleOrNull()
         val old = page(ctx, chat, contact, saved)
         chat.me?.let { Prefs.setExportName(ctx, it) }
         val id = old?.id ?: UUID.randomUUID().toString().take(8)
@@ -132,12 +133,11 @@ object Clients {
         val all = (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo }
         write(ctx, FILE, JSONArray(all.map(::json)))
         synchronized(this) { cache = all }
-        val seen = kept.toSet()
-        val new = lines.count { it !in seen }
+        val new = lines.size - kept.size
         Log.i("mitten", "client page kept: ${lines.size} messages, $new new, contact ${if (contact != null) "linked" else "not linked"}")
         val upTo = "From your chat up to ${Wording.at(ctx, last.at)}."
         if (old == null) Agent.pageNotice(ctx, id, "$name's page is ready", upTo)
-        else Agent.pageNotice(ctx, id, "$name's page is up to date", (if (new == 1) "1 new message. " else if (new > 0) "$new new messages. " else "Nothing new. ") + upTo)
+        else Agent.pageNotice(ctx, id, "$name's page is up to date", (if (new == 1) "1 new message. " else if (new > 0) "$new new messages. " else if (lines == kept) "Nothing new. " else "") + upTo)
     }
 
     // The page this chat belongs on, or null for a new one: two people can have one name, and one person can be renamed.
@@ -150,9 +150,14 @@ object Clients {
             val iso = Contacts.country(ctx)
             val numbers = saved.map { Contacts.e164(it.number, iso) }
             (all.firstOrNull { it.contact == contact } ?: all.firstOrNull { p -> plain(p.name).let { Contacts.isNumber(it) && Contacts.e164(it, iso) in numbers } })?.let { return it }
-        } else if (saved.isNotEmpty()) return null
-        // Nothing in common: a cleared chat goes on after the kept one ended, and another person's rarely does.
-        return named.singleOrNull()?.takeIf { Contacts.isNumber(plain(chat.name)) || (contact == null || it.contact == null) && chat.lines.first().at >= it.upTo }
+        }
+        val number = Contacts.isNumber(plain(chat.name))
+        // Two numbers, or two contacts, are two people whatever their chats say.
+        all.firstOrNull { p ->
+            p.theirs != null && !(number && Contacts.isNumber(plain(p.name))) && (contact == null || p.contact == null) && ChatExport.renamed(lines(ctx, p.id), chat.lines)
+        }?.let { return it }
+        // Nothing in common: a number, or a name only one contact has, is still the same person after a cleared chat. Else a second page is safer than mixing two.
+        return named.singleOrNull()?.takeIf { number || contact != null && it.contact == null && chat.lines.first().at >= it.upTo }
     }
 
     // WhatsApp writes an unsaved number with spaces and hyphens that don't break.
