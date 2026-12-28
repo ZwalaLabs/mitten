@@ -34,8 +34,8 @@ object ChatExport {
 
     // Direction marks WhatsApp puts around names, dates and placeholders; they hide a match and show nothing.
     private val MARKS = Regex("[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\ufeff]")
-    // \p{Nd}, not \d: Arabic phones write ٢٩/١٢/٢٠٢٦, and \d means different things on Android and in unit tests.
-    private val HEADER = Regex("""(\p{Nd}{1,4})([./-]) ?(\p{Nd}{1,2})\2 ?(\p{Nd}{1,4})([^\p{Nd}]{1,16})(\p{Nd}{1,2})[:.](\p{Nd}{2})([^\p{Nd}\-–:]{0,16}) [-–] (.*)""")
+    // \p{Nd}, not \d: Arabic phones write ٢٩/١٢/٢٠٢٦, and \d means different things on Android and in unit tests. Android also reads "[:" as a named class.
+    private val HEADER = Regex("""(\p{Nd}{1,4})([./-]) ?(\p{Nd}{1,2})\2 ?(\p{Nd}{1,4})([^\p{Nd}]{1,16})(\p{Nd}{1,2})[.:](\p{Nd}{2})([^\p{Nd}:\-–]{0,16}) [-–] (.*)""")
     private val TITLE = Regex("WhatsApp Chat (?:with|-) (.+)", RegexOption.IGNORE_CASE)
     private val FILE = Regex("""(.+\.\w{2,5}) \(file attached\)""")
     private const val EDITED = "<This message was edited>"

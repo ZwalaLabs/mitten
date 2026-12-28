@@ -14,9 +14,11 @@ class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val uris = streams().filter { it.scheme == "content" }
-        if (BuildConfig.DEBUG) Log.d("mitten", "shared: ${intent.action} ${intent.type}, ${uris.size} streams, extras ${intent.extras?.keySet()}")
+        if (BuildConfig.DEBUG) Log.d("mitten", "shared: ${intent.action} ${intent.type}, ${uris.size} streams, extras ${intent.extras?.keySet()?.joinToString()}")
         val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
-        Clients.receive(this, uris.mapNotNull { u -> runCatching { contentResolver.openInputStream(u) }.getOrNull()?.let { (name(u) ?: subject.orEmpty()) to it } })
+        Clients.receive(this, uris.mapNotNull { u ->
+            runCatching { contentResolver.openInputStream(u) }.onFailure { Log.w("mitten", "a shared file didn't open: $it") }.getOrNull()?.let { (name(u) ?: subject.orEmpty()) to it }
+        })
         Toast.makeText(applicationContext, "on it. i'll tell you when the page is ready.", Toast.LENGTH_SHORT).show()
         finish()
     }

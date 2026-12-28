@@ -45,7 +45,12 @@ class PeopleScreen(app: MittenActivity) : PageScreen(app) {
         val day = day(RunRows.date(p.upTo))
         return c.groupRow(c.lead(R.drawable.ic_person, Look.well, Look.ink), p.name, line, trailing = c.text(Type.text14, day, Look.soft)).apply {
             (getChildAt(1) as? LinearLayout)?.let { words ->
-                for (i in 0 until words.childCount) (words.getChildAt(i) as? TextView)?.apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+                for (i in 0 until words.childCount) (words.getChildAt(i) as? TextView)?.apply {
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    // An Arabic name would otherwise sit against the time, away from the other names.
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                }
             }
             contentDescription = "${p.name}. $line. $day"
             setOnClickListener { app.push(MittenActivity.Page.CLIENT, p.id) }

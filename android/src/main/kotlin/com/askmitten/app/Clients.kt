@@ -62,7 +62,7 @@ object Clients {
                     else -> Agent.pageNotice(ctx, null, "I found no chat in that", "In WhatsApp, open the person's chat, tap Export chat and pick me.")
                 }
             }.onFailure {
-                Log.w("mitten", "shared chat not kept: ${it.javaClass.simpleName}")
+                Log.w("mitten", "shared chat not kept: ${it.javaClass.simpleName}", it.takeIf { BuildConfig.DEBUG })
                 Agent.pageNotice(ctx, null, "I couldn't keep that chat", "The file may be too big, or your phone may be out of space. Export it again without media.")
             }
             main.post { Agent.onChange?.invoke() }
