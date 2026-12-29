@@ -28,7 +28,7 @@ class ChatSoFar(val pkg: String, val title: String, val run: String?, var messag
             "${i + 1}. ${if (m.side == Sides.THEM) title else m.side}$mark, ${m.day ?: if (dated) "an earlier day" else "on a day the screen doesn't show"}: “${m.text}”${if (m.taps.isEmpty()) "" else " ${m.taps}"}${if (m.cut) " (cut off by the top of the screen: phone swipe down shows the rest)" else ""}"
         }
         val theirs = messages.indices.filter { messages[it].side == Sides.THEM }.joinToString(", ") { "${it + 1}" }.ifEmpty { if (older) "none so far" else "none" }
-        return (if (gap) "\nThe list below started again after a gap, so newer messages may be missing from it. If the task needs them, phone swipe up adds them." else "") +
+        return (if (gap) "\nThe list below started again after a gap: messages between it and the one before were not read, so don't put the two together. For the last messages, run phone chat again: it starts from the newest." else "") +
             "\nThe messages read so far, newest first, with who wrote each, its day and, if it is on the screen, the [number] to tap:\n$rows\nFrom $title, newest first: $theirs." +
             if (older) "\nOlder messages may be above. If the task needs more than these, from $title or in all, phone swipe down adds them to this list." else ""
     }
