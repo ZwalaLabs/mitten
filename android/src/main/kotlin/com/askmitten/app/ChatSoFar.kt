@@ -39,18 +39,19 @@ class ChatSoFar(val pkg: String, val title: String, val run: String?, var messag
         // What was read before a scroll and what shows after it, laid over each other where the most messages agree, whichever way the chat moved.
         // Null when they share none: some in between went by unread.
         // Messages exactly alike, such as photos of one minute, can come out one too few; a smaller overlap would list ones that aren't there.
+        // On a tie the older place: scrolls go up from the newest message, and an older screen must not land above it.
         fun joined(known: List<Message>, now: List<Message>): List<Message>? {
             fun shared(by: Int) = known.indices.filter { it - by in now.indices }
-            val by = (1 - now.size until known.size).filter { d -> shared(d).all { same(known[it], now[it - d]) } }.maxByOrNull { shared(it).size } ?: return null
+            val by = (known.size - 1 downTo 1 - now.size).filter { d -> shared(d).all { same(known[it], now[it - d]) } }.maxByOrNull { shared(it).size } ?: return null
             val all = (minOf(0, by) until maxOf(known.size, by + now.size)).map { fuller(known.getOrNull(it), now.getOrNull(it - by)) }
             // Neighbours were on one screen together, so a date between them would have shown: without one, they are of the same day.
             var day: String? = null
             return all.asReversed().map { m -> Message(m.side, m.day ?: day, m.text, m.cut, m.taps).also { day = it.day } }.asReversed()
         }
 
-        // ticks: with what follows the time of the user's own, which says how far the message got and so changes while the chat is read.
+        // ticks: with what follows the time of a message that may be the user's own, which says how far the message got and so changes while the chat is read.
         private fun pieces(m: Message, ticks: Boolean) = m.text.split(" · ").let { all ->
-            all.filterIndexed { i, piece -> ticks || m.side != Sides.YOU || i == 0 || !CLOCK.containsMatchIn(all[i - 1]) || CLOCK.containsMatchIn(piece) }.toSet()
+            all.filterIndexed { i, piece -> ticks || m.side == Sides.THEM || i == 0 || !CLOCK.containsMatchIn(all[i - 1]) || CLOCK.containsMatchIn(piece) }.toSet()
         }
 
         // The screen's edge can cut a message down to some of its pieces, such as a photo's time without the photo.
