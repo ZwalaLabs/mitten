@@ -132,7 +132,8 @@ class Highlight(
             if (!on) return@post
             lose()
             hide(cut = true)
-            mitten?.home()
+            // Until it has pointed he is still beside the step before, and a page moves as it opens.
+            if (unit != null) mitten?.home()
         }
     }
 
