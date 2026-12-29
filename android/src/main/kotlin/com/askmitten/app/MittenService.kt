@@ -4962,7 +4962,7 @@ class MittenService : AccessibilityService() {
         val before = shown
         val out = then(result)
         if (result.startsWith("error")) return out
-        return if (before.isNotEmpty() && shown == before) out.replaceFirst(result, "$result; the screen didn't change") else out
+        return if (before.isNotEmpty() && shown == before) out.replaceFirst(result, "$result; the screen didn't change, so there is nothing more that way") else out
     }
 
     // Gboard's window spans the whole screen (2337 of 2400 px on the emulator), so its keys say where it starts; false when none were read.
