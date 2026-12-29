@@ -1,22 +1,20 @@
 package com.askmitten.app
 
-// A chat as far as `phone chat`, and each scroll after it, has read it: one list, newest first, however the screen runs.
 class ChatSoFar(val pkg: String, val title: String, val run: String?, var messages: List<Message>) {
     // day: null when no date shows above it. cut: only its lower part has been on a screen. taps: its elements' numbers, while it is on the screen.
     class Message(val side: String, val day: String?, val text: String, val cut: Boolean = false, val taps: List<Int> = emptyList())
 
-    // The list started again at a screen that didn't meet it, and the end of the chat hasn't been on the screen since.
     private var gap = false
+    private var alike = false
 
-    // newer: the chat goes on below the screen.
     fun add(now: List<Message>, newer: Boolean) {
         val met = joined(messages, now)
         gap = (met == null || gap) && newer
+        alike = met != null && (alike || places(messages, now).let { p -> p.first() + 1 in p || p.first() - 1 in p })
         messages = met ?: now
     }
 
-    // A row shows a time but no day. Replayed with a list like this, 118 of 120 questions about the last messages came out right; with who, day and rank on the screen's own rows, 64 of 90.
-    // older: the chat may go on above the screen.
+    // Replayed, 118 of 120 questions about the last messages came out right with a list like this, 64 of 90 with who, day and rank on the screen's own rows.
     fun list(older: Boolean): String {
         if (messages.all { it.side == Sides.UNSURE }) return ""
         val met = HashSet<String>()
@@ -30,32 +28,35 @@ class ChatSoFar(val pkg: String, val title: String, val run: String?, var messag
         val theirs = messages.indices.filter { messages[it].side == Sides.THEM }.joinToString(", ") { "${it + 1}" }.ifEmpty { if (older) "none so far" else "none" }
         return (if (gap) "\nThe list below started again after a gap: messages between it and the one before were not read, so don't put the two together. For the last messages, run phone chat again: it starts from the newest." else "") +
             "\nThe messages read so far, newest first, with who wrote each, its day and, if it is on the screen, the [number] to tap:\n$rows\nFrom $title, newest first: $theirs." +
+            (if (alike) "\nSome of these look exactly alike, so there may be more of them than are listed: say so if you list or count them." else "") +
             if (older) "\nOlder messages may be above. If the task needs more than these, from $title or in all, phone swipe down adds them to this list." else ""
     }
 
     companion object {
-        val CLOCK = Regex("\\b\\d{1,2}[:.]\\d{2}\\b")
+        // Not \b, as Japanese and Chinese write the time right after a letter ("午後2:14").
+        val CLOCK = Regex("(?<!\\d)\\d{1,2}[:.]\\d{2}(?!\\d)")
 
-        // What was read before a scroll and what shows after it, laid over each other where the most messages agree, whichever way the chat moved.
-        // Null when they share none: some in between went by unread.
-        // Messages exactly alike, such as photos of one minute, can come out one too few; a smaller overlap would list ones that aren't there.
-        // On a tie the older place: scrolls go up from the newest message, and an older screen must not land above it.
-        fun joined(known: List<Message>, now: List<Message>): List<Message>? {
+        // Where now fits known, most messages shared first; on a tie the older place, as scrolls go up from the newest message.
+        private fun places(known: List<Message>, now: List<Message>): List<Int> {
             fun shared(by: Int) = known.indices.filter { it - by in now.indices }
-            val by = (known.size - 1 downTo 1 - now.size).filter { d -> shared(d).all { same(known[it], now[it - d]) } }.maxByOrNull { shared(it).size } ?: return null
+            return (known.size - 1 downTo 1 - now.size).filter { d -> shared(d).all { same(known[it], now[it - d]) } }.sortedByDescending { shared(it).size }
+        }
+
+        // Null when they share no message: some in between went by unread.
+        fun joined(known: List<Message>, now: List<Message>): List<Message>? {
+            val by = places(known, now).firstOrNull() ?: return null
             val all = (minOf(0, by) until maxOf(known.size, by + now.size)).map { fuller(known.getOrNull(it), now.getOrNull(it - by)) }
             // Neighbours were on one screen together, so a date between them would have shown: without one, they are of the same day.
             var day: String? = null
             return all.asReversed().map { m -> Message(m.side, m.day ?: day, m.text, m.cut, m.taps).also { day = it.day } }.asReversed()
         }
 
-        // ticks: with what follows the time of a message that may be the user's own, which says how far the message got and so changes while the chat is read.
+        // ticks: with what follows the time of a message that may be the user's own ("Read"), which changes while the chat is read.
         private fun pieces(m: Message, ticks: Boolean) = m.text.split(" · ").let { all ->
             all.filterIndexed { i, piece -> ticks || m.side == Sides.THEM || i == 0 || !CLOCK.containsMatchIn(all[i - 1]) || CLOCK.containsMatchIn(piece) }.toSet()
         }
 
-        // The screen's edge can cut a message down to some of its pieces, such as a photo's time without the photo.
-        // Times and words count apart: on the Oppo a GIF cut off from its time had stopped, and so gained a "Play GIF".
+        // Times and words count apart: on the Oppo a GIF that the screen's edge cut off from its time had stopped, and so gained a "Play GIF".
         private fun same(a: Message, b: Message) = (a.side == b.side || Sides.UNSURE in listOf(a.side, b.side)) && listOf(true, false).any { ticks ->
             val (one, other) = pieces(a, ticks) to pieces(b, ticks)
             one.any { it in other } && (one + other).partition { CLOCK.containsMatchIn(it) }.toList().all { one.containsAll(it) || other.containsAll(it) }
