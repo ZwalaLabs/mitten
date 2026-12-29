@@ -176,6 +176,7 @@ class Pointer(private val svc: MittenService) {
             // Two windows can't change in one frame, so the tab keeps its face until he is drawn over it.
             mitten.viewTreeObserver.registerFrameCommitCallback { if (out) WorkingTab.lend(true) }
         }
+        WorkingTab.rest(clock.duration)
         clock.start()
     }
 
@@ -233,24 +234,11 @@ class Cross(ctx: Context) : View(ctx) {
         strokeWidth = Look.dp(ctx, Border.strong).toFloat()
     }
 
-    init {
-        alpha = 0f
-    }
-
-    fun show(on: Boolean) {
-        animate().cancel()
-        // It goes at once, as his face is over it by then.
-        if (on) animate().alpha(1f).setDuration(Motion.fast).setInterpolator(Motion.ease()).start() else alpha = 0f
-    }
-
     fun ink(color: Int) {
         if (line.color == color) return
         line.color = color
         invalidate()
     }
-
-    // One path, so a fade needs no layer.
-    override fun hasOverlappingRendering() = false
 
     override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
         val r = Look.dp(context, Space.s12) / 2f

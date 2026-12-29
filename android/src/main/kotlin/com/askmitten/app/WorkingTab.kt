@@ -100,10 +100,19 @@ class WorkingTab(private val svc: MittenService) {
         @Volatile
         private var lent = false
 
-        // Both for the main thread. lend reads no window list, since a flight's frames depend on it.
+        // Both for the main thread. lend only swaps what is drawn, as a flight waits for it; the words follow with the next look.
         fun lend(on: Boolean) {
             lent = on
-            current?.run { tab?.render(state, Look.wanted(svc), sendingFrom) }
+            current?.tab?.swap()
+        }
+
+        // He flies for ms, and a second window to draw or the window list to read would cost him frames.
+        fun rest(ms: Long) {
+            current?.run {
+                tab?.pebble?.pause()
+                main.removeCallbacks(tick)
+                main.postDelayed(tick, ms + TICK_MS)
+            }
         }
 
         fun home(): Place? = current?.home()
@@ -444,7 +453,6 @@ class WorkingTab(private val svc: MittenService) {
     private inner class Tab(ctx: Context) : FrameLayout(ctx) {
         val pebble = PebbleView(ctx)
         private val cross = Cross(ctx)
-        private var away = false
         var right = true
         var dragging = false
         var w = 0
@@ -504,13 +512,9 @@ class WorkingTab(private val svc: MittenService) {
             }
             pebble.orbit = tone("ink")
             cross.ink(tone("ink"))
-            if (away != lent) {
-                away = lent
-                pebble.visibility = if (away) INVISIBLE else VISIBLE
-                cross.show(away)
-            }
+            swap()
             // TalkBack says this each time he leaves, so it is news and not an order.
-            contentDescription = if (away) "mitten is pointing. tap here to stop." else when (state) {
+            contentDescription = if (lent) "mitten is pointing. tap here to stop." else when (state) {
                 State.WORKING -> "mitten, on it."
                 State.ASKING -> "mitten needs you."
                 State.SENDING -> "sending to ${Agent.sending?.first.orEmpty()}."
@@ -519,6 +523,12 @@ class WorkingTab(private val svc: MittenService) {
                 State.STOPPED -> "mitten, stopped."
             }
             if (changed) invalidate()
+        }
+
+        // He is over the × as it comes and as it goes, so it needs no fade, which would draw a second window through his start.
+        fun swap() {
+            pebble.visibility = if (lent) INVISIBLE else VISIBLE
+            cross.visibility = if (lent) VISIBLE else INVISIBLE
         }
 
         private fun tone(name: String) = Look.TONES.getValue(name).let { if (dark) it.dark else it.light }
@@ -604,7 +614,7 @@ class WorkingTab(private val svc: MittenService) {
                 info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
                 return
             }
-            info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, if (away) "stop" else "open"))
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, if (lent) "stop" else "open"))
         }
     }
 }

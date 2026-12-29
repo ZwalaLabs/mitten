@@ -97,6 +97,9 @@ class PebbleView(ctx: Context, private val pose: Pose? = null) : View(ctx) {
         if (!ValueAnimator.areAnimatorsEnabled()) invalidate()
     }
 
+    // Until he is next drawn.
+    fun pause() = removeCallbacks(tick)
+
     override fun onDraw(c: Canvas) {
         // With animations off in system settings Pebble holds still: one static pose, no frame loop.
         val moving = ValueAnimator.areAnimatorsEnabled()
@@ -195,7 +198,7 @@ class PebbleView(ctx: Context, private val pose: Pose? = null) : View(ctx) {
             // Nothing is drawn from one nod to the next, and the animator draws him while he flies.
             pose != null -> if (nod < Motion.spring) postInvalidateOnAnimation() else if (pose.landedAt > 0) postDelayed(tick, NOD_MS - nod)
             // Only the orbiting dot and the voice ring move fast; the idle bob and blink look the same at 25 fps.
-            mood == Mood.WORKING || mood == Mood.LISTENING -> postInvalidateOnAnimation()
+            mood == Mood.WORKING || mood == Mood.LISTENING -> postOnAnimation(tick)
             else -> postDelayed(tick, SLOW_MS)
         }
     }
