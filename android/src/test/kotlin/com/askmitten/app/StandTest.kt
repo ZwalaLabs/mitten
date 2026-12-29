@@ -173,6 +173,17 @@ class StandTest {
     }
 
     @Test
+    fun theRowsOwnSwitchIsNeverCoveredHoweverMuchElseIs() {
+        val label = Box(48, 790, 272, 842)
+        val switch = Box(600, 793, 672, 837)
+        val busy = listOf(switch, Box(0, 640, 720, 780), Box(0, 860, 720, 1000))
+        fun spot(keep: List<Box>) = Stand.spot(label, big, listOf(Words(190, big)), busy, phone, keep)!!
+        assertEquals("the least covered is over the switch", left, spot(emptyList()).place.aim, 0.001f)
+        assertTrue(apart(switch, spot(listOf(switch)).all))
+        assertTrue(apart(flip(switch), Stand.spot(flip(label), big, listOf(Words(190, big)), busy.map(::flip), mirrored, listOf(flip(switch)))!!.all))
+    }
+
+    @Test
     fun wordsThatDoNotFitGoOnTwoLinesAndThenAreDropped() {
         val one = Words(640, big)
         val two = Words(340, 188)

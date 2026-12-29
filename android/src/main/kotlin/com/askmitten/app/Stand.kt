@@ -15,8 +15,8 @@ object Stand {
         fun px(v: Float) = (v * dp).toInt()
     }
 
-    // words: it has some, or a description. leaf: it has no children.
-    data class Part(val at: Box, val words: Boolean, val leaf: Boolean)
+    // words: it has some, or a description. leaf: it has no children. turns: on and off, as a switch does.
+    data class Part(val at: Box, val words: Boolean, val leaf: Boolean, val turns: Boolean = false)
 
     // The middle of the ring's line.
     data class Ring(val at: Box, val corner: Float)
@@ -51,14 +51,16 @@ object Stand {
         return Ring(g, minOf(Radius.card * screen.dp, (g.right - g.left) / 2f, (g.bottom - g.top) / 2f))
     }
 
-    // high: his own height. words: the ways to set them, best first. Null when he fits nowhere and the ring has to do.
-    fun spot(r: Box, high: Int, words: List<Words>, busy: List<Box>, screen: Screen): Spot? {
+    // high: his own height. words: the ways to set them, best first. keep: the ringed row's own switch, never covered, as it is what
+    // they are asked to turn. Null when he fits nowhere and the ring has to do.
+    fun spot(r: Box, high: Int, words: List<Words>, busy: List<Box>, screen: Screen, keep: List<Box> = emptyList()): Spot? {
         if (screen.rtl) {
             val ltr = screen.copy(rtl = false, room = flip(screen.room, screen))
-            return spot(flip(r, screen), high, words, busy.map { flip(it, screen) }, ltr)?.let { flip(it, screen) }
+            return spot(flip(r, screen), high, words, busy.map { flip(it, screen) }, ltr, keep.map { flip(it, screen) })?.let { flip(it, screen) }
         }
         val g = ring(r, screen)
-        for (w in words + null) tries(g, high, w, screen).minByOrNull { t -> busy.sumOf { t.covers(it) } }?.let { return it.spot() }
+        for (w in words + null) tries(g, high, w, screen).filter { t -> keep.all { t.covers(it) == 0.0 } }
+            .minByOrNull { t -> busy.sumOf { t.covers(it) } }?.let { return it.spot() }
         return null
     }
 

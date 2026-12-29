@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -197,6 +198,7 @@ class MittenService : AccessibilityService() {
         // How long an answer stays where it points, and about what fits beside it in four lines.
         private const val ANSWER_MS = 8_000
         private const val MAX_POINT = 60
+        private const val MAX_INK = 200
         private const val POLL_MS = 250L
         // WhatsApp writes the whole chat out before the share list opens.
         private const val SHARE_LIST_MS = 30_000L
@@ -1442,15 +1444,30 @@ class MittenService : AccessibilityService() {
 
         private fun box(r: Rect) = Keys.Box(r.left, r.top, r.right, r.bottom)
 
-        // From bounds alone: the target's own parts, and whatever has words in its window or in one of an app's over that.
+        // From bounds alone: the target's own parts, and whatever has words or is a switch in its window or in one of an app's over that.
         private fun around(): Highlight.Around {
-            fun parts(root: AccessibilityNodeInfo?) = root?.let(::flatten).orEmpty().filter { it.isVisibleToUser }.map { p ->
-                Stand.Part(box(Rect().also { p.getBoundsInScreen(it) }), !p.text.isNullOrBlank() || !p.contentDescription.isNullOrBlank(), p.childCount == 0)
+            fun parts(root: AccessibilityNodeInfo?, inked: Boolean = false) = root?.let(::flatten).orEmpty().filter { it.isVisibleToUser }.map { p ->
+                Stand.Part(box((if (inked) ink(p) else null) ?: Rect().also { p.getBoundsInScreen(it) }), !p.text.isNullOrBlank() || !p.contentDescription.isNullOrBlank(), p.childCount == 0, p.isCheckable)
             }
             val ws = windows
             val own = ws.firstOrNull { it.id == n.windowId }?.layer ?: Int.MAX_VALUE
             val over = ws.filter { it.layer > own && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.map { it.root }
-            return Highlight.Around(parts(n), (over + windowRoot(n)).flatMap(::parts).filter { it.words && it.leaf }.map { it.at })
+            return Highlight.Around(parts(n, inked = true), (over + windowRoot(n)).flatMap(::parts).filter { it.leaf && (it.words || it.turns) }.map { it.at })
+        }
+
+        // Where its words are drawn, as a row often lays its label out as wide as itself. Null when the app can't say, and for a field or
+        // a switch, which are ringed whole.
+        private fun ink(p: AccessibilityNodeInfo): Rect? {
+            val key = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
+            val long = p.text?.length?.takeIf { it in 1..MAX_INK && !p.isEditable && !p.isCheckable && key in p.availableExtraData } ?: return null
+            val ask = Bundle().apply {
+                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, 0)
+                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, long)
+            }
+            if (!p.refreshWithExtraData(key, ask)) return null
+            @Suppress("DEPRECATION")
+            val chars = p.extras.getParcelableArray(key)?.filterIsInstance<RectF>().orEmpty()
+            return Rect().apply { for (c in chars) union(Rect().also(c::roundOut)) }.takeIf { !it.isEmpty }
         }
 
         private fun again(): AccessibilityNodeInfo? {

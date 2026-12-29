@@ -39,7 +39,7 @@ class Highlight(
     // keys: the top of a keyboard below the target.
     data class Aimed(val at: Keys.Box, val keys: Int? = null)
 
-    // parts: what the target is made of. busy: everything with words on the screen, which he had better not cover.
+    // parts: what the target is made of. busy: every word and switch on the screen, which he had better not cover.
     class Around(val parts: List<Stand.Part>, val busy: List<Keys.Box>)
 
     private companion object {
@@ -215,7 +215,7 @@ class Highlight(
         val r = Stand.ringed(a.at, near.parts, screen)
         val g = Stand.ring(r, screen)
         val tab = WorkingTab.at()?.let { Keys.Box(it.left, it.top, it.right, it.bottom) }
-        val spot = Stand.spot(r, words.high(1), words.ways.map(words::size), near.busy + listOfNotNull(tab), screen)
+        val spot = Stand.spot(r, words.high(1), words.ways.map(words::size), near.busy + listOfNotNull(tab), screen, near.parts.filter { it.leaf && it.turns }.map { it.at })
         android.util.Log.i("mitten", "highlight: at ${rect(a.at).toShortString()}")
         up = true
         unit = spot?.all?.let(::rect)
