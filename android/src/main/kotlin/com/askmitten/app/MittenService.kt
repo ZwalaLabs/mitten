@@ -1045,7 +1045,7 @@ class MittenService : AccessibilityService() {
             // An ended run's agent can outlive it by a moment, and outside a run the run-scoped guards are off.
             path in ACTIONS && keyed && runKey != "none" && run < 0 -> ENDED
             path !in RUN_SCOPED || run >= 0 -> route(path, params, pairs, run).also {
-                if (run >= 0 && (path == "/notifs" || path == "/replied" || path == "/screen" || path == "/look" || path == "/turn" || path in ACTIONS)) Agent.sawCodes(it, notifs = path == "/notifs", from = if (path == "/replied") "in a message" else null)
+                if (run >= 0 && (path == "/notifs" || path == "/replied" || path == "/screen" || path == "/look" || path == "/turn" || path == "/point" || path in ACTIONS)) Agent.sawCodes(it, notifs = path == "/notifs", from = if (path == "/replied") "in a message" else null)
             }
             !Agent.running -> NO_RUN
             // The phone script always sends this header, "none" outside a run; one that sends nothing predates run keys.
@@ -1086,7 +1086,7 @@ class MittenService : AccessibilityService() {
             else if (p.containsKey("pick")) pick(p["q"].orEmpty().trim(), pairs.filter { it.first == "pick" }.map { it.second }, run)
             else ask(p["q"].orEmpty().trim(), p["kind"], p["who"].orEmpty(), run)
         "/turn" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING else yourTurn(p["text"].orEmpty(), run, p["sel"], hold = p["hold"] != null, next = p["next"] != null).also { endHandBack(run) }
-        "/point" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else point(p["text"].orEmpty(), p["sel"].orEmpty())
+        "/point" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else point(p["text"].orEmpty(), p["sel"].orEmpty()).also { endHandBack(run) }
         // pi exits non-zero when it never got going (no key, no network); 124 and 143 are the timeout and the stop, worded already.
         // The Termux engine's `phone fail`; the in-app loop ends the run itself.
         // After a no the ending is the user's choice, not a failure, as in the in-app loop.
