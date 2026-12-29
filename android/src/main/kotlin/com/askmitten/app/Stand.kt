@@ -11,7 +11,10 @@ import kotlin.math.sin
 // What is ringed and where Mitten stands to point at it. It knows only bounds, in px, never an app or a word.
 object Stand {
     // room: where he and his words may be. end: right, or left in a right-to-left layout.
-    data class Screen(val wide: Int, val high: Int, val dp: Float, val room: Box, val rtl: Boolean = false)
+    data class Screen(val wide: Int, val high: Int, val dp: Float, val room: Box, val rtl: Boolean = false) {
+        // Whole px, as Look.dp gives what is drawn.
+        fun px(v: Float) = (v * dp).toInt()
+    }
 
     // Something inside a target. leaf: it has no children.
     data class Part(val at: Box, val words: Boolean, val leaf: Boolean)
@@ -44,8 +47,8 @@ object Stand {
     }
 
     fun ring(r: Box, screen: Screen): Ring {
-        val out = (Space.s8 * screen.dp).toInt()
-        val edge = (3 * screen.dp).toInt()
+        val out = screen.px(Space.s8)
+        val edge = screen.px(3f)
         val g = Box(maxOf(r.left - out, edge), maxOf(r.top - out, edge), minOf(r.right + out, screen.wide - edge), minOf(r.bottom + out, screen.high - edge))
         return Ring(g, minOf(Radius.card * screen.dp, (g.right - g.left) / 2f, (g.bottom - g.top) / 2f))
     }
@@ -78,10 +81,11 @@ object Stand {
     private fun tries(ring: Ring, high: Int, w: Words?, screen: Screen): List<Try> {
         val g = ring.at
         val room = screen.room
-        val gap = Space.s8 * screen.dp
+        val gap = screen.px(Space.s8)
+        val edge = screen.px(Border.strong)
         val body = high / 2f
         val tip = body * Outline.TIP / Outline.BODY
-        val long = if (w == null) 0f else body + gap + w.wide + Space.s12 * screen.dp
+        val long = if (w == null) 0f else body + gap + w.wide + screen.px(Space.s12)
         val cx = (g.left + g.right) / 2f
         val cy = (g.top + g.bottom) / 2f
         val fit = ArrayList<Try>()
@@ -92,19 +96,21 @@ object Stand {
             val flat = w != null && way > 0 && end > room.right && text + w.wide <= room.right
             val tipX = x + tip * cos(aim).toFloat()
             val tipY = y + tip * sin(aim).toFloat()
-            val half = maxOf(body, (w?.high ?: 0) / 2f)
+            val half = (w?.high ?: high) / 2f
+            // Above and below the ring a second line goes on the far side of the first, or it would lie on the ring.
+            val lift = (half - body) * sin(aim).toFloat()
             val left = minOf(x - body, end, tipX)
             val right = if (flat) screen.wide.toFloat() else maxOf(x + body, end, tipX)
-            val top = minOf(y - half, tipY)
-            val bottom = maxOf(y + half, tipY)
+            val top = minOf(y - body, y - lift - half, tipY)
+            val bottom = maxOf(y + body, y - lift + half, tipY)
             if (left < room.left || right > room.right && !flat || top < room.top || bottom > room.bottom) return
             val px = x.roundToInt()
             val py = y.roundToInt()
             val pill = w?.let {
                 val far = if (flat) screen.wide else end.roundToInt()
-                Pill(Box(minOf(px, far), py - it.high / 2, maxOf(px, far), py - it.high / 2 + it.high), text.roundToInt(), it, flat)
+                val from = (py - lift - half).roundToInt()
+                Pill(Box(minOf(px, far), from, maxOf(px, far), from + it.high), text.roundToInt(), it, flat)
             }
-            val edge = Border.strong * screen.dp
             fit += Try(Place(px.toFloat(), py.toFloat(), high / (2 * Outline.BODY), aim.toFloat()), pill, left - edge, top - edge, right + edge, bottom + edge)
         }
         val ways = listOf(1, -1)

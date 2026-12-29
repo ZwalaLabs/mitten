@@ -15,7 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StandTest {
-    private val phone = Screen(720, 1600, 2f, Box(8, 64, 712, 1536))
+    private val phone = Screen(720, 1600, 2f, Box(8, 64, 712, 1544))
     private val mirrored = phone.copy(rtl = true)
 
     // A line of words is 72 px high with its pill at the usual text size, and 104 at 1.6.
@@ -84,6 +84,7 @@ class StandTest {
             (s.all.left >= room.left - 5 || flat && screen.rtl) && (s.all.right <= room.right + 5 || flat && !screen.rtl))
         s.pill?.let { assertTrue("$name: its words run off the screen", it.text >= room.left && it.text + it.words.wide <= room.right) }
         val g = Stand.ring(target, screen).at
+        assertTrue("$name: ${s.all} is on the ring's line round $g", apart(Box(g.left - 6, g.top - 6, g.right + 6, g.bottom + 6), s.all))
         val reach = Outline.TIP * s.place.size + 16
         val x = s.place.x + reach * cos(s.place.aim)
         val y = s.place.y + reach * sin(s.place.aim)
@@ -133,7 +134,8 @@ class StandTest {
         for (screen in listOf(phone, mirrored, Screen(1600, 720, 2f, Box(8, 56, 1592, 664)))) for ((high, wide) in listOf(small to 124, small to 420, big to 220, big to 367))
             for ((w, h) in listOf(52 to 52, 112 to 154, 308 to 38, 656 to 116, screen.wide to 96, 300 to 700)) for (l in 0..screen.wide - w step 23) for (t in 48..screen.high - 48 - h step 31) {
                 val at = Box(l, t, l + w, t + h)
-                sound("$wide by $high at $at", at, Stand.spot(at, high, listOf(Words(wide, high)), emptyList(), screen) ?: continue, screen)
+                for (words in listOf(Words(wide, high), Words(wide, 2 * high - 20)))
+                    sound("$words by $high at $at", at, Stand.spot(at, high, listOf(words), emptyList(), screen) ?: continue, screen)
             }
     }
 
@@ -142,7 +144,7 @@ class StandTest {
         // At the big size he is too tall to stand level with a target that touches the room's top or bottom.
         for ((at, besideIt, pastIt) in listOf(
             Triple(Box(8, 64, 108, 164), left, up), Triple(Box(612, 64, 712, 164), right, up),
-            Triple(Box(8, 1436, 108, 1536), left, down), Triple(Box(612, 1436, 712, 1536), right, down),
+            Triple(Box(8, 1444, 108, 1544), left, down), Triple(Box(612, 1444, 712, 1544), right, down),
         )) for ((high, aim) in listOf(small to besideIt, big to pastIt)) {
             val s = Stand.spot(at, high, listOf(Words(220, high)), emptyList(), phone)!!
             assertEquals("$at", aim, s.place.aim, 0.001f)
@@ -179,6 +181,7 @@ class StandTest {
         assertEquals(two, s.pill!!.words)
         assertEquals(188, s.pill!!.at.bottom - s.pill!!.at.top)
         assertEquals("he stays as tall as one line", big / 92f, s.place.size, 0.001f)
+        assertEquals("and level with the line next to the ring", s.place.y + big / 2, s.pill!!.at.bottom.toFloat(), 0f)
         sound("two lines", row, s)
         val alone = Stand.spot(row, big, listOf(one), emptyList(), phone)!!
         assertNull(alone.pill)
