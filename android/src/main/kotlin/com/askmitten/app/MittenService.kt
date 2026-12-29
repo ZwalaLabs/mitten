@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.format.DateUtils
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.View
@@ -26,6 +27,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.security.MessageDigest
+import java.text.DateFormatSymbols
 import kotlin.concurrent.thread
 
 class MittenService : AccessibilityService() {
@@ -177,6 +179,8 @@ class MittenService : AccessibilityService() {
         private const val NOTES_MS = 45_000L
         private const val OPEN_WAIT_MS = 6000L
         private const val MAX_NEWEST_SCROLLS = 10
+        private const val MAX_DATE = 40
+        private val DATE = Regex("\\d\\s?[./\\-年月]\\s?\\d")
         private val CLOCK = Regex("\\b\\d{1,2}[:.]\\d{2}\\b")
         // Gate.chatKey never starts with a control character, so this prefix keeps app-wide marks apart from chat titles.
         private const val STRANGER_APP = "\u0001app:"
@@ -298,7 +302,6 @@ class MittenService : AccessibilityService() {
             "so you can find people by name; for now, find the person in the app"
         private const val MAX_DELETE = 300
         private const val MAX_SEND_SHOWN = 500
-        private const val MAX_THEIRS = 5
         // Message text is 14 sp or more, about 7 dp a letter, so a line that wouldn't fit even at this must wrap.
         private const val NARROW_LETTER_DP = 5
         private const val MIN_SWIPE_ROOM = 0.3
@@ -2297,7 +2300,7 @@ class MittenService : AccessibilityService() {
             return "$head, which doesn't read as $name; nothing typed. If it is the chat the user meant, type with phone type; " +
                 "if not, tell the user $wrong\n" + finalScreen()
         }
-        if (text.isBlank()) return finalScreen().let { if (atEnd) "$head${newest(it)}\n$it${inOrder()}" else "$head\n$it" }
+        if (text.isBlank()) return finalScreen().let { if (atEnd) "$head${newest(it)}\n$it${inOrder(clip(title, 60))}" else "$head\n$it" }
         val held = boxText(box)
         if (held.isNotBlank() && !ownField(box)) {
             return "$head; nothing typed: its message box holds the user's unsent text “${clip(held.trim(), 60)}”. For a draft, leave it and say so. " +
@@ -2326,9 +2329,18 @@ class MittenService : AccessibilityService() {
         }
     }
 
-    // Rows show a time but no day, so a model took 21:40 last week for newer than 18:10 yesterday. Said after the screen: above
-    // it, 2 of 5 Oppo runs still went by the screen's order.
-    private fun inOrder() = if (theirs.isEmpty()) "" else "\nWhat they wrote on this screen, newest first:\n" + theirs.withIndex().joinToString("\n") { (i, t) -> "${i + 1}. $t" }
+    // Rows show a time but no day. Replayed with this list, 118 of 120 questions about the last messages came out right; with who, day and rank on the screen's own rows, 64 of 90.
+    private fun inOrder(name: String): String {
+        if (messages.all { it.side == Sides.UNSURE }) return ""
+        val met = HashSet<String>()
+        val list = messages.withIndex().joinToString("\n") { (i, m) ->
+            val first = met.add(m.side)
+            val mark = if (i == 0) " (the newest)" else if (!first) "" else when (m.side) { Sides.YOU -> " (your newest)"; Sides.THEM -> " (their newest)"; else -> "" }
+            "${i + 1}. ${if (m.side == Sides.THEM) name else m.side}$mark, ${m.day}: “${m.text}”"
+        }
+        val theirs = messages.indices.filter { messages[it].side == Sides.THEM }.joinToString(", ") { "${it + 1}" }
+        return "\nThe messages on this screen, newest first, with who wrote each and its day:\n$list" + if (theirs.isEmpty()) "" else "\nFrom $name, newest first: $theirs."
+    }
 
     // A chat with unread messages opens at the first unread one, above the newest: on the Oppo a reply check then read the older screen as the end.
     // True once nothing is left below: no tall list scrolls on, or none is there.
@@ -2945,7 +2957,7 @@ class MittenService : AccessibilityService() {
         borrowed.clear()
         screenHeight = dm.heightPixels
         val lines = ArrayList<Printed>()
-        theirs = emptyList()
+        messages = emptyList()
         days.clear()
         chatScreen = Gate.messagingApp(pkg, smsApp())
         walk(root, false, lines, ArrayList(), 0)
@@ -3008,8 +3020,10 @@ class MittenService : AccessibilityService() {
 
     private var chatScreen = false
 
-    // The other person's messages on the screen last read, the lowest first.
-    private var theirs: List<String> = emptyList()
+    private class Message(val side: String, val day: String, val text: String)
+
+    // The messages on the screen last read, the lowest first.
+    private var messages: List<Message> = emptyList()
 
     // The dates between messages on that screen, each with its top.
     private val days = ArrayList<Pair<Int, String>>()
@@ -3038,14 +3052,23 @@ class MittenService : AccessibilityService() {
             }
             // Other apps give a date a row of its own.
             for (r in rows.map { it.first }) if (marks[r] == null) found.first { it.sided!!.row == r }.let { p -> days.add(Rect().also { r.getBoundsInScreen(it) }.top to p.text) }
-            if (theirs.isEmpty()) theirs = rows.filter { marks[it.first] == Sides.THEM }.map { (r, _) -> r to Rect().also { r.getBoundsInScreen(it) } }
-                .sortedByDescending { it.second.bottom }.take(MAX_THEIRS).map { (r, at) ->
-                    val day = days.filter { it.first < at.bottom }.maxByOrNull { it.first }?.let { ", under “${it.second}”" }
-                        ?: days.minByOrNull { it.first }?.let { ", before “${it.second}”, on a day the screen doesn't show" }
-                    "“" + clip(found.filter { it.sided!!.row == r && it in out }.joinToString(" · ") { it.text }, 80) + "”" + day.orEmpty()
-                }
+            val dates = days.filter { dated(it.second) }
+            if (messages.isEmpty()) messages = rows.filter { marks[it.first] != null }.map { (r, _) -> r to Rect().also { r.getBoundsInScreen(it) } }
+                .sortedByDescending { it.second.bottom }.map { (r, at) ->
+                    val day = dates.filter { it.first < at.bottom }.maxByOrNull { it.first }?.second ?: if (dates.isEmpty()) "on a day the screen doesn't show" else "an earlier day"
+                    Message(marks.getValue(r)!!, day, found.filter { it.sided!!.row == r && it in out }.joinToString(" · ") { it.text })
+                }.filter { it.text.isNotBlank() }
         }
         return out
+    }
+
+    // "Unread", "Messages are end-to-end encrypted" and the like stand between messages as a date does.
+    private fun dated(s: String): Boolean {
+        if (s.length > MAX_DATE) return false
+        val names = DateFormatSymbols.getInstance().run { months + shortMonths + weekdays + shortWeekdays }
+        val now = System.currentTimeMillis()
+        val near = (0..1).map { DateUtils.getRelativeTimeSpanString(now - it * DateUtils.DAY_IN_MILLIS, now, DateUtils.DAY_IN_MILLIS).toString() }
+        return DATE.containsMatchIn(s) || (names + near).any { it.isNotBlank() && Regex("(?<!\\p{L})${Regex.escape(it.trimEnd('.'))}(?!\\p{L})", RegexOption.IGNORE_CASE).containsMatchIn(s) }
     }
 
     // The date a chat draws over the first message of a day, inside that message's own row: printed as its own line, since as
