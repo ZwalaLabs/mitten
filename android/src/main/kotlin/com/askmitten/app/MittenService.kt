@@ -1556,11 +1556,14 @@ class MittenService : AccessibilityService() {
         }
 
         private fun done(why: String, how: String) {
-            if (aim !== this) return
+            // A look and a tap the app tells of come from different threads: a second end would count for the step after this one.
+            synchronized(this) {
+                if (aim !== this) return
+                if (!answer) aim = null
+            }
             if (answer) return leave()
             val late = SystemClock.uptimeMillis() - touchedAt
             Log.i("mitten", "highlight: $why, heard $late ms after the touch")
-            aim = null
             box?.end(heard = how != Agent.LEFT)
             actedAt = maxOf(touchedAt, SystemClock.uptimeMillis() - LEFT_MAX_MS)
             if (byItself) Agent.carryOn(how)
