@@ -58,8 +58,10 @@ class Pose {
 class Pointer(private val svc: MittenService) {
     private companion object {
         const val FRAME_MS = 17L
+        // As many of his frames can be waiting for the display, and the tab's would overtake them.
+        const val SEEN_MS = 3 * FRAME_MS
         // The flight home, and a frame each to start it, end it, show the tab's face and take the window away.
-        const val HOME_MS = Motion.base + 4 * FRAME_MS
+        const val HOME_MS = Motion.base + SEEN_MS + 4 * FRAME_MS
         const val WAIT_MS = 300L
     }
 
@@ -133,6 +135,7 @@ class Pointer(private val svc: MittenService) {
         over = true
         out = false
         clock.cancel()
+        mitten.removeCallbacks(sit)
         WorkingTab.lend(false)
         if (root.isAttachedToWindow || root.parent != null) runCatching { wm.removeViewImmediate(root) }
         gone.countDown()
@@ -148,6 +151,7 @@ class Pointer(private val svc: MittenService) {
         val p = place
         if (p == null && !out) return
         clock.cancel()
+        mitten.removeCallbacks(sit)
         clock.duration = if (p != null && now.landedAt == 0L) Motion.slow else Motion.base
         // A touch in the middle of a nod is likely, and he must not jump out of it.
         if (now.landedAt > 0) {
@@ -211,10 +215,10 @@ class Pointer(private val svc: MittenService) {
     }
 
     private fun land() {
-        if (place != null) {
-            now.landedAt = AnimationUtils.currentAnimationTimeMillis()
-            return
-        }
+        if (place != null) now.landedAt = AnimationUtils.currentAnimationTimeMillis() else mitten.postDelayed(sit, SEEN_MS)
+    }
+
+    private val sit = Runnable {
         out = false
         WorkingTab.lend(false)
         // The tab draws its face in this frame, so his goes in the next.
