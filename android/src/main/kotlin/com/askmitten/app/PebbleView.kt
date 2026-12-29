@@ -8,11 +8,13 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
+import android.view.animation.AnimationUtils
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-class PebbleView(ctx: Context) : View(ctx) {
+// pose: how he is drawn out of his tab, where Pointer moves him; without one he fills the view and has no point.
+class PebbleView(ctx: Context, private val pose: Pose? = null) : View(ctx) {
     enum class Mood { IDLE, LISTENING, WORKING, ASKING, HAPPY, SORRY }
 
     // The working dot circles over whatever is behind Mitten; on Home's night sky it has to be light in either theme.
@@ -44,14 +46,9 @@ class PebbleView(ctx: Context) : View(ctx) {
     private val tick = Runnable { invalidate() }
     private val oval = RectF()
     private val shape = Path()
-    private val body = Path().apply {
-        moveTo(60f, 14f)
-        cubicTo(92f, 14f, 106f, 32f, 106f, 62f)
-        cubicTo(106f, 92f, 90f, 106f, 60f, 106f)
-        cubicTo(30f, 106f, 14f, 92f, 14f, 62f)
-        cubicTo(14f, 32f, 28f, 14f, 60f, 14f)
-        close()
-    }
+    private val outline = Outline()
+    private val white = Look.dp(ctx, Border.strong).toFloat()
+    private val back = Look.dp(ctx, Space.s4).toFloat()
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -102,7 +99,7 @@ class PebbleView(ctx: Context) : View(ctx) {
         val t = if (moving) (SystemClock.uptimeMillis() - start) / 1000f else 0f
         shown = if (moving) shown + (level - shown) * 0.25f else level
         // Everything is drawn on the 120-unit grid of the Pebble artwork, then scaled to the view.
-        val s = min(width, height) / 120f
+        val s = pose?.size ?: (min(width, height) / 120f)
         c.save()
         c.translate((width - 120f * s) / 2f, (height - 120f * s) / 2f)
         c.scale(s, s)
@@ -122,14 +119,16 @@ class PebbleView(ctx: Context) : View(ctx) {
         }
 
         entering(c)
-        val bob = if (mood == Mood.IDLE || mood == Mood.HAPPY) 2.5f * sin(t * 2.4f) else 0f
+        val bob = if (pose == null && (mood == Mood.IDLE || mood == Mood.HAPPY)) 2.5f * sin(t * 2.4f) else 0f
         c.translate(0f, bob)
         if (mood == Mood.ASKING) {
             // A puzzled head tilt reads as "not sure, can you help?" rather than cross.
             c.rotate(-7f + 2f * sin(t * 1.6f), 60f, 60f)
         }
+        val nod = if (moving && pose != null && pose.landedAt > 0) Math.floorMod(AnimationUtils.currentAnimationTimeMillis() - pose.landedAt - Motion.loop, NOD_MS) else Motion.spring
+        if (pose != null) point(c, pose, nod)
         fill.color = Look.accent
-        c.drawPath(body, fill)
+        c.drawPath(outline.path, fill)
         fill.color = Look.cheek
         c.drawCircle(35f, 72f, 6f, fill)
         c.drawCircle(85f, 72f, 6f, fill)
@@ -177,7 +176,8 @@ class PebbleView(ctx: Context) : View(ctx) {
                 c.drawPath(shape, line)
             }
             Mood.IDLE -> {
-                eyes(c, 2f * sin(t * 0.7f), 0f, 1f, blink(t))
+                if (pose == null) eyes(c, 2f * sin(t * 0.7f), 0f, 1f, blink(t))
+                else eyes(c, 4f * pose.point * cos(pose.aim), 4f * pose.point * sin(pose.aim), 1f, blink(nod / 1000f))
                 shape.reset()
                 shape.moveTo(54f, 73f); shape.quadTo(60f, 80f, 66f, 73f)
                 c.drawPath(shape, line)
@@ -188,10 +188,25 @@ class PebbleView(ctx: Context) : View(ctx) {
         removeCallbacks(tick)
         when {
             !moving -> Unit
+            // Nothing is drawn from one nod to the next, and the animator draws him while he flies.
+            pose != null -> if (nod < Motion.spring) postInvalidateOnAnimation() else if (pose.landedAt > 0) postDelayed(tick, NOD_MS - nod)
             // Only the orbiting dot and the voice ring move fast; the idle bob and blink look the same at 25 fps.
             mood == Mood.WORKING || mood == Mood.LISTENING -> postInvalidateOnAnimation()
             else -> postDelayed(tick, SLOW_MS)
         }
+    }
+
+    // His point, his nod at what it shows, and the white edge that keeps him clear of any app's colours.
+    private fun point(c: Canvas, p: Pose, nod: Long) {
+        outline.point(p.aim, p.point)
+        if (nod < Motion.spring) {
+            val by = -back / p.size * sin(nod * Math.PI.toFloat() / Motion.spring)
+            c.translate(by * cos(p.aim), by * sin(p.aim))
+        }
+        if (p.edge <= 0f) return
+        line.color = Look.white
+        line.strokeWidth = 2 * white * p.edge / p.size
+        c.drawPath(outline.path, line)
     }
 
     // Cartoon shorthand for confusion: a chunky outlined "?" that wobbles above the head and a small sweat drop sliding down.
@@ -246,6 +261,8 @@ class PebbleView(ctx: Context) : View(ctx) {
 
     private companion object {
         const val SLOW_MS = 40L
+        // From one nod to the next, and so also from blink to blink.
+        const val NOD_MS = 4200L
         // Radians per second, so the listening wave takes one Motion.loop and the working dot one Motion.spin per turn.
         val WAVE = (2 * Math.PI * 1000 / Motion.loop).toFloat()
         val SPIN = (2 * Math.PI * 1000 / Motion.spin).toFloat()

@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
@@ -132,19 +131,6 @@ class Highlight(private val svc: MittenService, private val say: String, private
                 last = now
             }
         }
-    }
-
-    // Android 12+ blocks touches that pass through another app's overlay unless it is a trusted type, which an accessibility
-    // overlay is; as any other type the sheet would stop the tap it asks for.
-    private fun params(name: String, size: Int, flags: Int) = WindowManager.LayoutParams(
-        size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or flags,
-        PixelFormat.TRANSLUCENT,
-    ).apply {
-        title = name
-        if (android.os.Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        if (android.os.Build.VERSION.SDK_INT >= 30) fitInsetsTypes = 0
     }
 
     // Puts the shield where the words were last drawn, and lets every touch through while there are none.

@@ -96,6 +96,18 @@ class WorkingTab(private val svc: MittenService) {
             current?.let { it.main.post { it.show() } }
         }
 
+        // True while Mitten is out of his tab, pointing at something: the tab keeps his place, and a tap on it stops him.
+        @Volatile
+        private var lent = false
+
+        // Both for the main thread. lend reads no window list, since a flight's frames depend on it.
+        fun lend(on: Boolean) {
+            lent = on
+            current?.run { tab?.render(state, Look.wanted(svc), sendingFrom) }
+        }
+
+        fun home(): Place? = current?.home()
+
         // The tab is drawn into a screenshot like any window, so it is hidden, and the frame without it shown, before one is taken.
         fun <T> unseen(shot: () -> T): T {
             val t = current ?: return shot()
@@ -357,6 +369,15 @@ class WorkingTab(private val svc: MittenService) {
         p.y = y
     }
 
+    // His face in the tab, or with no tab a tab's width past the edge it would be at.
+    private fun home(): Place {
+        val t = tab ?: Tab(svc)
+        val p = lp ?: WindowManager.LayoutParams().also { place(t, it) }
+        val face = t.pebble.layoutParams as FrameLayout.LayoutParams
+        val past = if (tab != null) 0 else if (t.right) t.w else -t.w
+        return Place(p.x + past + face.leftMargin + face.width / 2f, p.y + face.topMargin + face.height / 2f, face.width / Outline.GRID)
+    }
+
     private fun drag(x: Int, y: Int) {
         val t = tab ?: return
         val p = lp ?: return
@@ -414,12 +435,15 @@ class WorkingTab(private val svc: MittenService) {
     }
 
     private fun tapped(shown: State) {
+        if (lent) return Agent.stop(svc)
         if (shown == State.STOPPED) return
         runCatching { svc.startActivity(Intent(svc, AskActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 
     private inner class Tab(ctx: Context) : FrameLayout(ctx) {
         val pebble = PebbleView(ctx)
+        private val cross = Cross(ctx)
+        private var away = false
         var right = true
         var dragging = false
         var w = 0
@@ -448,6 +472,7 @@ class WorkingTab(private val svc: MittenService) {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
             accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
             isClickable = true
+            addView(cross)
             addView(pebble)
         }
 
@@ -461,6 +486,7 @@ class WorkingTab(private val svc: MittenService) {
                 leftMargin = (if (right) m else 0) + (s - face) / 2
                 topMargin = m + (s - face) / 2
             }
+            cross.layoutParams = LayoutParams(pebble.layoutParams as LayoutParams)
         }
 
         fun render(state: State, dark: Boolean, from: Long) {
@@ -476,7 +502,13 @@ class WorkingTab(private val svc: MittenService) {
                 State.SENDING, State.STOPPED -> PebbleView.Mood.IDLE
             }
             pebble.orbit = tone("ink")
-            contentDescription = when (state) {
+            cross.ink(tone("ink"))
+            if (away != lent) {
+                away = lent
+                pebble.visibility = if (away) INVISIBLE else VISIBLE
+                cross.show(away)
+            }
+            contentDescription = if (away) "stop mitten." else when (state) {
                 State.WORKING -> "mitten, on it."
                 State.ASKING -> "mitten needs you."
                 State.SENDING -> "sending to ${Agent.sending?.first.orEmpty()}."
@@ -570,7 +602,7 @@ class WorkingTab(private val svc: MittenService) {
                 info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
                 return
             }
-            info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "open"))
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, if (away) "stop" else "open"))
         }
     }
 }
