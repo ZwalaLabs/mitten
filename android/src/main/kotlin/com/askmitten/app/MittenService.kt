@@ -185,15 +185,16 @@ class MittenService : AccessibilityService() {
         private const val LEFT_MS = 600L
         private const val LEFT_MAX_MS = 3_000L
         private const val TYPED_MS = 4_000L
+        // How long after a touch he points again. Taps that counted were heard up to 650 ms after it.
+        private const val BACK_MS = 700L
         // How often a highlight looks for its words while the page the last tap opened comes up.
         private const val LEAD_MS = 100L
         private const val STILL_MS = 900L
-        private const val TICK_MS = 250L
         private const val SECRET_SCREEN = "error: Mitten never points on a password or payment screen; say in words what the user does there, and use no --at"
         private const val MAX_PASSED = 80
         // A line that changes by itself, such as a countdown, hides that a page has stood still at its end.
         private const val PASS_MS = 20_000L
-        // How long an answer stays where it points, and about what fits beside it in two lines at the largest text size.
+        // How long an answer stays where it points, and about what fits beside it in four lines.
         private const val ANSWER_MS = 8_000
         private const val MAX_POINT = 60
         private const val POLL_MS = 250L
@@ -1250,7 +1251,7 @@ class MittenService : AccessibilityService() {
 
     // The run waits with the screen as it is while the user does a step only they may do, then goes on from the screen they
     // left. With no answer it ends as the hand-back did before there was a wait: "Your turn: …" with the app to reopen.
-    // sel, or on when Mitten found it itself: what on the screen the step is a tap on, boxed while the run waits (`phone highlight`).
+    // sel, or on when Mitten found it itself: what on the screen the step is a tap on, pointed at while the run waits (`phone highlight`).
     // done: the step shows by itself, so the run goes on without Continue.
     // late: what is left to do once the run no longer waits, where that isn't the step itself.
     // next: another highlight comes right after a tap on this one, so the screen between them isn't read.
@@ -1266,7 +1267,7 @@ class MittenService : AccessibilityService() {
                 val led = ledOn?.let { SystemClock.uptimeMillis() - it.second < TARGET_WAIT_MS } == true
                 val i = pointable(sel).let { it as? Int ?: return "$it" }
                 if (step.isEmpty()) step = texts[i].let { if (it.isEmpty()) "tap here" else "tap \u201c${clip(Agent.mask(it), MAX_CALLEE)}\u201d" }
-                aim = Aim(nodes[i], hold, led = led)
+                aim = Aim(nodes[i], hold, led = led, leads = next)
             }
         }
         if (on != null) aim = Aim(on)
@@ -1329,7 +1330,8 @@ class MittenService : AccessibilityService() {
     // The run says so, since WhatsApp's microphone reports neither a tap nor a long press as something it takes.
     // answer: it points at what answers the user, so nothing is waited for: it leaves at a touch anywhere, or with its target.
     // led: found while the page a tap opened was still coming up, so it may have been on the page that was leaving.
-    private inner class Aim(@Volatile private var n: AccessibilityNodeInfo, private val hold: Boolean = false, val answer: Boolean = false, private val led: Boolean = false) {
+    // leads: another highlight comes right after this one.
+    private inner class Aim(@Volatile private var n: AccessibilityNodeInfo, private val hold: Boolean = false, val answer: Boolean = false, private val led: Boolean = false, private val leads: Boolean = false) {
         private var held = false
         private var home: Rect? = null
         // Typed in: the step is over once they pause, since nothing tells when a word is finished.
@@ -1344,7 +1346,7 @@ class MittenService : AccessibilityService() {
         private val byRow = row(n)?.let { r -> Rect().also { r.getBoundsInScreen(it) }.height() < realMetrics().heightPixels * 3 / 4 } == true
         private val mark = mark(n)
         private val lists = up(n).filter { it.isScrollable }
-        // Nothing tells it from another row, or a list may hand its view to one, so a scroll ends the box for good.
+        // Nothing tells it from another row, or a list may hand its view to one, so a scroll ends the pointing for good.
         private val loose = lists.isNotEmpty() && (!byRow && lists.first().collectionInfo != null || alike(windowRoot(n)).size > 1)
         private val keys = keyboardShown()
         private var lost = false
@@ -1369,7 +1371,7 @@ class MittenService : AccessibilityService() {
             private set
 
         fun show(step: String) {
-            box = Highlight(this@MittenService, step, answer, { if (answer) leave() else touchedAt = it }) {
+            box = Highlight(this@MittenService, step, answer, leads, if (typing || hold) TYPED_MS else BACK_MS, { if (answer) leave() else touchedAt = it }, ::around) {
                 now().also { if (answer) { if (gone && missed) leave() } else if (gone) left() else unsure() }
             }.also { it.start() }
         }
@@ -1428,14 +1430,27 @@ class MittenService : AccessibilityService() {
             if (at.windowId != n.windowId) return null.also { gone = at.packageName == n.packageName }
             // Some apps lay out boxes that a hit test misses; those are trusted until it has found the target once.
             if (generateSequence(at) { it.parent }.any { it == n }) hit = true else if (hit) return null.also { gone = true }
-            val dm = realMetrics()
-            val menu = windows.firstOrNull { it.id == n.windowId }?.let { w -> Rect().also { w.getBoundsInScreen(it) } }?.takeIf { it.width() < dm.widthPixels && it.height() < dm.heightPixels }
             if (hold) {
                 if (home == null) home = r
                 if (r != home && pressed()) held = true
                 if (held && r == home) done("held and let go", Agent.HELD)
             }
-            return Highlight.Aimed(r, menu, keyboardTop()?.first?.takeIf { it >= r.bottom })
+            // They are at it, so nothing flies out over what they say or type.
+            if (held || typing && text != first) return null
+            return Highlight.Aimed(box(r), keyboardTop()?.first?.takeIf { it >= r.bottom })
+        }
+
+        private fun box(r: Rect) = Keys.Box(r.left, r.top, r.right, r.bottom)
+
+        // From bounds alone: the target's own parts, and whatever has words in its window or in one of an app's over that.
+        private fun around(): Highlight.Around {
+            fun parts(root: AccessibilityNodeInfo?) = root?.let(::flatten).orEmpty().filter { it.isVisibleToUser }.map { p ->
+                Stand.Part(box(Rect().also { p.getBoundsInScreen(it) }), !p.text.isNullOrBlank() || !p.contentDescription.isNullOrBlank(), p.childCount == 0)
+            }
+            val ws = windows
+            val own = ws.firstOrNull { it.id == n.windowId }?.layer ?: Int.MAX_VALUE
+            val over = ws.filter { it.layer > own && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.map { it.root }
+            return Highlight.Around(parts(n), (over + windowRoot(n)).flatMap(::parts).filter { it.words && it.leaf }.map { it.at })
         }
 
         private fun again(): AccessibilityNodeInfo? {
@@ -1465,7 +1480,7 @@ class MittenService : AccessibilityService() {
 
         private fun pressed() = SystemClock.uptimeMillis() - touchedAt in LEFT_MS..LEFT_MAX_MS && keyboardShown() == keys
 
-        // An app that tells of no tap, as on many switches, would leave them with nothing but the box. While they hold something
+        // An app that tells of no tap, as on many switches, would leave them with nothing but Mitten pointing. While they hold something
         // a notification would only talk into what they record.
         private fun unsure() {
             if (!hold && !typing && touchedAt > 0 && scrolledAt < touchedAt && SystemClock.uptimeMillis() - touchedAt > LEFT_MAX_MS) ask()
@@ -1506,8 +1521,7 @@ class MittenService : AccessibilityService() {
             val late = SystemClock.uptimeMillis() - touchedAt
             Log.i("mitten", "highlight: $why, heard $late ms after the touch")
             aim = null
-            // A tap heard late would tick over the page it opened; a switch that turned is still there.
-            box?.end(ticked = how == Agent.HELD || how == Agent.TAPPED && (turnedAt >= touchedAt || late < TICK_MS))
+            box?.end(heard = how != Agent.LEFT)
             actedAt = maxOf(touchedAt, SystemClock.uptimeMillis() - LEFT_MAX_MS)
             if (byItself) Agent.carryOn(how)
         }

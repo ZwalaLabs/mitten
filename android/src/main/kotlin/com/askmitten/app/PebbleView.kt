@@ -10,7 +10,6 @@ import android.os.SystemClock
 import android.view.View
 import android.view.animation.AnimationUtils
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -24,14 +23,6 @@ class PebbleView(ctx: Context, private val pose: Pose? = null) : View(ctx) {
     var mood = Mood.IDLE
         set(v) {
             if (field != v && entrances) arrive(v)
-            field = v
-            invalidate()
-        }
-
-    // Which way a working Mitten looks while something is pointed at; then he holds still, as the eye should go there.
-    var gaze: Pair<Float, Float>? = null
-        set(v) {
-            if (field == v) return
             field = v
             invalidate()
         }
@@ -127,7 +118,7 @@ class PebbleView(ctx: Context, private val pose: Pose? = null) : View(ctx) {
                 c.drawCircle(60f, 60f, 50f + 10f * shown + 2f * sin(t * WAVE), fill)
                 fill.alpha = 255
             }
-            Mood.WORKING -> if (gaze == null) {
+            Mood.WORKING -> {
                 fill.color = orbit ?: Look.ink
                 c.drawCircle(60f + 54f * cos(t * SPIN), 60f + 54f * sin(t * SPIN), 4f, fill)
             }
@@ -177,8 +168,7 @@ class PebbleView(ctx: Context, private val pose: Pose? = null) : View(ctx) {
                 c.drawOval(oval, fill)
             }
             Mood.WORKING -> {
-                val (x, y) = gaze?.let { (x, y) -> hypot(x, y).coerceAtLeast(1f).let { x / it to y / it } } ?: (cos(t * 2.3f) to sin(t * 1.7f))
-                eyes(c, 5f * x, 3f * y, 1f, blink(t))
+                eyes(c, 5f * cos(t * 2.3f), 3f * sin(t * 1.7f), 1f, blink(t))
                 shape.reset()
                 shape.moveTo(54f, 76f); shape.lineTo(66f, 76f)
                 c.drawPath(shape, line)
@@ -208,7 +198,7 @@ class PebbleView(ctx: Context, private val pose: Pose? = null) : View(ctx) {
             // Nothing is drawn from one nod to the next, and the animator draws him while he flies.
             pose != null -> if (nod < Motion.spring) postInvalidateOnAnimation() else if (pose.landedAt > 0) postDelayed(tick, NOD_MS - nod)
             // Only the orbiting dot and the voice ring move fast; the idle bob and blink look the same at 25 fps.
-            mood == Mood.WORKING && gaze == null || mood == Mood.LISTENING -> postOnAnimation(tick)
+            mood == Mood.WORKING || mood == Mood.LISTENING -> postOnAnimation(tick)
             else -> postDelayed(tick, SLOW_MS)
         }
     }
