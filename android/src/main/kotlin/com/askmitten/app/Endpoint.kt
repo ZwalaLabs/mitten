@@ -44,20 +44,20 @@ object Endpoint {
 
     // What the proxy records with each turn: who started the run, which turn it is (0 for a rule's condition check), the app
     // version and, in a run, when the commands before it ran, as "started-ended" in milliseconds before now: the phone's
-    // clock may be wrong. With "share usage stats" off, it asks the proxy to keep no record of the call at all.
-    fun tag(c: HttpURLConnection, ep: Config, source: RunSource, turn: Int, steps: List<AgentLoop.Step>? = null) {
+    // clock may be wrong. With "share usage stats" off, traced false, or a client's page read in this run, it asks the proxy to keep no record of the call at all.
+    fun tag(c: HttpURLConnection, ep: Config, source: RunSource, turn: Int, steps: List<AgentLoop.Step>? = null, traced: Boolean = true) {
         if (!ep.ours) return
         c.setRequestProperty("X-Mitten-Source", source.name.lowercase())
         c.setRequestProperty("X-Mitten-Turn", turn.toString())
         c.setRequestProperty("X-Mitten-Version", BuildConfig.VERSION_NAME)
-        if (!Analytics.shared) c.setRequestProperty("X-Mitten-Trace", "off")
+        if (!traced || !Analytics.shared || AgentLoop.untraced()) c.setRequestProperty("X-Mitten-Trace", "off")
         val now = SystemClock.elapsedRealtime()
         steps?.let { l -> c.setRequestProperty("X-Mitten-Steps", l.take(MAX_STEPS).joinToString(",") { "${now - it.from}-${now - it.to}" }.ifEmpty { "none" }) }
     }
 
     // Tells the proxy a run is over, so its record holds the whole run. The commands no turn reported go without their
     // results: what the model never saw doesn't leave the phone for this.
-    fun ended(ctx: Context, session: String, source: RunSource, task: String, answer: String?, startedAt: Long, e: AgentLoop.Ending, why: String?, steps: List<AgentLoop.Step>) {
+    fun ended(ctx: Context, session: String, source: RunSource, task: String, answer: String?, startedAt: Long, e: AgentLoop.Ending, why: String?, steps: List<AgentLoop.Step>, traced: Boolean) {
         val ep = load(ctx)
         if (!ep.proxy) return
         val bearer = line(ctx, TOKEN_FILE) ?: return
@@ -75,7 +75,7 @@ object Endpoint {
                 c.setRequestProperty("Content-Type", "application/json")
                 c.setRequestProperty("Accept-Encoding", "identity")
                 c.setRequestProperty("Authorization", "Bearer $bearer")
-                tag(c, ep, source, 0)
+                tag(c, ep, source, 0, traced = traced)
                 val now = SystemClock.elapsedRealtime()
                 val body = JSONObject()
                     .put("session_id", session)
@@ -158,17 +158,23 @@ object Endpoint {
     fun http(code: Int, body: String): Http {
         val e = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
         fun str(k: String) = e?.takeIf { it.has(k) && !it.isNull(k) }?.optString(k)?.takeIf { it.isNotEmpty() }
-        return Http(code, str("code"), str("message") ?: body, str("resets_at")?.let { runCatching { Instant.parse(it) }.getOrNull() })
+        return Http(code, str("limit") ?: str("code"), str("message") ?: body, str("resets_at")?.let { runCatching { Instant.parse(it) }.getOrNull() })
     }
 
-    // The proxy's spending limits; neither is worth retrying before the reset.
-    fun limited(e: Http) = e.code == 429 && (e.kind == "daily_limit" || e.kind == "global_limit")
+    // The proxy's spending limits; none is worth retrying before the reset.
+    fun limited(e: Http) = e.code == 429 && e.kind?.endsWith("_limit") == true
 
     // What the user reads when a limit stops a task, with the reset in the phone's own time.
-    fun limitText(e: Http, zone: ZoneId, clock: (LocalTime) -> String): String {
+    fun limitText(e: Http, zone: ZoneId, can: String = "take new tasks", clock: (LocalTime) -> String): String {
         val at = e.resetsAt?.let { clock(it.atZone(zone).toLocalTime()) } ?: "midnight UTC"
-        return if (e.kind == "global_limit") "Mitten's free AI has reached its limit for everyone today. It's back at $at."
-        else "You've used today's free allowance. I can take new tasks again at $at."
+        return when (e.kind) {
+            "global_limit" -> "Mitten's free AI has reached its limit for everyone today. It's back at $at."
+            "network_limit" -> "Your internet connection has used its free allowance for today; many people can share one. It's back at $at, and another network may work now."
+            "calls_limit" -> "I've written out as many calls as I can for everyone today. I can $can again at $at."
+            "your_calls_limit" -> "I've written out as many of your calls as I can today. I can $can again at $at."
+            "network_calls_limit" -> "I've written out as many calls as I can today for your internet connection; many people can share one. I can $can again at $at, and another network may work now."
+            else -> "You've used today's free allowance. I can $can again at $at."
+        }
     }
 
     // `phone search`, answered by the proxy: a few web results read by the model, in one call. True with the answer, false
@@ -220,6 +226,33 @@ object Endpoint {
         } catch (e: org.json.JSONException) {
             Seen("error: the screenshot reader sent a broken answer; $fallback", failed = true)
         }
+    }
+
+    const val OFFLINE = "i couldn't send this call. check the internet connection and try again."
+    const val CALL_FAILED = "writing out this call didn't work. try again in a few minutes."
+
+    // A recorded call as CallAudio converts it, written out by the proxy: its answer, or null and what to tell the user.
+    fun transcribe(ctx: Context, sound: ByteArray, terms: List<String>): Pair<JSONObject?, String> {
+        val audio = android.util.Base64.encodeToString(sound, android.util.Base64.NO_WRAP)
+        val t0 = SystemClock.elapsedRealtime()
+        // The proxy itself gives up after 75 seconds.
+        val (code, text) = ask(ctx, "transcribe", JSONObject().put("audio", audio).put("format", "ogg").put("terms", JSONArray(terms)), 90_000)
+            ?: return null to "writing out calls needs Mitten's server, which this setup doesn't use."
+        Log.i(AgentLoop.TAG, "transcribe · ${sound.size / 1024} KB · HTTP $code · ${SystemClock.elapsedRealtime() - t0} ms")
+        if (code == 0) return null to OFFLINE
+        // A server from before calls answers 404 for the route.
+        if (code == 404) return null to "writing out calls isn't available yet."
+        if (code !in 200..299) {
+            val e = http(code, text)
+            if (!limited(e)) return null to CALL_FAILED
+            val why = limitText(e, ZoneId.systemDefault(), "write out calls") { Wording.clockText(ctx, it) }.lowercase()
+            // The next call may come in on another network, which has its own allowance.
+            if (e.kind?.startsWith("network_") == true) return null to why
+            e.resetsAt?.let { Prefs.setCallsBackAt(ctx, it.toEpochMilli()) }
+            return null to "$why until then i won't pick up new calls by myself."
+        }
+        return runCatching { JSONObject(text).also { it.getJSONArray("segments") } }.getOrNull()?.let { it to "" }
+            ?: (null to CALL_FAILED)
     }
 
     // POSTs JSON to one of the proxy's own routes with this install's token, renewing it once on a 401. Null when this setup
@@ -304,20 +337,22 @@ object Endpoint {
 
     // The same short request, for a check that answers in a few words.
     // whole: an answer cut off at maxTokens throws, so a name cut short never counts as one.
-    fun said(ctx: Context, prompt: List<String>, maxTokens: Int = 5, source: RunSource = RunSource.RULE, whole: Boolean = false, what: String = "rule check", deadlineMs: Int? = null, owned: Boolean = true): String {
+    // traced: false for a client's own words, which the proxy must never keep, whatever "share usage stats" says.
+    // model: the only one whose answer counts. A proxy from before it was allowed runs its own, which gets more wrong with a prompt made for this one.
+    fun said(ctx: Context, prompt: List<String>, maxTokens: Int = 5, source: RunSource = RunSource.RULE, whole: Boolean = false, what: String = "rule check", deadlineMs: Int? = null, owned: Boolean = true, traced: Boolean = true, model: String? = null): String {
         val ep = load(ctx)
-        val body = Chat.verdict(prompt, ep.model, maxTokens).toString().toByteArray()
+        val body = Chat.verdict(prompt, model ?: ep.model, maxTokens).toString().toByteArray()
         // The check runs while the screen may be off; a short wake lock keeps the phone from dozing mid-request.
         val lock = ctx.getSystemService(android.os.PowerManager::class.java)
-            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:rule-check").apply { acquire(40_000L) }
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:rule-check").apply { acquire(maxOf(40_000L, deadlineMs?.toLong() ?: 0)) }
         try {
             val bearer = ep.bearer ?: token(ctx, ep)
             return try {
-                ask(ctx, ep, bearer, body, source, whole, what, deadlineMs, owned)
+                ask(ctx, ep, bearer, body, source, whole, what, deadlineMs, owned, traced, model)
             } catch (e: Http) {
                 if (e.code != 401 || !ep.proxy || ep.bearer != null) throw e
                 Log.w(AgentLoop.TAG, "$what: the proxy refused this install's token; getting a new one")
-                ask(ctx, ep, renew(ctx, ep, bearer), body, source, whole, what, deadlineMs, owned)
+                ask(ctx, ep, renew(ctx, ep, bearer), body, source, whole, what, deadlineMs, owned, traced, model)
             }
         } finally {
             if (lock.isHeld) lock.release()
@@ -326,7 +361,7 @@ object Endpoint {
 
     // Opened like a model turn and not disconnected after a whole answer, so it reuses the warmed connection: a new
     // connection on a lossy link took this check 5–8 s while the proxy answered it in 0.3 s.
-    private fun ask(ctx: Context, ep: Config, bearer: String, body: ByteArray, source: RunSource, whole: Boolean, what: String, deadlineMs: Int? = null, owned: Boolean = true): String {
+    private fun ask(ctx: Context, ep: Config, bearer: String, body: ByteArray, source: RunSource, whole: Boolean, what: String, deadlineMs: Int?, owned: Boolean, traced: Boolean, model: String?): String {
         val t0 = SystemClock.elapsedRealtime()
         val owner = if (owned) AgentLoop.owner() else null
         val c = open(ctx, "${ep.base}/chat/completions")
@@ -347,7 +382,7 @@ object Endpoint {
             c.setRequestProperty("Accept-Encoding", "identity")
             c.setRequestProperty("X-Title", "Mitten")
             c.setRequestProperty("Authorization", "Bearer $bearer")
-            tag(c, ep, source, 0)
+            tag(c, ep, source, 0, traced = traced)
             c.connect()
             val connected = SystemClock.elapsedRealtime() - t0
             c.outputStream.use { it.write(body) }
@@ -371,6 +406,7 @@ object Endpoint {
             Log.i(AgentLoop.TAG, "$what · ${r.model ?: "?"} · ${r.provider ?: "?"} · connect $connected ms, all ${SystemClock.elapsedRealtime() - t0} ms · ${u?.prompt ?: "?"} in, ${u?.completion ?: "?"} out" +
                 (u?.cost?.let { " · $" + "%.6f".format(java.util.Locale.ROOT, it) } ?: "") + " · said " + r.text.trim().lowercase().let { if (it.startsWith("yes")) "yes" else if (it.startsWith("no")) "no" else "other" } +
                 if (r.finish == "length") ", cut off" else "")
+            if (model != null && r.model?.startsWith(model) != true) throw IOException("another model answered")
             if (whole && r.finish == "length") throw IOException("the check's answer was cut off")
             return r.text
         } finally {

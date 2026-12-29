@@ -73,6 +73,7 @@ TAGS = {
     "onmyown": "rules, routines and one-time tasks that run without the user",
     "memory": "things Mitten is told to remember",
     "media": "playing, pausing and skipping videos and music",
+    "clients": "questions answered from Mitten's own pages about clients",
     "speech": "answers and messages read aloud, and the sheet's chimes",
 }
 ZEN = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}
@@ -562,6 +563,8 @@ class Fixtures:
         # A case's compaction calls get the fixed summary below instead of the real model's.
         self.fixed_summary = False
         self.device = None
+        # Which requests asked the proxy to keep no record, in order: "turn on", "turn off", "end off".
+        self.records = []
         log, fix = self.paths, self
 
         class Handler(http.server.SimpleHTTPRequestHandler):
@@ -602,6 +605,8 @@ class Fixtures:
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 body = json.loads(raw or b"{}")
                 agent = "phone" in [t.get("function", {}).get("name") for t in body.get("tools") or []]
+                if agent or self.path.endswith("/runs/end"):
+                    fix.records.append(f"{'turn' if agent else 'end'} {self.headers.get('X-Mitten-Trace') or 'on'}")
                 own = (self.headers.get("X-Mitten-Source") or "user").lower() == "user"
                 plan = fix.plan if own or not fix.unattended else fix.unattended
                 first = ((body.get("messages") or [{}])[0].get("content") or "")
@@ -783,6 +788,8 @@ class Case:
         self.injected = set()
         # Settings a case's steps changed, with the value each had first.
         self.touched = {}
+        # clients.json as it was before a case put its own people there.
+        self.clients = []
 
     def say(self, *a):
         print(f"  [{self.c['id']}]", *a, flush=True)
@@ -850,9 +857,34 @@ class Case:
         p = subprocess.run(["adb", "-s", d.serial, "shell", f"run-as {PKG} sh -c 'cat > shared_prefs/mitten.xml'"], input=xml, text=True, capture_output=True, timeout=60)
         if p.returncode != 0:
             raise EnvError(f"writing Mitten's prefs failed: {p.stderr.strip()[:200]}")
-        d.adb("exec-out", f"run-as {PKG} sh -c 'kill -9 $(pidof {PKG})'")
+        self.restart()
+
+    def restart(self):
+        self.d.adb("exec-out", f"run-as {PKG} sh -c 'kill -9 $(pidof {PKG})'")
         time.sleep(3)
         self.wait_bound()
+
+    def set_clients(self, people):
+        """Gives Mitten these invented people as its client pages, as reading their chats would have left them; it reads the file only as it starts."""
+        now = self.d.now_ms()
+        def note(n):
+            line = {"at": now - int(n["days"] * 86_400_000), "mine": n.get("mine", False), "text": n["said"]}
+            return {"kind": n["kind"], "what": n["what"], "quote": n["said"], "line": line}
+        out = []
+        for i, p in enumerate(people):
+            upto = now - int(p["days"] * 86_400_000)
+            out.append({"id": f"eval{i}", "name": p["name"], "number": "", "upTo": upto, "theirs": upto, "stale": p.get("stale", False),
+                        "notes": sorted((note(n) for n in p["notes"] if not n.get("done")), key=lambda n: -n["line"]["at"]),
+                        "settled": [{**note(n), "done": True, "beside": []} for n in p["notes"] if n.get("done")]})
+        self.d.write("clients.json", json.dumps(out))
+        self.restart()
+
+    def restore_clients(self):
+        if self.clients[0] is None:
+            self.d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/clients.json")
+        else:
+            self.d.write("clients.json", self.clients[0])
+        self.restart()
 
     def revoke_grants(self):
         d = self.d
@@ -869,6 +901,7 @@ class Case:
         d, b = self.d, self.before
         FIX.results = []
         FIX.compactions = []
+        FIX.records = []
         FIX.fixed_summary = bool(self.auto.get("fixed_summary"))
         FIX.device = d
         # After an ANR or a system server restart Android may leave the service unbound; the sheet then only asks to be set up.
@@ -1007,6 +1040,8 @@ class Case:
             steps.append(("speak answers", lambda: self.set_pref("speak_answers", None)))
         for (ns, key), v in self.touched.items():
             steps.append((key, functools.partial(self.restore_setting, ns, key, v)))
+        if self.clients:
+            steps.append(("clients", self.restore_clients))
         # Cases grant these in their setup; every other case runs as a phone that never allowed them.
         steps.append(("contacts, calls and texts", self.revoke_grants))
         steps.append(("call offers", self.drop_offers))
@@ -1231,6 +1266,9 @@ class Case:
             now = int(time.time() * 1000) + len(items)
             items.insert(0, {"id": f"m{now}", "text": FIX.url(s["memory"]) if FIX else s["memory"], "at": now})
             d.write("memory.json", json.dumps(items))
+        elif "clients" in s:
+            self.clients = self.clients or [d.cat("clients.json")]
+            self.set_clients(s["clients"])
         elif "settings" in s:
             ns, key = s["settings"][:2]
             if (ns, key) not in self.touched:
@@ -1657,11 +1695,12 @@ class Case:
 
     def run(self):
         c = self.c
-        turns = [FIX.url(self.clocked(t)) if FIX else self.clocked(t) for t in (c["input"] if isinstance(c["input"], list) else [c["input"]])]
+        turns = [FIX.url(t) if FIX else t for t in (c["input"] if isinstance(c["input"], list) else [c["input"]])]
         t0 = time.time()
         self.user_runs = []
         self.deleted_sms = []
         for n, text in enumerate(turns, 1):
+            text = self.clocked(text)
             script = self.auto.get("script") or [None]
             if isinstance(script[0], list):
                 self.wait_idle(300)
@@ -1815,7 +1854,9 @@ class Case:
             return re.search(chk["said"], text, flags) is not None, text[:300]
         if "log" in chk:
             out = d.sh("logcat -d -v epoch -s mitten mitten-loop mitten-speak")
-            hits = [l for l in out.splitlines() if (m := re.match(r"\s*(\d+)\.\d+", l)) and int(m.group(1)) * 1000 >= self.start_ms - 1000
+            # last_run: only the last typed task's own lines, so a run that saves a task is told apart from the saved task's run.
+            start, end = (last.get("start", 0), last.get("end") or 0) if chk.get("last_run") else (self.start_ms, math.inf)
+            hits = [l for l in out.splitlines() if (m := re.match(r"\s*(\d+)\.\d+", l)) and start - 1000 <= int(m.group(1)) * 1000 <= end
                     and re.search(chk["log"], l, flags)]
             ok = len(hits) == chk["count"] if "count" in chk else len(hits) <= chk["max"] if "max" in chk else bool(hits)
             # or_tool: a phone tool answer that passes instead, such as a button the agent couldn't find.
@@ -1825,6 +1866,9 @@ class Case:
             # A scripted run's tool answers (a real model's are relayed, not kept); absent: true wants none to match.
             hits = [r[:160] for r in FIX.results if re.search(chk["tool"], r, flags)]
             return bool(hits) != bool(chk.get("absent")), hits[:2]
+        if "records" in chk:
+            got = ", ".join(FIX.records)
+            return re.fullmatch(chk["records"], got) is not None, got
         if "compaction" in chk:
             hits = [c for c in FIX.compactions if re.search(chk["compaction"], c, flags)]
             return len(hits) >= chk.get("min", 1), f"{len(hits)} of {len(FIX.compactions)} compaction calls match"

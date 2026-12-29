@@ -653,6 +653,10 @@ object Gate {
 
     val GMAIL = setOf("com.google.android.gm", "com.google.android.gm.lite")
 
+    // Mitten's own row in a share list, which hands something to Mitten and sends it to no one. All its words must be Mitten's name:
+    // the row of a person called that names their app too.
+    fun ownRow(texts: List<String>, name: String, pinned: String? = null) = texts.isNotEmpty() && texts.all { clean(it) == name || pinned != null && clean(it) == "$name. $pinned" }
+
     // Chat and SMS apps with call buttons; the phone's own SMS app is added at run time.
     val CHAT_APPS = setOf(
         "com.google.android.apps.messaging", "com.samsung.android.messaging", "com.android.mms", "com.android.messaging",

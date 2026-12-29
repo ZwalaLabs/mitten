@@ -19,7 +19,7 @@ const files = [...DOCS.map((d) => d.file), 'AGENTS.md'];
 
 const body = `# Mitten
 
-> Mitten is an open-source Android app that does the boring work on your phone. You say what you need, and it works through your apps for you by reading the screen and tapping and typing the way a person would. It runs on Android 14 and up and is in a closed alpha, so the APK is invite-only for now. Its code is under AGPL-3.0-only.
+> Mitten is an open-source Android app: a CRM that lives on your phone, for people who sell on their own. Tell it "set up Amara as a client" and it exports your WhatsApp chat with her and makes her page, with what is pending and what to follow up; you can also share the chat with it yourself. Ask it "what did I promise Amara?" and it answers from her page. It can add calls of up to 10 minutes that your phone's own dialer recorded, for clients only, and tells you each morning what is pending. It also does tasks in your apps when you ask, by reading the screen and tapping and typing the way a person would. It never replies to a client unless you ask it to or set up a rule that does. It runs on Android 14 and up and is a free alpha, with a daily limit, that anyone can download. Its code is under AGPL-3.0-only.
 
 The code lives at ${GITHUB}. To build Mitten, clone the repo and follow SETUP.md: \`scripts/setup.sh\` takes a fresh clone to a debug build on an emulator with no keys.
 
@@ -27,7 +27,7 @@ The code lives at ${GITHUB}. To build Mitten, clone the repo and follow SETUP.md
 
 - [Mitten open source](${page('oss')}): the README, setup guide and contributing guide on one page
 - [GitHub repo](${GITHUB}): source code, issues and pull requests
-- [Join the alpha](${page('download')}): the app is in a closed alpha, so ask for an invite here to get the APK
+- [Download](${page('download')}): the APK of the latest release and how to install it
 
 ## Repo docs
 

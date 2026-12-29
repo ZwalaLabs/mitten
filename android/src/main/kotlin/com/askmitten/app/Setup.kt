@@ -135,7 +135,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
     private var drawn = ""
     // Steps drawn on this screen: a step that skips itself when on still counts on "all set." once it was shown.
     private val seen = mutableSetOf<Int>()
-    private val count = c.text(Type.text14, "", Look.soft, Weight.strong)
+    private val count = c.text(Type.text16, "", Look.soft, Weight.strong)
     private val segments = c.row { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
     private val holder = c.column()
     private var block: View? = null
@@ -294,7 +294,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
 
     private fun head(mood: PebbleView.Mood, title: String, line: String) = c.column {
         addView(PebbleView(c).apply { this.mood = mood }, lp(c.dp(Space.s96), c.dp(Space.s96)) { topMargin = c.dp(Space.s24); bottomMargin = c.dp(Space.s16); marginStart = -c.dp(Space.s8) })
-        addView(c.text(Type.text30, title, Look.ink, Weight.strong).apply {
+        addView(Headline(c, title).apply {
             setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0)
             heading()
         })
@@ -310,7 +310,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
             if (on) {
                 addView(c.row {
                     addView(c.glyph(R.drawable.ic_check, Look.good), lp(c.dp(Size.iconSmall), c.dp(Size.iconSmall)) { marginEnd = c.dp(Space.s8) })
-                    addView(c.text(Type.text16, "it's on.", Look.ink, Weight.strong))
+                    addView(c.text(Type.text18, "it's on.", Look.ink, Weight.strong))
                 }, lp { topMargin = c.dp(Space.s24); marginStart = c.dp(Space.s4) })
             } else {
                 if (!restricted) step.hint?.let { addView(c.note(it)) }
@@ -363,7 +363,7 @@ class SetupScreen(app: MittenActivity) : PageScreen(app) {
             "nothing works? write to $HELP and we'll help.",
             if (!guideShown && Checks.restrictable(c)) "is the switch grey? android locks it for apps from outside the Play Store." else null,
         )
-        tips.forEach { addView(c.text(Type.text14, it, Look.soft), lp { bottomMargin = c.dp(Space.s8); marginStart = c.dp(Space.s4) }) }
+        tips.forEach { addView(c.text(Type.text16, it, Look.soft), lp { bottomMargin = c.dp(Space.s8); marginStart = c.dp(Space.s4) }) }
         if (!guideShown && Checks.restrictable(c)) addView(c.button("show me how", Btn.QUIET, small = true) {
             blocked = id
             redraw()

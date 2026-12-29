@@ -42,7 +42,7 @@ class Steps(ctx: Context) : LinearLayout(ctx) {
                 gravity = Gravity.CENTER_VERTICAL
                 addView(Dot(context, now, above = i > 0, below = !now), lp(context.dp(Space.s24), context.dp(Space.s32)) { marginEnd = context.dp(Space.s8) })
                 addView(
-                    if (now) context.text(Type.text16, s, Look.ink, Weight.strong) else context.text(Type.text14, s, Look.soft),
+                    if (now) context.text(Type.text18, s, Look.ink, Weight.strong) else context.text(Type.text16, s, Look.soft),
                     lp(0, WRAP_CONTENT, 1f),
                 )
                 maxLinesOf(this, now)

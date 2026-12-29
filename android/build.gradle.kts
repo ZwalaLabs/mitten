@@ -53,9 +53,12 @@ val localProps = Properties().apply { file("local.properties").takeIf { it.isFil
 fun setting(name: String): String? =
     (findProperty(name) as String?)?.trim()?.ifEmpty { null } ?: localProps.getProperty(name)?.trim()?.ifEmpty { null }
 
-// An empty token turns analytics off completely: the SDK is never set up and nothing is sent.
+// An empty token turns analytics off completely: the SDK is never set up and nothing is sent. scripts/release.sh asks for one, so
+// that a build people get can't go without by accident.
 fun posthogKey(name: String): String {
     val v = setting(name).orEmpty()
+    if (v.isEmpty() && findProperty("mitten.posthog.required") == name)
+        throw GradleException("$name is empty, so this build would count nothing. Put it in android/local.properties of this checkout (ALLOW_NO_POSTHOG=1 scripts/release.sh builds anyway, for testing only).")
     if (v.isNotEmpty() && !Regex("^phc_[A-Za-z0-9_-]+$").matches(v)) throw GradleException("$name must be a PostHog project token (phc_…) or empty")
     return "\"$v\""
 }
@@ -122,6 +125,9 @@ if (releaseSigning == null && gradle.startParameter.taskNames.any { it.contains(
     // Quiet level, so it shows even under -q.
     logger.quiet("mitten: $signingProblem, so the release APK is unsigned and won't install. Run scripts/make-keystore.sh once to make the key.")
 }
+
+// ClientNotesTest reads the sample's files, which Gradle otherwise doesn't see change.
+tasks.withType<Test>().configureEach { inputs.dir("src/main/assets/sample") }
 
 dependencies {
     implementation("com.posthog:posthog-android:4.3.0")

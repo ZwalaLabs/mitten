@@ -28,9 +28,9 @@ object PhoneCommand {
     // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask send`, `phone ask change`.
     private val KIND_ASKS = setOf("call", "join", "delete", "send", "change")
     private val VERBS = setOf(
-        "screen", "apps", "brief", "ping", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "back", "home", "recents",
+        "screen", "apps", "brief", "ping", "client", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "replied", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
-        "remember", "search", "look", "done", "fail", "wait", "help", "plan",
+        "remember", "search", "look", "people", "done", "fail", "wait", "highlight", "help", "plan",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
     )
@@ -162,6 +162,8 @@ object PhoneCommand {
                 if (i < 0) route("/remember", "text" to rest(2))
                 else route("/remember", "text" to (args.subList(1, i) + args.drop(i + 2)).joinToString(" "), "replace" to args.getOrNull(i + 1).orEmpty())
             }
+            "people" -> route("/people", "who" to rest(2))
+            "client" -> route("/client")
             "search" -> route("/search", "q" to rest(2))
             "look" -> route("/look", "q" to rest(2))
             "once", "every" -> {
@@ -182,6 +184,12 @@ object PhoneCommand {
                 val s = arg(2).toDoubleOrNull()?.takeIf { n == 2 && it > 0 && it <= MAX_WAIT_S }
                     ?: throw Rejected("wait needs a number of seconds up to $MAX_WAIT_S, such as `phone wait 5`, or the user's step in words, such as `phone wait \"type the code from the SMS\"`")
                 Call.Wait(s)
+            }
+            // A wait for the user's step with that element boxed, so the box can't outlive the wait.
+            "highlight" -> args.indexOf(SAY).let { i ->
+                val a = (if (i < 0) args else args.take(i) + args.drop(i + 2)).filter { it != HOLD }
+                val step = listOf("text" to (if (i < 0) a.drop(2).joinToString(" ") else args.getOrNull(i + 1).orEmpty()), "sel" to a.getOrElse(1) { "" })
+                Call.Route("/turn", if (HOLD in args) step + ("hold" to "1") else step)
             }
             else -> Call.Help()
         }
@@ -242,13 +250,14 @@ object PhoneCommand {
 
     // --say, anywhere after the verb: read the answer aloud. On a save it is the user's request, kept with the rule or schedule.
     private const val SAY = "--say"
+    private const val HOLD = "--hold"
 
     private fun said(words: List<String>) = if (SAY in words) listOf("say" to "1") else emptyList()
 
     // Without spoken answers, the --say lines go. The brief keeps one line per command; the detail lives here, where the agent
     // looks it up (`phone help once`), and in each command's own errors.
     fun help(topic: String = ""): String {
-        val all = (if (Features.SPEECH) FULL_HELP else FULL_HELP.lines().filterNot { SAY in it }.joinToString("\n")).lines()
+        val all = (if (Features.SPEECH) FULL_HELP else FULL_HELP.lines().filterNot { SAY in it && !it.startsWith("phone highlight") }.joinToString("\n")).lines()
         val t = topic.trim().removePrefix("phone ").trim().lowercase()
         if (t.isEmpty()) return all.joinToString("\n") + "\n" + SAVED_NOTE
         val out = ArrayList<String>()
@@ -325,6 +334,9 @@ phone replied sms|whatsapp "NAME" [--since HH:MM]   whether NAME wrote after the
                         the chat: yes with their words and time, no, or can't tell; --since is the time of the user's message
                         when known; texts by exact time from the phone's own store, WhatsApp from the notifications Mitten saw;
                         on can't tell, open the chat with phone chat and read it
+phone people ["NAME"]   reads you what Mitten's own page on a client says, and opens nothing: how recent it is, what is pending or to
+                        follow up, with the words behind it, what they want, prices and calls; without NAME, everyone with something
+                        pending, oldest first
 phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; the contact the user named
                         is called at once, and anyone else (a number from a screen, a name that only sounds like theirs) is checked
                         or asked about by Mitten itself, so run no phone ask first; if several contacts match, it lists them:
@@ -335,6 +347,8 @@ phone call "NAME" --app APP   a call in another app (WhatsApp, Telegram…) to a
                         for video): tap its call button; otherwise it opens the person's chat: tap its voice or video call button
 phone who "NAME"        the contact a name the user gave matches, with their numbers and the chat apps they're on; for any question about a contact
                         (WhatsApp, Telegram…, from those apps' own entries in the contacts), before picking how to reach them
+phone client            only right after you exported a chat: picks Mitten in the share list, waits until that person's page is filled, opens it
+                        for the user and says what it holds, or why there is no page
 phone tapxy X Y         tap a screen coordinate (last resort)
 phone look "question"   only when phone screen shows too little (a game, map, drawing or canvas page): a quick
                         look at a screenshot answers the question, such as phone look "where is the Start button?",
@@ -397,6 +411,10 @@ phone wait "STEP"       hand the user a step only they may do (sign in, a captch
                         5 minutes (3 in a task nobody watches) it ends as your turn. STEP is only the step, short and plain,
                         for someone who may not read well: "type the code from the SMS", "pay ₹349 by UPI"; Mitten
                         adds how to carry on, so never say continue in it. To wait for a page to load or an SMS to arrive, use phone wait N
+phone highlight T --say "STEP"   phone wait for a step that is one tap on this screen: a box and STEP point at T (a target as in phone tap)
+                        on top of the app, to show someone where to tap; it goes on by itself once they tap it, and prints
+                        continue with the new screen. STEP is a few words, what it looks like but never where it is: "tap the three dots"; T must be on the screen now;
+                        a field to type in works too, and goes on once they pause; for a press and hold add --hold, and it goes on once they let go
 phone fail "why"        end the task as not done: what went wrong and what the user can do about it
 phone done --say "answer"   end the task with this answer, all of it read aloud, when the user asked to hear it"""
 
@@ -404,5 +422,6 @@ phone done --say "answer"   end the task with this answer, all of it read aloud,
 without words relative to now: "tomorrow at 9, text Mei good luck" saves "text Mei good luck", but "every evening, check
 tomorrow's flights" keeps "tomorrow's". With no time given, use 08:00 for morning, 14:00 afternoon, 19:00 evening, 21:00 night.
 Keep the user's own limits in it: "draft", "show me", "ask me first" or "don't send" stay in their words. A task that only drafts or shows
-a message never sends it; one that should send says so: "text Mei good luck", "reply that I'm driving"."""
+a message never sends it; one that should send says so: "text Mei good luck", "reply that I'm driving".
+Saving is all you do now: apart from a name or an app the save needs, check, read and draft nothing the task asks for; its run does that at its time."""
 }

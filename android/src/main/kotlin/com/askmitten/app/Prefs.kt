@@ -31,6 +31,15 @@ object Prefs {
 
     fun setSpeakAnswers(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(SPEAK, on).apply()
 
+    private const val TWO_SIDED = "two_sided_apps"
+
+    // Chat apps seen to put the user's messages on their own side, so a screen of only the other person's reads as theirs.
+    fun twoSided(ctx: Context, pkg: String) = pkg in prefs(ctx).getStringSet(TWO_SIDED, null).orEmpty()
+
+    fun setTwoSided(ctx: Context, pkg: String) {
+        if (!twoSided(ctx, pkg)) prefs(ctx).edit().putStringSet(TWO_SIDED, prefs(ctx).getStringSet(TWO_SIDED, null).orEmpty() + pkg).apply()
+    }
+
     private const val TAB = "show_tab"
 
     fun showTab(ctx: Context) = prefs(ctx).getBoolean(TAB, true)
@@ -48,6 +57,19 @@ object Prefs {
     fun askFirst(ctx: Context) = prefs(ctx).getBoolean(ASK_FIRST, false)
 
     fun setAskFirst(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(ASK_FIRST, on).apply()
+
+    private const val TOLD_PENDING = "tell_pending_saved"
+
+    fun tellPendingSaved(ctx: Context) = prefs(ctx).getBoolean(TOLD_PENDING, false)
+
+    fun setTellPendingSaved(ctx: Context) = prefs(ctx).edit().putBoolean(TOLD_PENDING, true).apply()
+
+    private const val EXPORT_NAME = "export_name"
+
+    // What WhatsApp calls the user in a shared chat, so a chat only they have written in isn't taken for the client's.
+    fun exportName(ctx: Context) = prefs(ctx).getString(EXPORT_NAME, null)
+
+    fun setExportName(ctx: Context, name: String) = prefs(ctx).edit().putString(EXPORT_NAME, name).apply()
 
     private const val USAGE = "usage_stats"
 
@@ -105,4 +127,28 @@ object Prefs {
     @Synchronized
     fun markDeleted(ctx: Context, key: String) =
         prefs(ctx).edit().putString(DELETED, JSONArray(RunLog.addGone(deleted(ctx), key)).toString()).apply()
+
+    private const val CALLS_BACK = "calls_back_at"
+    private const val DAY_MS = 86_400_000L
+
+    // Whether the allowance ran out while writing out a call and isn't back yet. It is back within a day, so a longer wait means the phone's clock was changed.
+    fun callsPaused(ctx: Context) = prefs(ctx).getLong(CALLS_BACK, 0) - System.currentTimeMillis() in 1..DAY_MS
+
+    fun setCallsBackAt(ctx: Context, at: Long) = prefs(ctx).edit().putLong(CALLS_BACK, at).apply()
+
+    private const val VERSION_CHECKED = "version_checked_at"
+    private const val LATEST_VERSION = "latest_version"
+    private const val TOLD_VERSION = "told_version"
+
+    fun versionCheckedAt(ctx: Context) = prefs(ctx).getLong(VERSION_CHECKED, 0)
+
+    fun setVersionCheckedAt(ctx: Context, at: Long) = prefs(ctx).edit().putLong(VERSION_CHECKED, at).apply()
+
+    fun latestVersion(ctx: Context) = prefs(ctx).getString(LATEST_VERSION, "").orEmpty()
+
+    fun setLatestVersion(ctx: Context, v: String) = prefs(ctx).edit().putString(LATEST_VERSION, v).apply()
+
+    fun toldVersion(ctx: Context) = prefs(ctx).getString(TOLD_VERSION, "").orEmpty()
+
+    fun setToldVersion(ctx: Context, v: String) = prefs(ctx).edit().putString(TOLD_VERSION, v).apply()
 }

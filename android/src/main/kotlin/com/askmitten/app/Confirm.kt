@@ -1,6 +1,7 @@
 package com.askmitten.app
 
 import android.annotation.SuppressLint
+import android.content.ContextWrapper
 import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
@@ -9,12 +10,15 @@ import android.view.inputmethod.InputMethodManager
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
+import android.widget.ScrollView
 
 // The one place anything is deleted: Mitten asks, the delete sits on top and "keep it" sits where a second tap lands.
 @SuppressLint("ClickableViewAccessibility")
 class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
-    private val c = app
+    // Wrapped, it keeps the main sizes over any page, since this is a question to decide.
+    private val c = ContextWrapper(app)
     private val head = Head(c).apply { eye.mood = PebbleView.Mood.ASKING }
+    private val words = ScrollView(c).holding(head.view)
     private var action: (() -> Unit)? = null
     private var shownAt = 0L
 
@@ -42,7 +46,7 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
             topMargin = c.dp(Space.s12)
             bottomMargin = c.dp(Space.s16)
         })
-        addView(head.view)
+        addView(words, lp(weight = 1f))
         addView(yes, lp { topMargin = c.dp(Space.s24) })
         addView(slide, lp { topMargin = c.dp(Space.s24) })
         addView(keep, lp { topMargin = c.dp(Space.s12) })
@@ -55,6 +59,15 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
         visibility = View.GONE
         addView(scrim, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         addView(sheet, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        setOnApplyWindowInsetsListener { _, insets -> insets.also { edges() } }
+    }
+
+    private fun edges() {
+        // The words need his room more than he does.
+        head.eye.visibility = if (c.large() || c.low()) View.GONE else View.VISIBLE
+        // A margin, not the view's padding: the scrim still reaches under the status bar.
+        sheet.layoutParams = (sheet.layoutParams as FrameLayout.LayoutParams).apply { topMargin = app.barTop }
+        sheet.setPadding(c.dp(Space.s24), 0, c.dp(Space.s24), c.dp(Space.s24) + app.barBottom)
     }
 
     fun show(title: String, line: String, yesLabel: String, keepLabel: String = "keep it", slideToConfirm: Boolean = false, forward: Boolean = false, onYes: () -> Unit) {
@@ -80,7 +93,8 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
         keepQuiet.visibility = slide.visibility
         if (slideToConfirm) slide.arm(yesLabel)
         action = onYes
-        sheet.setPadding(c.dp(Space.s24), 0, c.dp(Space.s24), c.dp(Space.s24) + app.barBottom)
+        words.scrollTo(0, 0)
+        edges()
         view.visibility = View.VISIBLE
         app.overlay = this
         app.shade(true)
@@ -88,7 +102,7 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
         scrim.alpha = 0f
         scrim.animate().alpha(1f).setDuration(Motion.base).setInterpolator(Motion.ease())
         // Rises from just below the screen: its own height, measured before it is laid out.
-        sheet.measure(View.MeasureSpec.makeMeasureSpec(c.resources.displayMetrics.widthPixels, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+        sheet.measure(View.MeasureSpec.makeMeasureSpec(app.root.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(app.root.height - app.barTop, View.MeasureSpec.AT_MOST))
         sheet.translationY = sheet.measuredHeight.toFloat()
         // Anchored to the bottom edge, so it eases in: a spring's overshoot would lift it off the edge.
         sheet.animate().translationY(0f).setDuration(Motion.slow).setInterpolator(Motion.ease())

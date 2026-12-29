@@ -18,7 +18,7 @@ import android.service.voice.VoiceInteractionService
 
 // What Mitten needs on this phone, each read the moment it is asked. Settings lists them; Home and the sheet name the first one off.
 object Checks {
-    enum class Id { SCREEN, POWER, MIC, ENGINE, READ_NOTIFS, BACKGROUND, EXACT, NOTIFS, SHORTCUT, CONTACTS, CALLS }
+    enum class Id { SCREEN, POWER, MIC, ENGINE, READ_NOTIFS, BACKGROUND, EXACT, NOTIFS, SHORTCUT, CONTACTS, CALLS, RECORDINGS }
     enum class State { ON, OFF, UNKNOWN }
 
     class Check(
@@ -43,14 +43,14 @@ object Checks {
 
     fun all(ctx: Context): List<Check> = listOfNotNull(
         screen(ctx), power(ctx), mic(ctx), engine(ctx),
-        readNotifs(ctx), background(ctx), exact(ctx), notifs(ctx), shortcut(ctx), contacts(ctx), calls(ctx),
+        readNotifs(ctx), background(ctx), exact(ctx), notifs(ctx), shortcut(ctx), contacts(ctx), calls(ctx), recordings(ctx),
     )
 
     // The power button and the microphone are optional: Home's mic opens the sheet, and typing always works.
     // Exact timing is needed only for one-time tasks and routines, which can't be saved without it, so it is listed here.
     fun required(ctx: Context) = listOfNotNull(screen(ctx), engine(ctx), exact(ctx))
 
-    fun recommended(ctx: Context) = listOfNotNull(power(ctx), mic(ctx), readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx), contacts(ctx), calls(ctx))
+    fun recommended(ctx: Context) = listOfNotNull(power(ctx), mic(ctx), readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx), contacts(ctx), calls(ctx), recordings(ctx))
 
     fun one(ctx: Context, id: Id): Check? = when (id) {
         Id.SCREEN -> screen(ctx)
@@ -64,6 +64,7 @@ object Checks {
         Id.SHORTCUT -> shortcut(ctx)
         Id.CONTACTS -> contacts(ctx)
         Id.CALLS -> calls(ctx)
+        Id.RECORDINGS -> recordings(ctx)
     }
 
     // The first required check that is surely off; a check that can't tell doesn't count.
@@ -75,7 +76,8 @@ object Checks {
     fun problems(ctx: Context): List<Check> {
         val power = power(ctx).state == State.ON
         val rules = Rules.load(ctx).any { !it.paused }
-        val timed = Schedules.load(ctx).any { !it.paused }
+        val saved = Schedules.load(ctx).filter { !it.paused }
+        val timed = saved.isNotEmpty()
         return all(ctx).filter { ch ->
             ch.state == State.OFF && when (ch.id) {
                 Id.SCREEN, Id.ENGINE -> true
@@ -84,8 +86,8 @@ object Checks {
                 // Holding power opens the sheet already listening, which fails without the microphone.
                 Id.MIC -> power && Prefs.listenOnOpen(ctx)
                 Id.READ_NOTIFS -> rules
-                // Without it saved tasks can start late.
-                Id.EXACT -> timed
+                // Without it saved tasks can start late, which the note about what is pending can bear.
+                Id.EXACT -> saved.any { !it.note }
                 // A one-time task or routine shows its Stop button and the unlock notice as notifications.
                 Id.NOTIFS -> timed
                 // Only "Restricted": the usual battery optimisation still lets them start.
@@ -317,11 +319,31 @@ object Checks {
             fix = { a ->
                 a.confirm.show(
                     "let me place calls?",
-                    "when you ask me to call someone, i place the call myself, without the dialler. first i check the call against what you " +
-                        "asked, and ask you when it isn't clear. with “ask before acting” on, i ask you every time. for routines, one-time tasks and rules, i send you " +
-                        "a notification and call only when you press call now.",
+                    "when you ask for a call, i check it against what you asked and place it myself, without the dialler. i ask you first when it isn't " +
+                        "clear, and every time with “ask before acting” on. routines, one-time tasks and rules call only when you press call now in my notification.",
                     "continue", "not now", forward = true,
                 ) { a.ask(Manifest.permission.CALL_PHONE) }
+            },
+        )
+    }
+
+    private fun recordings(ctx: Context): Check? {
+        if (!ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) return null
+        val on = Recordings.allowed(ctx)
+        return Check(
+            Id.RECORDINGS, false, if (on) State.ON else State.OFF, "find your recorded calls",
+            if (!on) "so i can write out your calls with clients" else if (!NotifReader.connected) "turn on reading notifications too, so i know when a call ends"
+            else if (!Contacts.allowed(ctx)) "turn on your contacts too, so i know whose call it is" else "on", R.drawable.ic_phone,
+            tag = "recorded calls are off",
+            button = "turn on",
+            fix = { a ->
+                a.confirm.show(
+                    "let me find your recorded calls?",
+                    "if your phone app records a call with a client, its sound and the person's name go to the AI model when it ends, to write it out and " +
+                        "find what's pending. calls you share with me go there too. i keep the words on this phone, never open calls with anyone else and never " +
+                        "change a recording. android asks about music, audio or files: i only look for calls.",
+                    "continue", "not now", forward = true,
+                ) { a.ask(Recordings.PERMISSION) }
             },
         )
     }

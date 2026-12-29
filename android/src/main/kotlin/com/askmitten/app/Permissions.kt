@@ -111,7 +111,7 @@ class PermissionActivity : Activity() {
         val card = card(color = Look.peach).apply {
             val pad = dp(Space.s16)
             setPadding(pad, pad, pad, pad)
-            addView(text(Type.text18, line, Look.ink, Weight.strong))
+            addView(text(Type.answer(line.length), line, Look.ink, Weight.strong))
         }
         setContentView(FrameLayout(this).apply {
             addView(card, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {

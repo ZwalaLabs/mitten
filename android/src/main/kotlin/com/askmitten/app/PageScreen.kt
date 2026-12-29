@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -34,22 +35,25 @@ abstract class PageScreen(app: MittenActivity, action: View? = null) : Screen(ap
 
     init {
         val bar = c.row {
+            minimumHeight = c.dp(Space.s64)
             addView(c.round(R.drawable.ic_back, "back") { app.back() }, lp(c.dp(Size.round), c.dp(Size.round)))
             addView(c.space(), lp(0, 1, 1f))
-            action?.let { addView(it, lp(c.dp(Size.round), c.dp(Size.round))) }
+            action?.let { addView(it, lp(WRAP_CONTENT, WRAP_CONTENT)) }
         }
-        content.addView(bar, lp(h = c.dp(Space.s64)))
+        content.addView(bar, lp())
         content.addView(body)
     }
 
     fun title(name: String, line: String? = null) {
-        body.addView(c.text(Type.text30, name, Look.ink, Weight.strong).apply {
+        body.addView(Headline(c, name).apply {
+            // A client's name in Arabic would otherwise sit against the other edge.
+            gravity = Gravity.LEFT
             setPadding(c.dp(Space.s4), c.dp(Space.s8), c.dp(Space.s4), 0)
             heading()
         })
         // TalkBack reads a page's name as it arrives.
         if (Build.VERSION.SDK_INT >= 28) view.accessibilityPaneTitle = name
-        line?.let { body.addView(c.text(Type.text16, it, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }) }
+        line?.let { body.addView(c.text(c.texts.row, it, Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }) }
     }
 
     override fun inset(top: Int, bottom: Int) {

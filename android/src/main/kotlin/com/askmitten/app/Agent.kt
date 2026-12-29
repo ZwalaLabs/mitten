@@ -44,20 +44,32 @@ object Agent {
     private const val ACTION_HUSH = "com.askmitten.app.HUSH"
     private const val ACTION_DONT_READ = "com.askmitten.app.DONT_READ"
     private const val EXTRA_CALL = "com.askmitten.app.CALL"
+    private const val EXTRA_CLIENTS = "com.askmitten.app.CLIENTS"
     private const val ID_CALL_OFFER_BASE = 9100
     private const val ID_MEMORY_BASE = 6000
     private const val ID_HELD_BASE = 9200
+    private const val ID_PAGE_BASE = 9300
     private const val ID_RULE_BASE = 100
     const val ID_UNLOCK = 4
     private const val ID_LOOK = 5
     private const val ID_SENDING = 12
     private const val ID_TURN = 13
+    private const val ID_PENDING = 15
     // Long enough to finish most steps undisturbed; three reminders in a five-minute hand-off.
     private const val TURN_REMIND_MS = 90_000L
     private const val TURN_SAID_MS = 10_000L
     private const val KEYBOARD_BUSY = "heads-up: a keyboard is open"
     private const val ACTION_TURN = "com.askmitten.app.TURN"
     const val CONTINUE = "continue"
+    // They tapped what the run pointed at (`phone highlight`), so no Continue was needed.
+    const val TAPPED = "tapped"
+    // What it pointed at went away after a touch, so they likely tapped it, but no tap on it was heard.
+    const val LEFT = "left"
+    // It pointed at something to press and hold, which went away under their finger and is back.
+    const val HELD = "held"
+    // It pointed at a field, and they typed in it and paused.
+    const val TYPED = "typed"
+    val TURN_DONE = setOf(CONTINUE, TAPPED, LEFT, HELD, TYPED)
     // One notice per schedule: ids from here up are taken by missed-schedule notices.
     const val ID_MISSED = 1000
     // A saved task's last outcome when it was handed back, so a payment it left for the user doesn't read as done.
@@ -88,6 +100,9 @@ object Agent {
     // How long after a call tap the call may take to go live before the run's answer shows anyway.
     private const val LIVE_WAIT_MS = 5_000L
     const val ID_CALL = 9
+    const val ID_CALL_WRITING = 14
+    private const val ID_VERSION = 16
+    const val ID_CALL_ADDED_BASE = 9400
     private const val HALT_MS = 40_000L
     private const val SENDS_WAIT_MS = 15_000L
     private const val UNLOCK_MS = 60_000L
@@ -755,7 +770,7 @@ object Agent {
 
     // A message a task the user started left typed and unsent, so the next task they start can answer it. In memory, the last one only.
     // forWho: who the user's words asked the message for, as the reply judge read them, so a yes can't send it into someone else's chat.
-    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null)
+    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null, val untraced: Boolean = AgentLoop.untraced())
 
     private const val DRAFT_MS = 10 * 60_000L
 
@@ -1097,6 +1112,21 @@ object Agent {
     var logId: String? = null
         private set
 
+    // The clients whose pages this run made or read: its answer names them, so it goes when one of them is deleted.
+    private val about = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun about(clients: Collection<String>) = about.addAll(clients)
+
+    // Its answer holds what the pages say, so it leaves the activity log with any of them too.
+    fun readPages(ctx: Context, clients: List<String>) {
+        about(clients)
+        pagesRead = true
+        logId?.let { Runs.about(ctx, it, clients) }
+    }
+
+    @Volatile
+    private var pagesRead = false
+
     @Volatile
     var askedAt = 0L
         private set
@@ -1334,6 +1364,8 @@ object Agent {
         app = ctx
         val now = System.currentTimeMillis()
         logId = "$id-$now"
+        about.clear()
+        pagesRead = false
         val source = from ?: when {
             interactive -> RunSource.USER
             origin?.startsWith(Scheduler.ORIGIN) == true ->
@@ -1501,6 +1533,7 @@ object Agent {
         else post(
             ctx, ID_RESULT, CHANNEL_RUN, heading, result, ongoing = false,
             actions = retryAction(ctx, if (retry) again else null, ID_RESULT) + listOfNotNull(back) + hush, tap = back?.second, autoCancel = true,
+            clients = about.toSet(),
         )
         if (keep) origin?.let { o ->
             val now = SystemClock.elapsedRealtime()
@@ -1515,7 +1548,9 @@ object Agent {
         }
         val from = origin
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
-        main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, result) }
+        // A saved task keeps its last answer apart from the activity log, where a deleted page couldn't take it along.
+        val last = if (pagesRead) "" else result
+        main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, last) }
         main.post { Rules.ended(ctx, from) }
         origin = null
         MittenService.keepAwake(false)
@@ -1687,6 +1722,7 @@ object Agent {
             PendingIntent.getActivity(ctx, nid, MittenActivity.openRun(ctx, it), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
         val text = result
+        val clients = about.toSet()
         // A run about to start, or another rule's question, would take the sheet over; an open sheet shows the answer itself
         // and keeps what the user is typing.
         val why = when {
@@ -1695,7 +1731,7 @@ object Agent {
             else -> busy(ctx)
         }
         Log.i("mitten", "answer of run $id: " + (why ?: "sheet rises"))
-        post(ctx, nid, if (why == null || why == "in the open sheet") CHANNEL_RUN else CHANNEL_ANSWER, title, text, ongoing = false, actions = actions, tap = tap, autoCancel = true)
+        post(ctx, nid, if (why == null || why == "in the open sheet") CHANNEL_RUN else CHANNEL_ANSWER, title, text, ongoing = false, actions = actions, tap = tap, autoCancel = true, clients = clients)
         answerIds.remove(nid)
         answerIds.addLast(nid)
         while (answerIds.size > MAX_ANSWERS) manager(ctx).cancel(answerIds.removeFirst())
@@ -1714,7 +1750,7 @@ object Agent {
                 Log.i("mitten", "answer of run $id: the sheet didn't open, heads-up instead")
                 // Speech that ended meanwhile took its Stop with it, and an answer no longer kept its "Don't read it aloud".
                 val now = actions.filter { (it.first != HUSH || Speaker.speaking) && (it.first != DONT_READ || heldAloud.any { k -> k.nid == nid }) }
-                post(ctx, nid, CHANNEL_ANSWER, title, text, ongoing = false, actions = now, tap = tap, autoCancel = true)
+                post(ctx, nid, CHANNEL_ANSWER, title, text, ongoing = false, actions = now, tap = tap, autoCancel = true, clients = clients)
             }
         }, RISE_CHECK_MS)
     }
@@ -1918,8 +1954,10 @@ object Agent {
     }
 
     // Holds the run while the user does a step only they may do, with the screen left as it is. Returns CONTINUE once they
-    // tap Continue, or why it ended: stopped, the run ended, or no answer within timeoutSeconds.
-    fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int): String {
+    // tap Continue, or why it ended: stopped, the run ended, or no answer within timeoutSeconds. pointed: a highlight shows the
+    // step in place, so until the first reminder nothing else pops up over it, and any of TURN_DONE can come instead of CONTINUE.
+    // done: the step shows by itself, so the run goes on without Continue.
+    fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int, pointed: Boolean = false, done: (() -> Boolean)? = null): String {
         val step = Memory.maskSeen(raw, HashMap(seenCodes))
         val log: String?
         val p = synchronized(this) {
@@ -1934,18 +1972,18 @@ object Agent {
         // The step is in the app under the sheet, so the sheet makes way and Continue waits in the notification and the sheet.
         // When the notification can't pop up (notifications off, Do Not Disturb), the sheet stays up instead, as for a question.
         val alerts = alerts(ctx)
-        if (alerts) sheet?.close?.invoke() else show(ctx)
+        if (alerts || pointed) sheet?.close?.invoke() else show(ctx)
         onChange?.invoke()
         // One time for the whole hand-off, so a reminder updates its notification rather than reading as a new one.
         val posted = System.currentTimeMillis()
-        postTurn(ctx, step, p, posted)
+        postTurn(ctx, step, p, posted, done != null, quiet = pointed)
         log?.let { Runs.step(ctx, it, "your turn: ${step.take(160)}", asked = true) }
         note("waiting for you", log = false)
         lastTurnSaid = 0L
-        sayTurn(ctx)
+        sayTurn(ctx, pointed || done != null)
         val from = SystemClock.elapsedRealtime()
         val until = from + timeoutSeconds * 1000
-        var remindAt = from + TURN_REMIND_MS
+        remindAt = from + TURN_REMIND_MS
         // A keyboard the agent left open isn't the user typing.
         val keysAtStart = MittenService.keyboardShown()
         var answer: String? = null
@@ -1957,14 +1995,15 @@ object Agent {
                     halted() -> "stopped by the user"
                     !running || runId != run -> "the task has ended"
                     left <= 0 -> "no answer within $timeoutSeconds seconds"
+                    done?.invoke() == true -> CONTINUE
                     else -> p.slot.poll(minOf(left, 1000L), TimeUnit.MILLISECONDS)
                 }
                 // A heads-up is gone in seconds and the prompt is said once, so someone slow, or who can't read, is shown and told
                 // again where Continue is; never while they type, which is likely their step.
                 if (answer == null && now >= remindAt && busy(ctx).let { it == null || keysAtStart && it == KEYBOARD_BUSY }) {
                     remindAt = now + TURN_REMIND_MS
-                    if (alerts) postTurn(ctx, step, p, posted) else show(ctx)
-                    sayTurn(ctx)
+                    if (alerts) postTurn(ctx, step, p, posted, done != null) else show(ctx)
+                    sayTurn(ctx, done != null)
                 }
                 // The wait is the agent's, not a hang, so the watchdog leaves it alone.
                 beat()
@@ -1985,13 +2024,23 @@ object Agent {
         val a = answer ?: "the task has ended"
         Analytics.approval("turn", a, SystemClock.elapsedRealtime() - from)
         // Their own step is done or given up, so what was still being said about it would only talk over what comes next.
-        if (a == CONTINUE || a.startsWith("stopped")) Speaker.stop(ctx)
-        if (a == CONTINUE && synchronized(this) { running && runId == run }) {
+        val did = a in TURN_DONE
+        if (did || a.startsWith("stopped")) Speaker.stop(ctx)
+        if (did && synchronized(this) { running && runId == run }) {
             answeredAt = SystemClock.elapsedRealtime()
-            log?.let { Runs.step(ctx, it, "you tapped continue", asked = true) }
+            if (done?.invoke() != true) log?.let { Runs.step(ctx, it, when (a) { CONTINUE -> "you tapped continue"; TYPED -> "you typed"; else -> "you tapped" }, asked = true) }
             note("carrying on", log = false)
         }
         return a
+    }
+
+    @Volatile
+    private var remindAt = 0L
+
+    // They touched the screen and the run can't tell whether the step is done, so Continue is shown and said now.
+    fun remindNow() {
+        lastTurnSaid = 0L
+        remindAt = 0L
     }
 
     // Whether a notification on the question channel can pop up now.
@@ -2001,18 +2050,20 @@ object Agent {
             m.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
     }
 
-    private fun postTurn(ctx: Context, step: String, p: Pending, posted: Long) {
-        val shown = step.replaceFirstChar { it.uppercase() }
+    private fun postTurn(ctx: Context, step: String, p: Pending, posted: Long, alone: Boolean, quiet: Boolean = false) {
+        val shown = step.replaceFirstChar { it.uppercase() } + if (alone) "." else ". Then tap Continue."
         val cont = Notification.Action.Builder(null, "Continue", broadcast(ctx, ACTION_TURN, CONTINUE, ID_TURN, p.id))
             .apply { if (android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) }.build()
         val stop = Notification.Action.Builder(null, "Stop", broadcast(ctx, ACTION_STOP, null, 0)).build()
         val public = Notification.Builder(ctx, CHANNEL_ASK).setSmallIcon(R.drawable.ic_pebble_small).setColor(Look.accent)
             .setContentTitle(TURN).setContentText("Unlock to see more").setWhen(posted).addAction(cont).addAction(stop).build()
         val n = Notification.Builder(ctx, CHANNEL_ASK).setSmallIcon(R.drawable.ic_pebble_small).setColor(Look.accent)
-            .setContentTitle(TURN).setContentText("$shown. Then tap Continue.").setStyle(Notification.BigTextStyle().bigText("$shown. Then tap Continue."))
+            .setContentTitle(TURN).setContentText(shown).setStyle(Notification.BigTextStyle().bigText(shown))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public).setOngoing(true).setWhen(posted)
             .setContentIntent(PendingIntent.getActivity(ctx, ID_TURN, Intent(ctx, AskActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-            .addAction(cont).addAction(stop).build()
+            .addAction(cont).addAction(stop)
+            // Android has no "silent" flag for one notification; a group child that leaves alerting to a summary is the way.
+            .apply { if (quiet) setGroup("turn").setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY) }.build()
         manager(ctx).notify(ID_TURN, n)
     }
 
@@ -2021,7 +2072,7 @@ object Agent {
 
     // Someone who can't read hears the step; spoken only where the run's answer would be, and not twice in a row when the sheet
     // that opens for it says it too.
-    fun sayTurn(ctx: Context) {
+    fun sayTurn(ctx: Context, pointed: Boolean = false) {
         val step = turn ?: return
         val now = SystemClock.elapsedRealtime()
         if (now - lastTurnSaid < TURN_SAID_MS) return
@@ -2032,7 +2083,7 @@ object Agent {
         }
         lastTurnSaid = now
         Log.i("mitten", "your turn said aloud")
-        Speaker.say(ctx, "your turn. $step. then tap continue.")
+        Speaker.say(ctx, "your turn. $step." + if (pointed) "" else " then tap continue.")
     }
 
     // A line said beside a question Android asks, when answers are spoken.
@@ -2043,9 +2094,9 @@ object Agent {
     }
 
     // From the sheet's Continue and the notification's; only a tap well clear of the agent's own input counts.
-    fun carryOn() {
+    fun carryOn(how: String = CONTINUE) {
         if (tooSoon()) return
-        turnWait?.slot?.offer(CONTINUE)
+        turnWait?.slot?.offer(how)
     }
 
     // Never clears a newer asker's question; with none pending it still clears a leftover one.
@@ -2101,8 +2152,63 @@ object Agent {
     }
 
     // shown is what a lock screen that hides sensitive content may show instead: the title, unless it quotes the task.
-    fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title) =
-        post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown)
+    fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title, tap: PendingIntent? = null, client: String? = null) =
+        post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown, tap = tap, clients = setOfNotNull(client))
+
+    // How a shared chat went: a tap opens the client's page, or the people list when there is none. The lock screen leaves the client's name out.
+    fun pageNotice(ctx: Context, client: String?, title: String, text: String) {
+        val nid = ID_PAGE_BASE + (client?.let { 1 + (it.hashCode() and 63) } ?: 0)
+        post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, nid, OpenActivity.intent(ctx, client)), shown = if (client == null) title else "A client's page is ready", clients = setOfNotNull(client))
+    }
+
+    // False while the user has notifications off, so the version is told once they are on.
+    fun versionNotice(ctx: Context, version: String): Boolean {
+        if (!manager(ctx).areNotificationsEnabled()) return false
+        post(ctx, ID_VERSION, CHANNEL_RUN, "Mitten $version is out", "Tap to open the download page.", ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_VERSION, NewVersion.page()))
+        return true
+    }
+
+    fun pageTap(ctx: Context, nid: Int, page: Intent): PendingIntent =
+        PendingIntent.getActivity(ctx, nid, page, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    // Held by CallService while it works. In the working group, so it never pops up over what the user is doing.
+    fun workNotice(ctx: Context, title: String): Notification {
+        manager(ctx)
+        return Notification.Builder(ctx, CHANNEL_WORKING)
+            .setSmallIcon(R.drawable.ic_pebble_small)
+            .setColor(Look.accent)
+            .setContentTitle(title)
+            .setContentText("I'll tell you when it's done.")
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setGroup(GROUP_WORKING).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+            // Android otherwise holds this back for its first 10 seconds.
+            .apply { if (android.os.Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
+            .build()
+    }
+
+    // With nothing to say, an older note still in the shade goes too. The lock screen leaves the names out.
+    fun pendingNotice(ctx: Context, note: Pair<String, String>?, quiet: Boolean = false) {
+        val (title, text) = note ?: return cancel(ctx, ID_PENDING)
+        post(ctx, ID_PENDING, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_PENDING, OpenActivity.intent(ctx)), shown = "Here's what's pending", quiet = quiet)
+    }
+
+    // Their page was deleted: what names them leaves the shade. note: the morning's, without them.
+    fun dropClient(ctx: Context, client: String, note: Pair<String, String>?) {
+        synchronized(this) {
+            if (client in about && !running) {
+                result = ""
+                lastDraft = null
+            }
+        }
+        val there = manager(ctx).activeNotifications
+        there.filter { it.notification.extras.getStringArray(EXTRA_CLIENTS)?.contains(client) == true }.forEach { n ->
+            cancel(ctx, n.id)
+            heldAloud.removeIf { it.nid == n.id }
+        }
+        val old = there.firstOrNull { it.id == ID_PENDING }?.notification?.extras ?: return
+        if (listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT).map { old.getCharSequence(it)?.toString() } != listOf(note?.first, note?.second)) pendingNotice(ctx, note, quiet = true)
+    }
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)
 
@@ -2233,7 +2339,7 @@ object Agent {
     private fun post(
         ctx: Context, id: Int, channel: String, title: String, text: String,
         ongoing: Boolean, actions: List<Pair<String, PendingIntent>>, onSwipe: PendingIntent? = null, quiet: Boolean = false,
-        tap: PendingIntent? = null, shown: String = title, autoCancel: Boolean = false,
+        tap: PendingIntent? = null, shown: String = title, autoCancel: Boolean = false, clients: Set<String> = emptySet(),
     ) {
         // Tasks, answers and the notifications a rule read can be private; with "hide sensitive content" on, the lock screen shows only
         // this, with the same buttons a lock screen showing everything would show.
@@ -2263,6 +2369,7 @@ object Agent {
                 ),
             )
         onSwipe?.let { b.setDeleteIntent(it) }
+        if (clients.isNotEmpty()) b.addExtras(android.os.Bundle().apply { putStringArray(EXTRA_CLIENTS, clients.toTypedArray()) })
         for ((label, pi) in actions) b.addAction(Notification.Action.Builder(null, label, pi).build())
         manager(ctx).notify(id, b.build())
     }

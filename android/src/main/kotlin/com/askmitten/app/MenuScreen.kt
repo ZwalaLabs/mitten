@@ -33,6 +33,7 @@ class MenuScreen(app: MittenActivity) : PageScreen(app) {
             rows.addView(c.banner("${k.tag}.", fix), lp { bottomMargin = c.dp(Space.s16) })
         }
         rows.addView(c.group(listOf(
+            row(R.drawable.ic_person, "people", "what's pending, and what i know about them.") { app.push(MittenActivity.Page.PEOPLE) },
             row(R.drawable.ic_list, "activity", if (waiting) "waiting for your ok" else "what i've done lately.", waiting) { app.push(MittenActivity.Page.ACTIVITY) },
             row(R.drawable.ic_repeat, "on my own", "things i'll do without you asking.") { app.push(MittenActivity.Page.SAVED_TASKS) },
             row(R.drawable.ic_heart, "memory", "what you asked me to remember.") { app.push(MittenActivity.Page.MEMORY) },

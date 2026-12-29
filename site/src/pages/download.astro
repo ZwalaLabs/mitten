@@ -1,14 +1,58 @@
 ---
+import InstallSteps from '../components/InstallSteps.astro';
 import Notice from '../components/Notice.astro';
-import Waitlist from '../components/Waitlist.astro';
+import { renderSVG } from 'uqr';
+import { blobUrl } from '../lib/repo';
+
+const qr = renderSVG(new URL('/download/', Astro.site).href, { border: 1, pixelSize: 6 });
 ---
 
 <Notice
-  title="Download Mitten: closed alpha"
-  description="Mitten is in a small closed alpha for Android. Invites go out in small batches."
-  mood="asking"
+  title="Download Mitten for Android"
+  description="Mitten is a free alpha for Android 14 and up. Anyone can download it, no invite needed."
+  mood="happy"
 >
-  <h1><strong>Mitten is in a closed alpha.</strong> it’s invite-only, and we let people in a few at a time.</h1>
-  <p>it runs on Android 14 and up. your invite includes a download link, and the app walks you through a few switches to turn on.</p>
-  <Waitlist id="join" source="download" />
+  <h1><strong>get Mitten.</strong> it’s a free alpha for Android 14 and up, and you don’t need an invite.</h1>
+  <p>Android only. on an iPhone or a computer? open this page on your Android phone.</p>
+  <div class="get" data-get>
+    <a class="btn btn-ink" href="/dl/latest" data-cta="download_app">download the app</a>
+    <figure class="qr">
+      <div role="img" aria-label="QR code for this page" set:html={qr} />
+      <figcaption>scan with your Android phone</figcaption>
+    </figure>
+  </div>
+  <p data-soon hidden>the download opens on 3 January 2027. it will be right here.</p>
+  <section class="install" aria-labelledby="install-title">
+    <h2 id="install-title">how to install</h2>
+    <InstallSteps />
+    <p class="hint">already have Mitten? this installs over it and keeps what you saved.</p>
+    <p class="hint">want to be sure the file is ours? <a href={`${blobUrl('README.md')}#check-an-official-build`}>check its signature</a>. what i keep about you: <a href="/privacy/">privacy</a>. the alpha’s rules: <a href="/terms/">terms</a>.</p>
+  </section>
 </Notice>
+
+<script>
+  // Only a clear "nothing is out yet" hides the button; if the check itself fails, the link still leads to the download.
+  fetch('/api/release')
+    .then((r) => (r.ok ? r.json() : {}))
+    .then((d: { version?: string | null }) => {
+      if (d.version !== null) return;
+      document.querySelector<HTMLElement>('[data-get]')!.hidden = true;
+      document.querySelector<HTMLElement>('[data-soon]')!.hidden = false;
+    })
+    .catch(() => {});
+</script>
+
+<style>
+  .get { display: flex; align-items: center; justify-content: space-between; gap: var(--s24); width: 100%; }
+  .get[hidden], .qr { display: none; }
+  .qr { margin: 0; justify-items: center; gap: var(--s8); font-size: var(--text-14); color: var(--ink-2); }
+  .qr div { width: 168px; padding: var(--s8); border-radius: var(--r16); background: #fff; box-shadow: inset 0 0 0 1px var(--line); }
+  .qr :global(svg) { display: block; width: 100%; height: auto; }
+  @media (min-width: 720px) { .qr { display: grid; } }
+  .install { display: grid; gap: var(--s12); }
+  h2 { font-size: var(--text-20); line-height: var(--lh-snug); letter-spacing: var(--track-head); font-weight: var(--w-strong); }
+  .install :global(.steps) { display: grid; gap: var(--s8); padding-left: var(--s24); list-style: decimal; color: var(--ink-2); font-size: var(--text-16); }
+  .install :global(.steps li::marker) { color: var(--ink); font-weight: var(--w-strong); }
+  .install :global(.hint) { font-size: var(--text-14); text-wrap: pretty; }
+  .install :global(.hint a) { color: var(--ink); }
+</style>

@@ -22,7 +22,7 @@ const docs = await Promise.all(
 
 <Base
   title="Mitten: open source"
-  description="Mitten is open source. Read the code on GitHub, build it yourself, join the closed alpha for the Android app or help make it better."
+  description="Mitten is open source. Read the code on GitHub, build it yourself, get the Android app or help make it better."
   image={{ src: '/og-oss.png', alt: 'mitten is open source. github.com/ZwalaLabs/mitten, AGPL-3.0.' }}
 >
   <Top sticky={false}>
@@ -41,13 +41,13 @@ const docs = await Promise.all(
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4 2 8l3.5 4M10.5 4 14 8l-3.5 4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" /></svg>
           build it yourself
         </a>
-        <a class="btn btn-quiet" href="/download" data-cta="oss_join_alpha">join the alpha</a>
+        <a class="btn btn-quiet" href="/download/" data-cta="oss_get_app">get the app</a>
         <a class="btn btn-quiet" href={GITHUB} data-cta="oss_github">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d={githubMark} /></svg>
           view on GitHub
         </a>
       </div>
-      <p class="hero-note">the app is for Android 14 and up. the alpha is invite-only for now.</p>
+      <p class="hero-note">the app is a free alpha for Android 14 and up.</p>
 
       <div class="prompt">
         <button type="button" class="prompt-copy" data-copy-text={AGENT_PROMPT} aria-describedby="prompt-hint" data-cta="oss_copy_prompt">

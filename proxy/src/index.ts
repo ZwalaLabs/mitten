@@ -7,12 +7,14 @@ import {
 	cacheMarks,
 	outTokens,
 	holdFor,
+	notesModel,
 	upstreamBody,
 	widened,
 	type MaxPrice,
 } from "./chat.ts";
-import { DurableObjectMeter, type Hold, type Meter } from "./meter.ts";
-import { idHash, mint, verify } from "./token.ts";
+import { DurableObjectMeter, today, type Hold, type Meter } from "./meter.ts";
+import { oggSeconds } from "./ogg.ts";
+import { idHash, mint, networkHash, verify } from "./token.ts";
 import {
 	exportRun,
 	exportTurn,
@@ -33,8 +35,10 @@ export { TraceLog } from "./trace.ts";
 // character; a 1 MB body holds about $0.35 at the default prices, which settles or expires like any other hold.
 export const MAX_BODY = 1024 * 1024;
 const GLOBAL = "global";
-// A task admitted under the daily cap may finish past it, but not past this multiple of the cap.
-const SESSION_HARD_CAP = 2;
+// The meter key for what everyone's calls cost, held apart so that calls can't use up the day for tasks.
+const CALLS = "calls";
+// A task that started under the install's daily cap may finish past it, but not past this multiple of the cap.
+const INSTALL_ROOM = 2;
 
 // The app sends a spare or a retry as `SESSION~N` so OpenRouter may pick another host; it is still the same run.
 const runSession = (sid: unknown) => (typeof sid === "string" ? sid.replace(ROUTE, "") : undefined);
@@ -78,9 +82,12 @@ export function clientKey(ip: string | null): string {
 	);
 }
 
+const network = (req: Request, env: Cloudflare.Env) =>
+	networkHash(env.TOKEN_SECRET, clientKey(req.headers.get("CF-Connecting-IP")), today());
+
 async function install(req: Request, env: Cloudflare.Env): Promise<Response> {
 	const { success } = await env.MINT_LIMIT.limit({
-		key: clientKey(req.headers.get("CF-Connecting-IP")),
+		key: await network(req, env),
 	});
 	if (!success) {
 		log({ at: "install", status: 429 });
@@ -97,13 +104,97 @@ async function install(req: Request, env: Cloudflare.Env): Promise<Response> {
 	return Response.json({ token }, { status: 201, headers: { "Cache-Control": "no-store" } });
 }
 
-function limit(code: "daily_limit" | "global_limit", resetsAt: string): Response {
-	const message =
-		code === "daily_limit"
-			? "You've used today's free allowance. New tasks can start again at 00:00 UTC."
-			: "Mitten's free AI has reached its limit for today. It's back at 00:00 UTC.";
+// Each limit's code and message. The code is one of the three that apps from before `limit` know.
+const LIMITS = {
+	daily_limit: [
+		"daily_limit",
+		"You've used today's free allowance. New tasks can start again at 00:00 UTC.",
+	],
+	network_limit: [
+		"global_limit",
+		"This internet connection has used its free allowance for today. It's back at 00:00 UTC.",
+	],
+	global_limit: [
+		"global_limit",
+		"Mitten's free AI has reached its limit for today. It's back at 00:00 UTC.",
+	],
+	your_calls_limit: [
+		"daily_limit",
+		"Mitten has written out all the calls it can for you today. It can again at 00:00 UTC.",
+	],
+	network_calls_limit: [
+		"calls_limit",
+		"Mitten has written out all the calls it can for this internet connection today. It can again at 00:00 UTC.",
+	],
+	calls_limit: [
+		"calls_limit",
+		"Mitten has written out all the calls it can today. It can again at 00:00 UTC.",
+	],
+} as const;
+
+function limited(limit: keyof typeof LIMITS, resetsAt: string): Response {
 	const retry = Math.max(1, Math.ceil((Date.parse(resetsAt) - Date.now()) / 1000));
-	return fail(429, code, message, { resets_at: resetsAt }, { "Retry-After": String(retry) });
+	const [code, message] = LIMITS[limit];
+	return fail(429, code, message, { limit, resets_at: resetsAt }, { "Retry-After": String(retry) });
+}
+
+// Over in seconds or minutes, so it names no reset: the phone picks up no calls until the reset of a limit.
+const busy = () =>
+	fail(
+		429,
+		"busy",
+		"Too much is going on right now; try again in a minute.",
+		{},
+		{ "Retry-After": "60" },
+	);
+
+// Holds `amount` against every limit that covers a request, adding each hold to `holds`, or answers with the refusal. The
+// narrowest limit goes first, so a capped install or network never touches the objects everyone shares.
+async function admit(
+	req: Request,
+	env: Cloudflare.Env,
+	meter: Meter,
+	id: string,
+	amount: number,
+	holds: [string, Hold][],
+	kind: { run?: string } | "call",
+): Promise<Response | undefined> {
+	const net = await network(req, env);
+	const mine = num(env.DAILY_CAP_USD, 1);
+	const all = num(env.GLOBAL_DAILY_USD, 20);
+	const calls = num(env.CALLS_DAILY_USD, 5);
+	const share = req.headers.get("CF-Connecting-IP")?.includes(":")
+		? num(env.NETWORK_SHARE_V6, 0.1)
+		: num(env.NETWORK_SHARE, 0.4);
+	const room = num(env.FINISH_ROOM, 1.1);
+	const rows: [string, number, number, keyof typeof LIMITS][] = [
+		[id, mine, mine * INSTALL_ROOM, "daily_limit"],
+		[`net:${net}`, all * share, all * share * room, "network_limit"],
+		[GLOBAL, all, all * room, "global_limit"],
+	];
+	if (kind === "call")
+		rows.splice(
+			2,
+			0,
+			[`calls:${id}`, num(env.CALLS_CAP_USD, 0.5), 0, "your_calls_limit"],
+			[`calls:${net}`, calls * share, 0, "network_calls_limit"],
+			[CALLS, calls, 0, "calls_limit"],
+		);
+	let started: boolean | undefined;
+	for (const [key, cap, top, limit] of rows) {
+		const v = await meter.allow(
+			key,
+			cap,
+			amount,
+			kind === "call" ? undefined : { id: kind.run, top, started },
+		);
+		if (!v.ok) {
+			log({ at: "limit", install: await idHash(id), limit, busy: v.busy, spent: v.spent });
+			return v.busy ? busy() : limited(limit, v.resetsAt);
+		}
+		holds.push([key, v.hold]);
+		started ??= v.started;
+	}
 }
 
 // The body up to `max` bytes, counted as they arrive, or null once it is longer.
@@ -173,7 +264,10 @@ export async function chat(
 	const maxTokens = num(env.MAX_TOKENS, 1024);
 	const asked = (client as Record<string, unknown>).model;
 	const bench =
-		(env as TraceEnv).BUILD === "dev" && typeof asked === "string" ? benchModel(asked) : undefined;
+		notesModel(client as Record<string, unknown>) ??
+		((env as TraceEnv).BUILD === "dev" && typeof asked === "string"
+			? benchModel(asked)
+			: undefined);
 	const model = bench?.model ?? MODEL;
 	const inPerM = bench?.price?.prompt ?? num(env.HOLD_PRICE_IN_PER_M, 1);
 	const outPerM = bench?.price?.completion ?? num(env.HOLD_PRICE_OUT_PER_M, 4);
@@ -189,10 +283,10 @@ export async function chat(
 		return fail(400, "bad_request", shaped.error);
 	}
 	const body = new TextEncoder().encode(JSON.stringify(cacheMarks(shaped.body)));
-	const amount = holdFor(body.byteLength, outTokens(model, maxTokens), inPerM, outPerM);
+	const amount = holdFor(body.byteLength, outTokens(model, maxTokens), inPerM, outPerM, model);
 
-	// Everything from the first hold to the last charge runs under waitUntil, so a client that hangs up at any point
-	// can't cancel the work that settles its holds; holds also expire on their own (meter.ts).
+	// Everything from the first hold to the last charge runs under waitUntil, so a client that hangs up leaves 30 seconds
+	// for the work that settles its holds; one still unsettled later counts as spent (meter.ts).
 	let respond!: (r: Response) => void;
 	const response = new Promise<Response>((ok) => (respond = ok));
 	ctx.waitUntil(
@@ -227,24 +321,12 @@ export async function chat(
 				num(env.UPSTREAM_DEADLINE_MS, 240_000),
 			);
 			try {
-				// The install first: a capped install never touches the global object.
-				const cap = num(env.DAILY_CAP_USD, 0.5);
-				const sid = runSession(shaped.body.session_id);
-				const session = sid ? { id: sid, hardCap: cap * SESSION_HARD_CAP } : undefined;
-				const mine = await meter.allow(id, cap, amount, session);
-				if (!mine.ok) {
-					status = 429;
-					code = "daily_limit";
-					return respond(limit("daily_limit", mine.resetsAt));
+				const run = runSession(shaped.body.session_id);
+				const no = await admit(req, env, meter, id, amount, holds, { run });
+				if (no) {
+					status = no.status;
+					return respond(no);
 				}
-				holds.push([id, mine.hold]);
-				const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
-				if (!all.ok) {
-					status = 429;
-					code = "global_limit";
-					return respond(limit("global_limit", all.resetsAt));
-				}
-				holds.push([GLOBAL, all.hold]);
 
 				attempted = true;
 				const post = (b: Uint8Array) =>
@@ -465,13 +547,11 @@ export async function search(
 		let cost = 0;
 		let status = 0;
 		try {
-			const cap = num(env.DAILY_CAP_USD, 0.5);
-			const mine = await meter.allow(id, cap, amount);
-			if (!mine.ok) return limit("daily_limit", mine.resetsAt);
-			holds.push([id, mine.hold]);
-			const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
-			if (!all.ok) return limit("global_limit", all.resetsAt);
-			holds.push([GLOBAL, all.hold]);
+			const no = await admit(req, env, meter, id, amount, holds, {});
+			if (no) {
+				status = no.status;
+				return no;
+			}
 			const deadline = AbortSignal.timeout(SEARCH_DEADLINE_MS);
 			let up: Response;
 			try {
@@ -670,13 +750,11 @@ export async function look(
 		let status = 0;
 		let provider: string | undefined;
 		try {
-			const cap = num(env.DAILY_CAP_USD, 0.5);
-			const mine = await meter.allow(id, cap, amount);
-			if (!mine.ok) return limit("daily_limit", mine.resetsAt);
-			holds.push([id, mine.hold]);
-			const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
-			if (!all.ok) return limit("global_limit", all.resetsAt);
-			holds.push([GLOBAL, all.hold]);
+			const no = await admit(req, env, meter, id, amount, holds, {});
+			if (no) {
+				status = no.status;
+				return no;
+			}
 			const deadline = AbortSignal.timeout(LOOK_DEADLINE_MS);
 			let up: Response;
 			try {
@@ -762,6 +840,273 @@ export async function look(
 	return work;
 }
 
+// A recorded phone call, written out with who spoke when. Like a look, nothing here is traced or logged
+// but sizes, seconds and cost: the audio and the words go back to the phone and stay there.
+export const TRANSCRIBE_MODEL = "elevenlabs/scribe-v3";
+// Ten minutes of steady talk came to 3.3 MB as the phone sends it.
+const MAX_AUDIO_BODY = 4 * 1024 * 1024;
+// Bodies waiting for the speech service at once, in bytes. Each keeps about three times its size in memory, and an isolate has
+// 128 MB for these and everyone's tasks.
+const MAX_WAITING = 20 * 1024 * 1024;
+// The phone's files come to about 4,300 bytes a second. A far denser one would take up that room and hold next to no money.
+const MAX_BYTES_PER_SECOND = 12_000;
+// The phone sends at most 10 minutes; encoding adds a little silence at the end.
+const MAX_CALL_SECONDS = 605;
+// OpenRouter's upstream gives up after 60 seconds; the rest is for the upload.
+const TRANSCRIBE_DEADLINE_MS = 75_000;
+// Just above the service's price with terms (December 2026). It bills by length alone.
+export const TRANSCRIBE_PER_SECOND = 0.00007;
+const MAX_TERMS = 100;
+
+// Counted for this isolate alone, since its memory is what runs out.
+let waiting = 0;
+
+type Heard = {
+	text?: string;
+	language?: string;
+	words?: {
+		word: string;
+		start: number;
+		end: number;
+		speaker?: number | string;
+		speaker_label?: string;
+	}[];
+	usage?: { seconds?: number; cost?: number };
+};
+export type Said = { start: number; end: number; speaker: number; text: string };
+
+// ElevenLabs refuses the whole request over one term with these characters, over 50 characters or over 5 words, and a
+// contact's name can be anything. It doesn't say what splits words, so anything but a letter, mark or digit does here.
+const term = (t: string) =>
+	(
+		t
+			.replace(/[<>{}[\]\\]/g, " ")
+			.replace(/\s+/g, " ")
+			.match(/^[^\p{L}\p{M}\p{N}]*(?:[\p{L}\p{M}\p{N}]+[^\p{L}\p{M}\p{N}]*){0,5}/u)?.[0] ?? ""
+	)
+		.trim()
+		.slice(0, 50)
+		.trim();
+
+// One entry per turn of speech, speakers numbered from 0 in the order they first talk. Spaces come from the full text, since
+// words arrive without them and some languages don't use any.
+export function turns({ text = "", words = [] }: Heard): Said[] {
+	const out: Said[] = [];
+	const speakers: unknown[] = [];
+	let at = 0;
+	let who: unknown;
+	for (const w of words) {
+		const word = w.word.trim();
+		if (!word) continue;
+		const found = text.indexOf(word, at);
+		const gap = found === at ? "" : " ";
+		if (found >= 0) at = found + word.length;
+		who = w.speaker ?? w.speaker_label ?? who;
+		if (!speakers.includes(who)) speakers.push(who);
+		const speaker = speakers.indexOf(who);
+		const last = out.at(-1);
+		if (last?.speaker === speaker) {
+			last.text += gap + word;
+			last.end = w.end;
+		} else out.push({ start: w.start, end: w.end, speaker, text: word });
+	}
+	return out;
+}
+
+function decode(base64: string): Uint8Array | null {
+	try {
+		const s = atob(base64);
+		const out = new Uint8Array(s.length);
+		for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+		return out;
+	} catch {
+		return null;
+	}
+}
+
+export async function transcribe(
+	req: Request,
+	env: Cloudflare.Env,
+	ctx: Ctx,
+	meter: Meter,
+): Promise<Response> {
+	const t0 = Date.now();
+	const auth = req.headers.get("Authorization") ?? "";
+	const id = auth.startsWith("Bearer ")
+		? await verify(env.TOKEN_SECRET, auth.slice(7).trim())
+		: null;
+	if (!id) return fail(401, "bad_token", "This install's token isn't valid.");
+	const who = await idHash(id);
+	if (!(await env.CHAT_LIMIT.limit({ key: who })).success)
+		return fail(429, "rate_limited", "Too many requests; slow down.", {}, { "Retry-After": "10" });
+	if (Number(req.headers.get("Content-Length") ?? 0) > MAX_AUDIO_BODY) return tooLarge();
+	const raw = await readBody(req, MAX_AUDIO_BODY);
+	if (!raw) return tooLarge();
+	const size = raw.byteLength;
+	if (waiting + size > MAX_WAITING) {
+		log({ at: "transcribe", install: who, status: 429, waiting });
+		return busy();
+	}
+	let client: Record<string, unknown>;
+	try {
+		client = JSON.parse(new TextDecoder().decode(raw)) ?? {};
+	} catch {
+		return fail(400, "bad_request", "The body is not JSON.");
+	}
+	const { audio, format, terms = [] } = client;
+	if (format !== "ogg") return fail(400, "bad_format", "format must be ogg.");
+	const sound = typeof audio === "string" ? decode(audio) : null;
+	if (typeof audio !== "string" || !sound) return fail(400, "bad_request", "audio must be base64.");
+	const length = oggSeconds(sound);
+	if (!length) return fail(400, "bad_audio", "audio must be a mono Ogg Opus recording.");
+	if (length > MAX_CALL_SECONDS)
+		return fail(413, "too_long", "The recording must be at most 10 minutes.");
+	if (sound.length > MAX_BYTES_PER_SECOND * Math.ceil(length))
+		return fail(400, "bad_audio", "audio has too many bytes for its length.");
+	if (
+		!Array.isArray(terms) ||
+		terms.length > MAX_TERMS ||
+		!terms.every((t) => typeof t === "string")
+	)
+		return fail(400, "bad_request", `terms must be a list of at most ${MAX_TERMS} texts.`);
+	const keyterms = terms.map(term).filter(Boolean);
+	const body = (keyterms: string[]) =>
+		JSON.stringify({
+			model: TRANSCRIBE_MODEL,
+			input_audio: { data: audio, format },
+			response_format: "verbose_json",
+			diarize: true,
+			// Terms add a quarter to the price, so none are sent when there are none.
+			...(keyterms.length ? { keyterms } : {}),
+			provider: {
+				only: ["elevenlabs"],
+				// The host hears the user's call.
+				zdr: true,
+				data_collection: "deny",
+				options: { elevenlabs: { num_speakers: 2, tag_audio_events: false } },
+			},
+		});
+
+	const amount = TRANSCRIBE_PER_SECOND * Math.ceil(length);
+	waiting += size;
+
+	// Charged before it answers. This can outlast the 30 seconds waitUntil gives once a client hangs up; its holds then count as
+	// spent (meter.ts).
+	const work = (async () => {
+		const holds: [string, Hold][] = [];
+		let cost = 0;
+		let status = 0;
+		let seconds: number | undefined;
+		try {
+			const no = await admit(req, env, meter, id, amount, holds, "call");
+			if (no) {
+				status = no.status;
+				return no;
+			}
+			const deadline = AbortSignal.timeout(TRANSCRIBE_DEADLINE_MS);
+			let heard: Heard;
+			try {
+				const post = (keyterms: string[]) =>
+					fetch(`${env.UPSTREAM_URL}/audio/transcriptions`, {
+						method: "POST",
+						headers: {
+							Authorization: `Bearer ${env.OPENROUTER_KEY}`,
+							"Content-Type": "application/json",
+							"HTTP-Referer": "https://askmitten.com",
+							"X-Title": "Mitten",
+						},
+						body: body(keyterms),
+						signal: deadline,
+					});
+				// Why the service refused. Dev only: it can repeat a contact's name.
+				const refused = async (up: Response) => {
+					if ((env as TraceEnv).BUILD !== "dev") return up.body?.cancel();
+					const why = (await up.text().catch(() => "")).slice(0, 200);
+					log({ at: "transcribe", install: who, refused: up.status, why });
+				};
+				let up = await post(keyterms);
+				// Terms only help with names, so one it still refuses must not cost the call.
+				if (up.status === 400 && keyterms.length) {
+					await refused(up);
+					up = await post([]);
+				}
+				status = up.status;
+				if (!up.ok) {
+					await refused(up);
+					if (up.status === 401 || up.status === 403)
+						return fail(
+							502,
+							"upstream_auth",
+							"Mitten's AI service isn't set up right; try again later.",
+						);
+					if (up.status === 402)
+						return fail(
+							503,
+							"upstream_credits",
+							"Mitten's AI service is out of credit; try again later.",
+						);
+					if (up.status === 408 || up.status === 504 || up.status === 524)
+						return fail(504, "too_slow", "Writing out the recording took too long.");
+					return fail(
+						502,
+						"transcribe_failed",
+						`Writing out the recording failed (HTTP ${up.status}).`,
+					);
+				}
+				cost = amount;
+				heard = await up.json();
+			} catch {
+				if (deadline.aborted) {
+					// Cut off by the deadline, the request may still be billed.
+					cost = amount;
+					status = 504;
+					return fail(504, "too_slow", "Writing out the recording took too long.");
+				}
+				status = 502;
+				return fail(502, "upstream_unreachable", "Couldn't reach the speech service.");
+			}
+			cost = heard.usage?.cost ?? cost;
+			seconds = heard.usage?.seconds;
+			const segments = turns(heard);
+			// Silence is an answer with no turns; words that came back in another shape are not.
+			if (typeof heard.text !== "string" || (heard.text.trim() && !segments.length)) {
+				status = 502;
+				return fail(502, "transcribe_failed", "The speech service sent a broken answer.");
+			}
+			return Response.json(
+				{ language: heard.language, seconds, segments },
+				{ headers: { "Cache-Control": "no-store" } },
+			);
+		} catch (e) {
+			status = 500;
+			log({
+				at: "transcribe",
+				install: who,
+				error: e instanceof Error ? e.name : "unknown",
+			});
+			return fail(500, "internal", "Something went wrong in Mitten's AI service.");
+		} finally {
+			waiting -= size;
+			const charged = await Promise.all(holds.map(([key, h]) => meter.charge(key, h, cost))).then(
+				() => true,
+				() => false,
+			);
+			log({
+				at: "transcribe",
+				install: who,
+				status,
+				cost,
+				charged,
+				seconds,
+				kb: Math.round(audio.length / 1024),
+				ms: Date.now() - t0,
+			});
+		}
+	})();
+	ctx.waitUntil(work);
+	return work;
+}
+
 const MAX_END = 256 * 1024;
 
 // The app says a run is over, for its trace only, so the answer doesn't wait for it or say whether it was stored.
@@ -838,6 +1183,10 @@ export default {
 		if (pathname === "/v1/look") {
 			if (req.method !== "POST") return fail(405, "method", "Use POST.");
 			return look(req, env, ctx, new DurableObjectMeter(ctx.exports.MeterObject));
+		}
+		if (pathname === "/v1/transcribe") {
+			if (req.method !== "POST") return fail(405, "method", "Use POST.");
+			return transcribe(req, env, ctx, new DurableObjectMeter(ctx.exports.MeterObject));
 		}
 		if (pathname === "/v1/runs/end") {
 			if (req.method !== "POST") return fail(405, "method", "Use POST.");

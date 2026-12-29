@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Renders the /oss share image (public/og-oss.png, 1200x630) with headless Chrome, then shrinks it with pngquant.
+// Renders the share images (public/og.png and, for /oss, public/og-oss.png, 1200x630) with headless Chrome, then shrinks it with pngquant.
 // Usage: node scripts/og.mjs   (from site/, after pnpm install; set CHROME to use a Chrome or Chromium binary not found below)
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -8,7 +8,6 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const site = fileURLToPath(new URL('..', import.meta.url));
-const out = join(site, 'public/og-oss.png');
 const font = pathToFileURL(join(site, 'node_modules/@fontsource-variable/figtree/files/figtree-latin-wght-normal.woff2'));
 
 const chrome = [
@@ -30,7 +29,14 @@ const mitten = `<svg viewBox="0 0 120 120" width="64" height="64" aria-hidden="t
 
 const githubMark = 'M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.71 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z';
 
-const html = `<!doctype html>
+const underline = '<svg viewBox="0 0 300 20" preserveAspectRatio="none"><path d="M3 14C60 6 150 4 297 9"/></svg>';
+const images = {
+  'og.png': `<h1>a <span class="mark">CRM${underline}</span> that lives<br>on your phone.</h1>`,
+  'og-oss.png': `<h1>mitten is <span class="mark">open source${underline}</span>.</h1>
+    <p class="line"><svg viewBox="0 0 16 16"><path fill="#1e1c19" d="${githubMark}"/></svg>github.com/ZwalaLabs/mitten <span class="dot">·</span> AGPL-3.0</p>`,
+};
+
+const html = (words) => `<!doctype html>
 <html><head><meta charset="utf-8"><style>
   @font-face { font-family: Figtree; src: url('${font}') format('woff2'); font-weight: 300 900; }
   * { margin: 0; box-sizing: border-box; }
@@ -56,27 +62,29 @@ const html = `<!doctype html>
 </style></head><body>
   <main>
     <div class="brand">${mitten}<span>mitten</span></div>
-    <h1>mitten is <span class="mark">open source<svg viewBox="0 0 300 20" preserveAspectRatio="none"><path d="M3 14C60 6 150 4 297 9"/></svg></span>.</h1>
-    <p class="line"><svg viewBox="0 0 16 16"><path fill="#1e1c19" d="${githubMark}"/></svg>github.com/ZwalaLabs/mitten <span class="dot">·</span> AGPL-3.0</p>
+    ${words}
   </main>
 </body></html>`;
 
-const dir = mkdtempSync(join(tmpdir(), 'mitten-og-'));
-try {
-  const page = join(dir, 'og.html');
-  writeFileSync(page, html);
-  execFileSync(chrome, [
-    '--headless=new', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1',
-    '--window-size=1200,630', '--virtual-time-budget=2000', `--user-data-dir=${join(dir, 'profile')}`,
-    `--screenshot=${out}`, pathToFileURL(page).href,
-  ], { stdio: 'ignore' });
-} finally {
-  rmSync(dir, { recursive: true, force: true });
-}
+for (const [name, words] of Object.entries(images)) {
+  const out = join(site, 'public', name);
+  const dir = mkdtempSync(join(tmpdir(), 'mitten-og-'));
+  try {
+    const page = join(dir, 'og.html');
+    writeFileSync(page, html(words));
+    execFileSync(chrome, [
+      '--headless=new', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1',
+      '--window-size=1200,630', '--virtual-time-budget=2000', `--user-data-dir=${join(dir, 'profile')}`,
+      `--screenshot=${out}`, pathToFileURL(page).href,
+    ], { stdio: 'ignore' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 
-try {
-  execFileSync('pngquant', ['--force', '--skip-if-larger', '--quality=80-95', '--output', out, out]);
-} catch {
-  console.warn('pngquant missing or skipped; og-oss.png is unquantized.');
+  try {
+    execFileSync('pngquant', ['--force', '--skip-if-larger', '--quality=80-95', '--output', out, out]);
+  } catch {
+    console.warn(`pngquant missing or skipped; ${name} is unquantized.`);
+  }
+  console.log(`${out} ${Math.round(statSync(out).size / 1024)} KB`);
 }
-console.log(`${out} ${Math.round(statSync(out).size / 1024)} KB`);

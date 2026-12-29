@@ -35,6 +35,13 @@ class PhoneCommandTest {
     }
 
     @Test
+    fun peopleTakesOneNameOrNone() {
+        assertEquals(Call.Route("/people", listOf("who" to "Mei Lin")), route("phone people \"Mei Lin\""))
+        assertEquals(Call.Route("/people", listOf("who" to "Mei Lin")), route("people Mei Lin"))
+        assertEquals(Call.Route("/people", listOf("who" to "")), route("phone people"))
+    }
+
+    @Test
     fun shellChainsPipesAndRedirectsAreRefused() {
         listOf(
             "phone back; phone back",
@@ -134,6 +141,8 @@ class PhoneCommandTest {
     fun callTakesTheWholeNameOrNumber() {
         assertEquals(Call.Route("/call", listOf("who" to "Kenji Watanabe")), route("phone call \"Kenji Watanabe\""))
         assertEquals(Call.Route("/who", listOf("who" to "Amara Okafor")), route("phone who \"Amara Okafor\""))
+        assertEquals(Call.Route("/client", emptyList()), route("phone client"))
+        assertEquals(Call.Route("/client", emptyList()), route("phone client \"Mei\""))
         assertEquals(Call.Route("/call", listOf("who" to "+81 90 1234 5678")), route("phone call +81 90 1234 5678"))
         assertEquals(Call.Route("/call", listOf("who" to "Amara Okafor", "app" to "WhatsApp")), route("phone call \"Amara Okafor\" --app WhatsApp"))
         assertEquals(Call.Route("/call", listOf("who" to "Mei", "app" to "Telegram")), route("phone call --app Telegram Mei"))
@@ -213,6 +222,12 @@ class PhoneCommandTest {
         assertEquals(Call.Wait(2.0), PhoneCommand.parse("phone wait +2"))
         assertTrue(rejected("phone wait -1").contains("up to ${PhoneCommand.MAX_WAIT_S}"))
         assertEquals(Call.Route("/turn", listOf("text" to "type the code from the SMS")), route("phone wait \"type the code from the SMS\""))
+        val more = Call.Route("/turn", listOf("text" to "tap the three dots", "sel" to "More options"))
+        for (c in listOf("\"More options\" --say \"tap the three dots\"", "--say \"tap the three dots\" \"More options\"", "\"More options\" \"tap the three dots\"")) assertEquals(more, route("phone highlight $c"))
+        assertEquals(Call.Route("/turn", listOf("text" to "", "sel" to "3")), route("phone highlight 3"))
+        val held = Call.Route("/turn", listOf("text" to "hold this", "sel" to "3", "hold" to "1"))
+        for (c in listOf("3 --hold --say \"hold this\"", "--hold 3 --say \"hold this\"", "3 --say \"hold this\" --hold")) assertEquals(held, route("phone highlight $c"))
+        assertEquals(Call.Route("/turn", listOf("text" to "", "sel" to "")), route("phone highlight"))
         assertEquals(Call.Help(), PhoneCommand.parse("phone help"))
         assertEquals(Call.Help("once"), PhoneCommand.parse("phone help once"))
         assertEquals(Call.Help(), PhoneCommand.parse("phone"))

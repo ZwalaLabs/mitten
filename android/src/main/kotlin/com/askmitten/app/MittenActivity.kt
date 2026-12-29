@@ -22,7 +22,7 @@ abstract class Screen(val app: MittenActivity) {
 }
 
 class MittenActivity : Activity() {
-    enum class Page { HOME, MENU, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP }
+    enum class Page(val texts: Texts = Texts.SMALL) { HOME(Texts.MAIN), MENU, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP(Texts.MAIN), PEOPLE(Texts.MAIN), CLIENT(Texts.MAIN), CALL(Texts.MAIN) }
 
     class Entry(val page: Page, val arg: Any? = null)
 
@@ -31,6 +31,8 @@ class MittenActivity : Activity() {
     lateinit var root: FrameLayout
         private set
     private var current: Screen? = null
+    var texts = Texts.MAIN
+        private set
     // Named apart from View.top/bottom: inside a view's apply block those would silently win, and Home got the root's
     // bottom edge (the screen height) as its inset after the sheet's keyboard made Android dispatch insets again.
     var barTop = 0
@@ -52,6 +54,8 @@ class MittenActivity : Activity() {
         Look.use(this)
         super.onCreate(savedInstanceState)
         Runs.warm(this)
+        // A force stop drops the alarm, and with screen access off nothing else sets it again.
+        Scheduler.fire(this)
         edgeToEdge()
         host = FrameLayout(this)
         root = FrameLayout(this).apply {
@@ -91,7 +95,7 @@ class MittenActivity : Activity() {
         return pages.mapIndexedNotNull { i, p ->
             val page = runCatching { Page.valueOf(p) }.getOrNull() ?: return@mapIndexedNotNull null
             Entry(page, args.getOrNull(i)?.ifEmpty { null })
-        }.takeWhile { it.page != Page.HOME && (it.page != Page.RUN && it.page != Page.SKILL || it.arg != null) }
+        }.takeWhile { it.page != Page.HOME && (it.page != Page.RUN && it.page != Page.SKILL && it.page != Page.CLIENT && it.page != Page.CALL || it.arg != null) }
     }
 
     // Status bar icons follow what sits under them: the sky on Home, paper elsewhere. The navigation bar always sits on paper.
@@ -125,6 +129,7 @@ class MittenActivity : Activity() {
         super.onStart()
         shown = WeakReference(this)
         Analytics.checks(this)
+        NewVersion.check(this)
     }
 
     override fun onResume() {
@@ -156,7 +161,10 @@ class MittenActivity : Activity() {
         if (!isChangingConfigurations) SelfSetup.stopped()
     }
 
-    fun push(page: Page, arg: Any? = null) {
+    // under: the page back leads to, when the way here skips it.
+    fun push(page: Page, arg: Any? = null, under: Page? = null) {
+        if (stack.last().let { it.page == page && it.arg == arg }) return
+        under?.let { stack.add(Entry(it)) }
         stack.add(Entry(page, arg))
         show(1)
     }
@@ -276,10 +284,15 @@ class MittenActivity : Activity() {
         Page.MEMORY -> MemoryScreen(this)
         Page.RUN -> RunScreen(this, e.arg as String)
         Page.SETUP -> SetupScreen(this)
+        Page.PEOPLE -> PeopleScreen(this)
+        Page.CLIENT -> ClientScreen(this, e.arg as String)
+        Page.CALL -> CallScreen(this, e.arg as String)
     }
 
     private fun show(direction: Int) {
         val old = current?.view
+        // Set before the page is built: PageScreen's action button is made before its constructor runs.
+        texts = stack.last().page.texts
         val next = build(stack.last())
         current = next
         Analytics.screen(stack.last().page.name.lowercase())
@@ -351,15 +364,15 @@ class MittenActivity : Activity() {
     private fun trusted(i: Intent?): Entry? {
         if (i?.getStringExtra(EXTRA_KEY) != KEY) return null
         return runCatching { Page.valueOf(i.getStringExtra(EXTRA_PAGE).orEmpty()) }.getOrNull()
-            ?.takeIf { it == Page.HOME || it == Page.MENU || it == Page.SAVED_TASKS || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN || it == Page.SETUP }
-            ?.let { p -> if (p == Page.RUN) i.getStringExtra(EXTRA_RUN)?.let { Entry(p, it) } else Entry(p) }
+            ?.takeIf { it == Page.HOME || it == Page.MENU || it == Page.SAVED_TASKS || it == Page.SETTINGS || it == Page.ACTIVITY || it == Page.RUN || it == Page.SETUP || it == Page.PEOPLE || it == Page.CLIENT || it == Page.CALL }
+            ?.let { p -> if (p == Page.RUN || p == Page.CLIENT || p == Page.CALL) i.getStringExtra(EXTRA_ID)?.let { Entry(p, it) } else Entry(p) }
     }
 
     companion object {
         val KEY: String = UUID.randomUUID().toString()
         private const val EXTRA_KEY = "key"
         private const val EXTRA_PAGE = "page"
-        private const val EXTRA_RUN = "run"
+        private const val EXTRA_ID = "id"
         private const val REQ_PERMISSION = 1
         private const val SHOWN_MS = 700L
         private const val STATE_PAGES = "pages"
@@ -372,7 +385,12 @@ class MittenActivity : Activity() {
             .putExtra(EXTRA_KEY, KEY).putExtra(EXTRA_PAGE, page.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-        fun openRun(ctx: Context, id: String): Intent = open(ctx, Page.RUN).putExtra(EXTRA_RUN, id)
+        fun openRun(ctx: Context, id: String): Intent = open(ctx, Page.RUN).putExtra(EXTRA_ID, id)
+
+        // The people list when nobody's page fits.
+        fun openClient(ctx: Context, id: String?): Intent = if (id == null) open(ctx, Page.PEOPLE) else open(ctx, Page.CLIENT).putExtra(EXTRA_ID, id)
+
+        fun openCall(ctx: Context, id: String): Intent = open(ctx, Page.CALL).putExtra(EXTRA_ID, id)
 
         fun visible() = shown?.get() != null
 

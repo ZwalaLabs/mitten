@@ -32,8 +32,8 @@ private fun MittenActivity.facts(rows: List<Pair<String, String>>) = card().appl
         if (i > 0) addView(View(context).apply { setBackgroundColor(Look.line) }, lp(MATCH_PARENT, dp(Border.hair)))
         addView(row {
             minimumHeight = dp(Size.touch)
-            addView(text(Type.text16, k, Look.soft), lp(0, WRAP_CONTENT, 1f))
-            addView(text(Type.text16, v, Look.ink, Weight.strong).apply { gravity = Gravity.END }, lp(WRAP_CONTENT, WRAP_CONTENT) { marginStart = dp(Space.s16) })
+            addView(text(texts.row, k, Look.ink, Weight.strong), lp(WRAP_CONTENT))
+            addView(text(texts.line, v, Look.soft).apply { gravity = Gravity.END }, lp(0, WRAP_CONTENT, 1f) { marginStart = dp(Space.s16) })
         })
     }
 }
@@ -64,19 +64,20 @@ fun MittenActivity.unlockSteps(inSetup: Boolean, redraw: () -> Unit) = column {
         },
         Step("turn me on.", "turn on $app, then tap “Allow”. android warns that i get full control: that's how i tap for you." + if (inSetup) " then i set up the rest myself." else "", "turn on", "still grey? $again", ::openList),
     )
-    addView(text(Type.text14, "android keeps this locked at first. three steps unlock it.", Look.ink, Weight.strong), lp { bottomMargin = dp(Space.s12) })
+    addView(text(texts.row, "android keeps this locked at first. three steps unlock it.", Look.ink, Weight.strong), lp { bottomMargin = dp(Space.s12) })
     steps.forEachIndexed { i, s ->
         addView(row {
             gravity = Gravity.TOP
+            val circle = if (large()) Space.s32 else Space.s24
             addView(FrameLayout(context).apply {
-                background = box(if (i == at) Look.ink else Look.well, Radius.pill(Space.s24))
+                background = box(if (i == at) Look.ink else Look.well, Radius.pill(circle))
                 // Earlier steps get no tick: Android doesn't say whether they were done.
-                addView(text(Type.text12, "${i + 1}", if (i == at) Look.paper else Look.soft, Weight.strong), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
-            }, lp(dp(Space.s24), dp(Space.s24)) { marginEnd = dp(Space.s12) })
+                addView(text(texts.line, "${i + 1}", if (i == at) Look.paper else Look.soft, Weight.strong), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+            }, lp(dp(circle), dp(circle)) { marginEnd = dp(Space.s12) })
             addView(column {
-                addView(text(Type.text16, s.title, if (i == at) Look.ink else Look.soft, if (i == at) Weight.strong else Weight.text))
+                addView(text(texts.row, s.title, if (i == at) Look.ink else Look.soft, if (i == at) Weight.strong else Weight.text))
                 if (i != at) return@column
-                addView(text(Type.text14, s.line, Look.soft))
+                addView(text(texts.line, s.line, Look.soft))
                 addView(column {
                     addView(button(s.button, Btn.PRIMARY, small = true) {
                         Analytics.Funnel.unlock(i + 1)
@@ -96,7 +97,7 @@ fun MittenActivity.unlockSteps(inSetup: Boolean, redraw: () -> Unit) = column {
 }
 
 class SettingsScreen(app: MittenActivity) : PageScreen(app) {
-    private val summary = c.text(Type.text16, "", Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }
+    private val summary = c.text(c.texts.row, "", Look.soft).apply { setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), 0) }
     private val segments = c.row()
     private val fix = c.column()
     private val rows = c.column()
@@ -139,7 +140,8 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         }
         if (states != reportFor) report = null
         val defaults = Defaults.summary(c)
-        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|${Setup.unlockAt(c)}|" + problems.joinToString { it.id.name } + "|$fixable|$report" + "|$defaults"
+        val newer = NewVersion.available(c)
+        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|${Setup.unlockAt(c)}|" + problems.joinToString { it.id.name } + "|$fixable|$report" + "|$defaults|$newer"
         if (key == drawn) return
         drawn = key
 
@@ -184,7 +186,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             linkRow("privacy policy", "https://askmitten.com/privacy/"),
             linkRow("terms", "https://askmitten.com/terms/"),
             installRow(),
-            c.groupRow(null, "version", "", trailing = c.text(Type.text16, version(), Look.soft)),
+            versionRow(newer),
         )))
         rows.addView(c.section("advanced"))
         rows.addView(c.group(listOfNotNull(
@@ -224,7 +226,7 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
     // What the records of this install are filed under, so someone can quote it when they ask us to delete them.
     private fun installRow(): View? {
         val id = Analytics.installId(c).ifEmpty { return null }
-        val shown = c.text(Type.text16, id, Look.soft).apply { typeface = Typeface.MONOSPACE }
+        val shown = c.text(c.texts.line, id, Look.soft).apply { typeface = Typeface.MONOSPACE }
         return c.groupRow(null, "install id", "tap to copy it. send it to us to have your records deleted.", trailing = shown).apply {
             contentDescription = "install id ${id.toList().joinToString(" ")}, tap to copy"
             setOnClickListener {
@@ -241,16 +243,21 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         pressable()
     }
 
+    private fun versionRow(newer: String?) = c.groupRow(null, "version", newer?.let { "$it is out. tap to open the download page." }.orEmpty(), trailing = c.text(c.texts.line, version(), Look.soft)).apply {
+        if (newer == null) return@apply
+        setOnClickListener { runCatching { c.startActivity(NewVersion.page()) } }
+        pressable()
+    }
+
     private fun version() = runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull().orEmpty()
 
     private fun needRow(k: Checks.Check, restricted: Boolean): View = c.row {
         gravity = Gravity.TOP
-        minimumHeight = c.dp(Size.round + 2 * Space.s12)
-        setPadding(0, c.dp(Space.s12), 0, c.dp(Space.s12))
+        setPadding(0, c.dp(c.texts.pad), 0, c.dp(c.texts.pad))
         addView(c.lead(k), lp(c.dp(Size.round), c.dp(Size.round)) { marginEnd = c.dp(Space.s16) })
         addView(c.column {
-            addView(c.text(Type.text16, k.title, Look.ink, Weight.strong))
-            addView(c.text(Type.text14, k.line, if (k.state == Checks.State.OFF) Look.ember else Look.soft))
+            addView(c.text(c.texts.row, k.title, Look.ink, Weight.strong))
+            addView(c.text(c.texts.line, k.line, if (k.state == Checks.State.OFF) Look.ember else Look.soft))
             val label = k.button
             if (label != null && k.state != Checks.State.ON) {
                 val kind = if (k.state == Checks.State.OFF) Btn.PRIMARY else Btn.QUIET
@@ -286,9 +293,10 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         val pill = c.row {
             background = c.box(Look.well, Radius.pill(Size.touch))
             setPadding(c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4), c.dp(Space.s4))
+            if (c.large()) orientation = android.widget.LinearLayout.VERTICAL
             listOf(Look.SYSTEM to "same as phone", Look.LIGHT to "light", Look.DARK to "dark").forEach { (m, label) ->
                 val on = m == now
-                addView(c.text(Type.text14, label, if (on) Look.ink else Look.soft, if (on) Weight.strong else Weight.text).apply {
+                addView(c.text(c.texts.line, label, if (on) Look.ink else Look.soft, if (on) Weight.strong else Weight.text).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
                     minHeight = c.dp(SEGMENT)
@@ -301,12 +309,12 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
                         app.recreate()
                     }
                     pressable()
-                }, lp(0, c.dp(SEGMENT), if (m == Look.SYSTEM) 1.4f else 1f))
+                }, if (c.large()) lp(h = c.dp(SEGMENT)) else lp(WRAP_CONTENT, c.dp(SEGMENT), 1f))
             }
         }
         return c.column {
             setPadding(0, c.dp(Space.s12), 0, c.dp(Space.s12))
-            addView(c.text(Type.text16, "look", Look.ink, Weight.strong))
+            addView(c.text(c.texts.row, "look", Look.ink, Weight.strong))
             addView(pill, lp { topMargin = c.dp(Space.s8) })
         }
     }
@@ -445,7 +453,7 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
         val now = Prefs.engine(c)
         listOf(Prefs.AUTO to "auto", Prefs.APP to "built in", Prefs.TERMUX to "Termux").forEach { (e, label) ->
             val on = e == now
-            addView(c.text(Type.text14, label, if (on) Look.ink else Look.soft, if (on) Weight.strong else Weight.text).apply {
+            addView(c.text(c.texts.line, label, if (on) Look.ink else Look.soft, if (on) Weight.strong else Weight.text).apply {
                 gravity = Gravity.CENTER
                 maxLines = 1
                 minHeight = c.dp(SEGMENT)
@@ -463,9 +471,9 @@ class EngineScreen(app: MittenActivity) : PageScreen(app) {
 
     private fun step(line: String, code: String?) {
         body.addView(c.section("one more step"))
-        body.addView(c.text(Type.text16, line).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })
+        body.addView(c.text(c.texts.row, line).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })
         if (code != null) {
-            body.addView(c.text(Type.text14, code).apply {
+            body.addView(c.text(c.texts.line, code).apply {
                 typeface = Typeface.MONOSPACE
                 setTextIsSelectable(true)
                 background = c.box(Look.well, Radius.code)
@@ -510,12 +518,14 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             "server still passes your words to the AI model and counts how much you use.") + " with it on, we keep what's below."
         val kept = if (!records && counts == null) "nothing: no task records, and no counts of how you use me." else listOfNotNull(
             state,
-            if (!records) null else "during the closed alpha, when you use Mitten's built-in AI, we keep a task record of each task or rule check: what you " +
+            if (!records) null else "during the alpha, when you use Mitten's built-in AI, we keep a task record of each task or rule check: what you " +
                 "asked, the screen and notification text i read, the things you asked me to remember, and what i did. it's stored with Langfuse " +
                 "in the EU and deleted within 90 days. before storing it we hide one-time codes, passwords, card numbers and any number of 4 or " +
                 "more digits. that catches the usual forms, not every one, and everything else stays as i saw it. the AI model still sees the " +
                 "real text, so it can do the task.",
-            counts?.let { if (records) "$it, and they're filed under the same random id as your task records." else "during the closed alpha $it." },
+            if (!records) null else "to share the free AI fairly, Mitten's server also counts how much each internet connection uses, under a scrambled form of the IP " +
+                "address that changes every day, and deletes that count within two days. it never stores the address itself.",
+            counts?.let { if (records) "$it, and they're filed under the same random id as your task records." else "during the alpha $it." },
             if (!records || !Analytics.shared) null else "turn off “share usage stats” in settings and from then on we keep no task records: Mitten's server still " +
                 "passes your words to the AI model and counts how much you use, but stores none of what you asked or what i read. task records " +
                 "already kept stay until they're deleted.",
@@ -529,8 +539,20 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             "when you ask" to "$route while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
             "what we keep during the alpha" to kept,
             "your contacts" to "if you let me, i look up the person you name, like “text Kenji”, in the contacts on this phone. only the names and numbers that match go to the model with that task. i never send your whole list, and i don't change it.",
+            "chats you give me" to "you can share a chat with me, or ask me to set someone up as a client; then i export their WhatsApp chat for you. i keep the whole chat on this phone, without its photos and files, even if you later clear it in WhatsApp. it isn't backed up or copied to a new phone. to find what's pending, its latest messages, up to ${ClientNotes.RECENT}, go " +
+                (if (ep.ours) "through Mitten's server to an AI model" else "to an AI model through OpenRouter, with your own key") + " each time the chat comes in, and again when you ask me to look again." +
+                (if (ep.ours) " i ask the server to keep no record of them, whether “share usage stats” is on or off." else "") +
+                (if (records && Analytics.shared) " when i do the export, the messages on the screen are part of that task's record." else "") +
+                " when you ask me about a client, what their page says goes to the AI model too, so it can answer." +
+                (if (ep.ours) " from the moment i read a page, i ask the server to keep nothing more of that task." else "") +
+                (if (records && Analytics.shared) " what came before that, like your question, can be in its record." else "") +
+                " the last button on a client's page, like “delete Mei's page”, deletes from this phone the page, the chat, what's pending, the words of your calls with them and my answers from their page.",
             "when you talk" to "your phone's voice typing turns your voice into words. on most phones that is Google's.",
+            "recorded calls" to "if you let me find your recorded calls, i pick up the recording by myself when a call with one of your clients ends. i never open calls with anyone else, unless you share one with me. its sound goes through Mitten's server to an AI model that writes out what was said. " +
+                "if the recording is named after a person, that name goes too, so it's spelled right. once i know which client it was, the words and that client's name go to an AI model again, to find what's pending" +
+                (if (ep.ours) ", and i ask the server to keep no record of them" else "") + ". i keep the words on this phone, not the sound.",
             "“whenever…” rules" to "i read notifications from the app you chose, or from every app if you said any app. $whenever",
+            "new versions" to "when you open me, at most once a day, i ask askmitten.com which version is the newest. i send no id and nothing from your phone. like any request, it comes from your IP address, and our host's logs can keep that for up to 7 days.",
             "what stays here" to (if (inApp) "your one-time tasks, routines and rules, and your settings stay on this phone." else "your one-time tasks, routines and rules, your settings and the pairing with my engine stay on this phone.") +
                 " so do the things you asked me to remember, and activity: what you asked, what i did and how it ended, for your last ${RunLog.MAX} tasks. clear it from the activity page." +
                 (if (inApp) "" else " my engine keeps short notes of the same tasks.") + " none of it is backed up or copied to a new phone.",
@@ -543,7 +565,7 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
                 },
         ).forEach { (head, text) ->
             body.addView(c.section(head))
-            body.addView(c.text(Type.text16, text).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })
+            body.addView(c.text(c.texts.row, text).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) })
         }
     }
 }
