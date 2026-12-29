@@ -190,7 +190,7 @@ object PhoneCommand {
                     ?: throw Rejected("wait needs a number of seconds up to $MAX_WAIT_S, such as `phone wait 5`, or the user's step in words, such as `phone wait \"type the code from the SMS\"`")
                 Call.Wait(s)
             }
-            // A wait for the user's step with that element boxed, so the box can't outlive the wait.
+            // A wait for the user's step with Mitten pointing at that element, so he can't outlast the wait.
             "highlight" -> args.indexOf(SAY).let { i ->
                 val a = (if (i < 0) args else args.take(i) + args.drop(i + 2)).filter { it != HOLD }
                 val step = listOf("text" to (if (i < 0) a.drop(2).joinToString(" ") else args.getOrNull(i + 1).orEmpty()), "sel" to a.getOrElse(1) { "" })
@@ -420,7 +420,7 @@ phone wait "STEP"       hand the user a step only they may do (sign in, a captch
                         5 minutes (3 in a task nobody watches) it ends as your turn. STEP is only the step, short and plain,
                         for someone who may not read well: "type the code from the SMS", "pay ₹349 by UPI"; Mitten
                         adds how to carry on, so never say continue in it. To wait for a page to load or an SMS to arrive, use phone wait N
-phone highlight T --say "STEP"   phone wait for a step that is one tap on this screen: a box and STEP point at T (a target as in phone tap)
+phone highlight T --say "STEP"   phone wait for a step that is one tap on this screen: Mitten points at T (a target as in phone tap) and says STEP
                         on top of the app, to show someone where to tap; it goes on by itself once they tap it, and prints
                         continue with the new screen. STEP is a few words, what it looks like but never where it is: "tap the three dots"; T must be on the screen now;
                         a field to type in works too, and goes on once they pause; for a press and hold add --hold, and it goes on once they let go
