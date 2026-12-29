@@ -1464,7 +1464,8 @@ object Agent {
     // say: the agent ended with `phone done --say`. It counts only in a task the user started, since a rule's run reads
     // other people's words; a rule or schedule speaks only if it was saved to.
     // glance: it ended with `phone done --glance`, or in one instant step.
-    fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, glance: Boolean = false) {
+    // seen: the screen already shows the user how it ended (an answer pointed at, their own last tap), so no sheet covers it.
+    fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, glance: Boolean = false, seen: Boolean = false) {
         if (!running || id != runId) return
         // Replies stay in Activity and show as notifications, so a code read this run never comes back in one.
         val kept = heldSends.takeIf { it.isNotEmpty() }?.let { "\n" + Wording.heldBack(it) }.orEmpty()
@@ -1496,20 +1497,22 @@ object Agent {
         handOver = null
         handedBack = turn
         val lit = ctx.getSystemService(android.os.PowerManager::class.java).isInteractive
-        holdUntil = if (turn != null && lit) SystemClock.elapsedRealtime() + HOLD_MS else 0L
+        val hold = turn != null || MittenService.answering()
+        holdUntil = if (hold && lit) SystemClock.elapsedRealtime() + HOLD_MS else 0L
         val until = holdUntil
-        if (turn != null) holdCtx = ctx.applicationContext
-        if (turn != null) main.postDelayed({ if (holdUntil == until) release(ctx) }, HOLD_MS)
+        if (hold) holdCtx = ctx.applicationContext
+        if (hold) main.postDelayed({ if (holdUntil == until) release(ctx) }, HOLD_MS)
         // Only the model can say a result is plain to see. Code only takes that back: when something is left to read, when what was done
-        // can't be undone, so the user needs its receipt, or when nobody would see the words.
-        val plain = glance && resultOk && !say && watched && source == RunSource.USER && said.length <= MAX_GLANCE && text == said &&
+        // can't be undone, so the user needs its receipt, or when nobody would see the words. An answer up beside what it is about is one already.
+        val there = seen && MittenService.answering()
+        val plain = (there || glance && said.length <= MAX_GLANCE) && resultOk && !say && watched && source == RunSource.USER && text == said &&
             lastDraft == null && memos.isEmpty() && proposals.isEmpty() && sends == 0 && approved.isEmpty() && !callOn && tappedAt == 0L && WorkingTab.seen()
         end = if (turn != null) End.TURN else if (plain) End.GLANCE else End.ANSWER
         Log.i("mitten", "run $runId ends as ${end.name.lowercase()}" + if (glance && !plain) ", though the model called it a glance" else "")
         // The sheet shows the words itself when the user is writing their next task in it. Otherwise it goes before the run reads as over,
         // or a redraw already on its way would show them there first.
-        val pill = end == End.GLANCE && !AskActivity.writing()
-        if (pill) AskActivity.leave()
+        val clear = end == End.GLANCE && !AskActivity.writing()
+        if (clear) AskActivity.leave()
         running = false
         val heading = if (turn != null) TURN else if (title == "Didn't finish") "Couldn't do it" else title
         val retry = !stopped && !resultOk
@@ -1529,7 +1532,7 @@ object Agent {
         result = RunLog.plain(text).ifBlank { "(no answer)" }
         logId?.let { Runs.close(ctx, it, outcome, result) }
         step = ""
-        if (pill) WorkingTab.glance(logId, result)
+        if (clear && !there) WorkingTab.glance(logId, result)
         onChange?.invoke()
         manager(ctx).cancel(ID_RUN)
         manager(ctx).cancel(ID_ASK)
@@ -1538,7 +1541,7 @@ object Agent {
         kill(ctx, id)
         // Right after a call tap the call may still be starting: the answer waits to see, and shows only if it doesn't go live.
         val pending = !callOn && tappedAt > 0 && SystemClock.elapsedRealtime() - tappedAt < LIVE_WAIT_MS
-        val quiet = if (outcome == RunOutcome.STOPPED) "stopped" else if (callOn) "a call it placed is on" else if (pending) "a call it placed may be starting" else if (end == End.GLANCE) "a glance"
+        val quiet = if (outcome == RunOutcome.STOPPED) "stopped" else if (callOn) "a call it placed is on" else if (pending) "a call it placed may be starting" else if (end == End.GLANCE && !there) "a glance"
             else Speaker.quiet(ctx, asked, alone, woken)
         // Asked to hear it, so read in full: a rule or schedule saved to read aloud, or the user's own `phone done --say`.
         val whole = aloud || (say && interactive)
@@ -1604,6 +1607,7 @@ object Agent {
                 }, LIVE_WAIT_MS - (SystemClock.elapsedRealtime() - tappedAt))
                 // Left with a step of their own, the user may be typing it; the answer waits in its notification.
                 turn != null && MittenService.keyboardShown() -> Log.i("mitten", "answer of run $run: no sheet, a keyboard is open at the step left for the user")
+                seen && turn == null && !failed -> Log.i("mitten", "answer of run $run: no sheet, the screen shows it")
                 else -> {
                     Log.i("mitten", "answer of run $run: the sheet rises")
                     rise()
@@ -1706,7 +1710,7 @@ object Agent {
         if (held()) release(ctx)
     }
 
-    private fun release(ctx: Context) {
+    fun release(ctx: Context) {
         if (holdUntil == 0L) return
         holdUntil = 0L
         val app = ctx.applicationContext
@@ -1833,7 +1837,7 @@ object Agent {
     }
 
     @Synchronized
-    fun stop(ctx: Context, said: String? = null) {
+    fun stop(ctx: Context, said: String? = null, seen: Boolean = false) {
         if (!running || stopped) return
         // A stop that lands just after a send must not read as if it stopped it.
         val gone = if (sends == 1) "1 message had already been sent" else "$sends messages had already been sent"
@@ -1843,17 +1847,20 @@ object Agent {
             sends > 0 -> "Stopped, but $gone. I won't do anything more."
             else -> "Stopped. I won't do anything more."
         }
-        val dropped = queue.map { it.origin }
-        main.post { dropped.forEach { Scheduler.finished(ctx, it, "Missed", "Skipped because you stopped the task before it.") } }
-        main.post { Rules.stopped(ctx) }
-        queue.clear()
+        // One tap on the tab only leaves what was being shown, so what waits still runs.
+        if (!seen) {
+            val dropped = queue.map { it.origin }
+            main.post { dropped.forEach { Scheduler.finished(ctx, it, "Missed", "Skipped because you stopped the task before it.") } }
+            main.post { Rules.stopped(ctx) }
+            queue.clear()
+        }
         stopped = true
         stoppedAt = SystemClock.elapsedRealtime()
         pending?.slot?.offer("stopped by the user")
         val app = ctx.applicationContext
         val id = runId
         // Waiting for the agent's next phone command could take a whole model turn; ending the run kills it now.
-        done(app, text, id)
+        done(app, text, id, seen = seen)
         forget(app, null)
         // The first kill misses an agent whose pid file is not written yet; repeating it is harmless.
         KILL_RETRIES_MS.forEach { main.postDelayed({ kill(app, id) }, it) }
@@ -2119,9 +2126,10 @@ object Agent {
         Speaker.say(ctx, line)
     }
 
-    // From the sheet's Continue and the notification's; only a tap well clear of the agent's own input counts.
+    // From the sheet's Continue and the notification's; only a tap well clear of the agent's own input counts. A step a highlight
+    // heard counts at once: the agent touches nothing while it waits.
     fun carryOn(how: String = CONTINUE) {
-        if (tooSoon()) return
+        if (how == CONTINUE && tooSoon()) return
         turnWait?.slot?.offer(how)
     }
 

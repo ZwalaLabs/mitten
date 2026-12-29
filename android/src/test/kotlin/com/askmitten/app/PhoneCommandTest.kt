@@ -240,6 +240,8 @@ class PhoneCommandTest {
         assertEquals(Call.Done("It's 18 degrees.", say = true), PhoneCommand.parse("phone done --say \"It's 18 degrees.\""))
         assertEquals(Call.Done("It's 18 degrees.", say = true), PhoneCommand.parse("phone done \"It's 18 degrees.\" --say"))
         assertEquals(Call.Done("timer, 5 minutes", glance = true), PhoneCommand.parse("phone done --glance \"timer, 5 minutes\""))
+        for (c in listOf("\"blue mug, 4 euros\" --at 7", "--at 7 \"blue mug, 4 euros\"")) assertEquals(Call.Done("blue mug, 4 euros", at = "7"), PhoneCommand.parse("phone done $c"))
+        assertEquals(Call.Done("on thursday", say = true, at = "Arrives Thu"), PhoneCommand.parse("phone done --say \"on thursday\" --at \"Arrives Thu\""))
         assertEquals(
             Call.Route("/when", listOf("app" to "Messages", "match" to "", "task" to "read it to me", "from" to "Kenji", "say" to "1")),
             route("phone when Messages --from Kenji --say \"\" \"read it to me\""),

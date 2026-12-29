@@ -7,7 +7,8 @@ object PhoneCommand {
 
     sealed class Call {
         data class Route(val path: String, val pairs: List<Pair<String, String>>) : Call()
-        data class Done(val text: String, val say: Boolean = false, val glance: Boolean = false) : Call()
+        // at: where on the screen the answer is, a target as in phone tap.
+        data class Done(val text: String, val say: Boolean = false, val glance: Boolean = false, val at: String? = null) : Call()
         data class Fail(val text: String) : Call()
         data class Wait(val seconds: Double) : Call()
         data class Help(val topic: String = "") : Call()
@@ -176,7 +177,10 @@ object PhoneCommand {
             "help" -> Call.Help(arg(2))
             "plan" -> plan(from(2))
             "unschedule" -> route("/unschedule", "id" to arg(2))
-            "done" -> Call.Done(from(2).filter { it != SAY && it != GLANCE }.joinToString(" "), say = SAY in from(2), glance = GLANCE in from(2))
+            "done" -> args.indexOf(AT).let { i ->
+                val a = if (i < 0) args else args.take(i) + args.drop(i + 2)
+                Call.Done(a.drop(1).filter { it != SAY && it != GLANCE }.joinToString(" "), say = SAY in a, glance = GLANCE in a, at = if (i < 0) null else args.getOrNull(i + 1).orEmpty())
+            }
             "fail" -> Call.Fail(rest(2))
             "wait" -> {
                 // Words are a step for the user; anything that starts like a number (`5s`, `.5`, `+2`) still reads as seconds.
@@ -252,6 +256,7 @@ object PhoneCommand {
     private const val SAY = "--say"
     private const val HOLD = "--hold"
     private const val GLANCE = "--glance"
+    private const val AT = "--at"
 
     private fun said(words: List<String>) = if (SAY in words) listOf("say" to "1") else emptyList()
 
@@ -295,7 +300,8 @@ phone type T "text"     replace the text of input T with "text" (omit T to use t
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
                         tap T, longpress T, type [T] "text", swipe DIR, back, home,
                         recents, notifications, quicksettings, key enter|search|send|done|tab,
-                        open [--fresh] NAME, wait SECONDS, expect "text", expect "label" ON|OFF
+                        open [--fresh] NAME, wait SECONDS, expect "text", expect "label" ON|OFF,
+                        highlight "label" --say "STEP" (waits for the user's own tap there, however long)
                         each step waits up to 3 s for an exact label; stops at the first miss
                         or after 25 s; a number T works only in the first step
                         plan the whole path with the labels apps usually show and end with expect;
@@ -419,6 +425,7 @@ phone highlight T --say "STEP"   phone wait for a step that is one tap on this s
 phone fail "why"        end the task as not done: what went wrong and what the user can do about it
 phone done --glance "words"   end the task with two to four words at the screen's edge and nothing else, when what you did is plain
                         to see or hear on the phone now: phone done --glance "timer, 5 minutes"
+phone done "answer" --at T   end with the answer shown on the screen, pointing at T, which is on the screen now
 phone done --say "answer"   end the task with this answer, all of it read aloud, when the user asked to hear it"""
 
     private const val SAVED_NOTE = """A saved task (once, every, when) is the full instruction for a run nobody watches, such as "order 1 litre of Amul milk on Blinkit",

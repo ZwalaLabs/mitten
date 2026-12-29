@@ -1,5 +1,6 @@
 package com.askmitten.app
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -18,6 +19,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import java.util.concurrent.CountDownLatch
@@ -31,7 +33,8 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 // A box around the one thing the user is asked to tap, with a few words beside it, for as long as the run waits for them.
-class Highlight(private val svc: MittenService, private val say: String, private val touched: (Long) -> Unit, private val where: () -> Aimed?) {
+// answer: around what answers their question instead, so nothing is asked of them and it isn't peach.
+class Highlight(private val svc: MittenService, private val say: String, private val answer: Boolean, private val touched: (Long) -> Unit, private val where: () -> Aimed?) {
     // menu: the bounds of the pop-up or dialog the target is in, if it is in one. keys: the top of a keyboard below the target.
     data class Aimed(val at: Rect, val menu: Rect?, val keys: Int? = null)
 
@@ -44,6 +47,9 @@ class Highlight(private val svc: MittenService, private val say: String, private
         private const val QUIET_MS = 200L
         private const val GAP_MS = 150L
         private const val WAIT_MS = 300L
+
+        // The middle of a run's last box, which its next one leaves from, so a few steps read as one pointer.
+        private var last: Pair<String?, Pair<Float, Float>>? = null
 
         // Below the target, else above, else on the roomier side; null when w by h fits nowhere in room without covering it. The
         // arrow is for a target under `small` both ways, or one so near an edge that the words can't sit centred on it. With a menu
@@ -91,7 +97,10 @@ class Highlight(private val svc: MittenService, private val say: String, private
     // Takes the touches on the words, which the sheet lets through and the app would take for whatever it has under them. It is
     // added last, so it lies over the sheet, which then hears nothing of them either.
     private val shield = object : View(svc) {
-        override fun onTouchEvent(e: MotionEvent) = true
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_UP) if (answer) touched(e.eventTime) else view.replay()
+            return true
+        }
     }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
 
     // Without SPLIT_TOUCH a thumb resting on the words would take every other finger's touch too.
@@ -106,6 +115,7 @@ class Highlight(private val svc: MittenService, private val say: String, private
     fun start() {
         main.post {
             if (!on) return@post
+            WorkingTab.point(emptyList())
             val p = params("mitten highlight", WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
             runCatching {
                 wm.addView(view, p)
@@ -173,13 +183,16 @@ class Highlight(private val svc: MittenService, private val say: String, private
         main.post { view.aim(null) }
     }
 
-    // Returns once it is off the screen, so nothing read or captured after a wait still shows it.
-    fun end() {
+    // Returns once nothing of it takes a touch; what is still drawn leaves on its own, so the run never waits for it.
+    // ticked: they did the step, so the box closes into a tick where it was.
+    fun end(ticked: Boolean = false) {
+        if (!on) return
         on = false
         val gone = CountDownLatch(1)
         val off = Runnable {
-            WorkingTab.clearOf(emptyList())
-            for (v in listOf(shield, view)) if (v.isAttachedToWindow || v.parent != null) runCatching { wm.removeViewImmediate(v) }
+            WorkingTab.point(null)
+            drop(shield)
+            view.leave(ticked)
             gone.countDown()
         }
         if (Looper.myLooper() == Looper.getMainLooper()) off.run()
@@ -189,24 +202,51 @@ class Highlight(private val svc: MittenService, private val say: String, private
         }
     }
 
-    private inner class Sheet(ctx: Context) : View(ctx) {
+    private fun drop(v: View) {
+        if (v.isAttachedToWindow || v.parent != null) runCatching { wm.removeViewImmediate(v) }
+    }
+
+    private fun dp(v: Float) = Look.dp(svc, v)
+
+    private fun tone(name: String) = Look.TONES.getValue(name).let { if (Look.wanted(svc)) it.dark else it.light }
+
+    private fun line() = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    // A pale edge under the line keeps it visible on any app's colours.
+    private fun twice(c: Canvas, line: Paint, draw: Canvas.() -> Unit) {
+        line.strokeWidth = dp(6f).toFloat()
+        line.color = Look.white
+        c.draw()
+        line.strokeWidth = dp(3f).toFloat()
+        line.color = Look.accent
+        c.draw()
+    }
+
+    private inner class Sheet(ctx: Context) : ViewGroup(ctx) {
         private var target: Aimed? = null
+        private val ring = Ring(ctx)
+        private val bubble = Bubble(ctx)
+
+        // Where the box is drawn in this window, kept while it hides so a tick can still land there.
+        private var box: RectF? = null
+        private var arrived = false
 
         // Where on the screen the words are drawn, if they are.
         var words: Rect? = null
             private set
         private var hiddenAt = 0L
         private val at = IntArray(2)
-        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val ink = TextPaint(Paint.ANTI_ALIAS_FLAG)
 
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            for (v in listOf(ring, bubble)) {
+                v.alpha = 0f
+                addView(v)
+            }
         }
 
         fun aim(a: Aimed?) {
@@ -214,9 +254,8 @@ class Highlight(private val svc: MittenService, private val say: String, private
             target = a
             if (a == null) hiddenAt = SystemClock.uptimeMillis()
             val r = a?.at
-            WorkingTab.clearOf(listOfNotNull(r))
             android.util.Log.i("mitten", if (r == null) "highlight: hidden" else "highlight: at ${r.toShortString()}")
-            invalidate()
+            put()
         }
 
         // Android tells it only that a touch began somewhere below, never where, and can say so after what it tapped is gone.
@@ -225,11 +264,9 @@ class Highlight(private val svc: MittenService, private val say: String, private
             return false
         }
 
-        override fun onConfigurationChanged(c: android.content.res.Configuration) = invalidate()
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = put()
 
-        private fun dp(v: Float) = Look.dp(context, v)
-
-        private fun tone(name: String) = Look.TONES.getValue(name).let { if (Look.wanted(svc)) it.dark else it.light }
+        override fun onConfigurationChanged(c: android.content.res.Configuration) = put()
 
         private fun room(keys: Int?): Keys.Box {
             val i = if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -245,7 +282,193 @@ class Highlight(private val svc: MittenService, private val say: String, private
             return Keys.Box(i.left + m, maxOf(i.top, bar) + m, width - i.right - m, minOf(height - maxOf(i.bottom, bar), keys ?: height) - m)
         }
 
-        private fun wrapped(max: Int): StaticLayout {
+        // Boxes the target and sets the words beside it, at once: only the first time does the box travel there.
+        private fun put() {
+            words = null
+            val (r, menu, keys) = target ?: run {
+                ring.hide()
+                bubble.hide()
+                if (on) WorkingTab.point(emptyList())
+                cover()
+                return
+            }
+            if (!on || width == 0) return
+            // The window may not start at the screen's corner, and the target's bounds are the screen's.
+            getLocationOnScreen(at)
+            val stroke = dp(3f)
+            val out = stroke + dp(2f)
+            val b = Keys.Box(
+                maxOf(r.left - at[0] - out, stroke), maxOf(r.top - at[1] - out, stroke),
+                minOf(r.right - at[0] + out, width - stroke), minOf(r.bottom - at[1] + out, height - stroke),
+            )
+            val to = RectF(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
+            box = to
+            val room = room(keys?.minus(at[1]))
+            val padX = dp(Space.s16)
+            val padY = dp(Space.s12)
+            val text = bubble.wrapped((minOf(room.right - room.left, dp(340f)) - 2 * padX).coerceAtLeast(1))
+            fun placed(m: Keys.Box?) = place(b, text.width + 2 * padX, text.height + 2 * padY, room, dp(Space.s12), dp(40f), dp(72f), dp(20f), m)
+            val outer = menu?.let { Keys.Box(minOf(it.left - at[0], b.left), minOf(it.top - at[1], b.top), maxOf(it.right - at[0], b.right), maxOf(it.bottom - at[1], b.bottom)) }
+            val spot = outer?.let { placed(it) } ?: placed(null)
+            val said = spot?.label?.let { Rect(it.left + at[0], it.top + at[1], it.right + at[0], it.bottom + at[1]) }
+            words = said
+            WorkingTab.point(listOfNotNull(r, said))
+            cover()
+            if (spot != null) bubble.set(text, spot, b)
+            if (arrived) {
+                ring.set(to)
+                if (spot != null) bubble.show(0L, Motion.fast)
+            } else {
+                arrived = true
+                ring.fly(from() ?: around(to.centerX(), to.centerY()), to)
+                if (spot != null) bubble.show(Motion.fast, Motion.base)
+            }
+        }
+
+        private fun around(x: Float, y: Float) = (dp(Size.round) / 2f).let { RectF(x - it, y - it, x + it, y + it) }
+
+        // Out of the run's last box, else out of Mitten's face.
+        private fun from(): RectF? {
+            val (x, y) = last?.takeIf { it.first == Agent.logId }?.second ?: WorkingTab.face() ?: return null
+            return around(x - at[0], y - at[1])
+        }
+
+        // They tapped the words, so the box leaves from under their finger and shows them where to tap instead.
+        fun replay() {
+            val w = words ?: return
+            if (on) box?.let { ring.fly(around(w.exactCenterX() - at[0], w.exactCenterY() - at[1]), it) }
+        }
+
+        fun leave(ticked: Boolean) {
+            val b = box ?: return drop(this)
+            last = Agent.logId to (b.centerX() + at[0] to b.centerY() + at[1])
+            bubble.animate().alpha(0f).setStartDelay(0L).setDuration(Motion.fast).start()
+            if (ticked) ring.tick(b)
+            // A timer, since with animations off the tick would otherwise be gone before it is seen.
+            main.postDelayed({
+                ring.animate().alpha(0f).setStartDelay(0L).setDuration(Motion.fast).start()
+                main.postDelayed({ drop(this) }, Motion.fast)
+            }, if (ticked) Motion.fast + Motion.base else 0L)
+        }
+    }
+
+    // Travels as a small circle that opens into the box, and closes into the tick. It is laid out just around what it draws, so a
+    // frame redraws one outline and never the whole screen; scaling it instead would stretch the line.
+    private inner class Ring(ctx: Context) : View(ctx) {
+        private val now = RectF()
+        private var round = 0f
+        private var good = 0f
+        private var move: ValueAnimator? = null
+        private val line = line()
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val mark = Path()
+
+        fun hide() {
+            move?.cancel()
+            animate().cancel()
+            alpha = 0f
+        }
+
+        fun set(to: RectF) {
+            move?.cancel()
+            draw(to, dp(Radius.r12).toFloat(), 0f)
+            animate().alpha(1f).setStartDelay(0L).setDuration(Motion.fast).start()
+        }
+
+        // Whole from its first frame: a fade would hide the part of the way that shows where it comes from.
+        fun fly(from: RectF, to: RectF) {
+            animate().cancel()
+            alpha = 1f
+            move(from, from.width() / 2, to, dp(Radius.r12).toFloat(), Motion.slow)
+        }
+
+        fun tick(at: RectF) {
+            animate().cancel()
+            alpha = 1f
+            val r = dp(Space.s32) / 2f
+            move(if (now.isEmpty) RectF(at) else RectF(now), round, RectF(at.centerX() - r, at.centerY() - r, at.centerX() + r, at.centerY() + r), r, Motion.fast, ticks = true)
+        }
+
+        private fun move(from: RectF, r0: Float, to: RectF, r1: Float, ms: Long, ticks: Boolean = false) {
+            move?.cancel()
+            move = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = ms
+                interpolator = Motion.ease()
+                addUpdateListener {
+                    val t = it.animatedValue as Float
+                    fun mid(a: Float, b: Float) = a + (b - a) * t
+                    draw(RectF(mid(from.left, to.left), mid(from.top, to.top), mid(from.right, to.right), mid(from.bottom, to.bottom)), mid(r0, r1), if (ticks) t else 0f)
+                }
+                start()
+            }
+        }
+
+        private fun draw(at: RectF, r: Float, g: Float) {
+            now.set(at)
+            round = r
+            good = g
+            val pad = dp(Space.s8)
+            layout(at.left.toInt() - pad, at.top.toInt() - pad, at.right.toInt() + pad, at.bottom.toInt() + pad)
+            invalidate()
+        }
+
+        override fun onDraw(c: Canvas) {
+            c.translate(-left.toFloat(), -top.toFloat())
+            if (good < 1f) twice(c, line) { drawRoundRect(now, round, round, line) }
+            if (good == 0f) return
+            fill.color = tone("good")
+            fill.alpha = (255 * good).toInt()
+            c.drawRoundRect(now, round, round, fill)
+            line.color = Look.white
+            line.alpha = fill.alpha
+            line.strokeWidth = dp(Border.strong).toFloat()
+            c.drawRoundRect(now, round, round, line)
+            val u = dp(Space.s4).toFloat()
+            mark.rewind()
+            mark.moveTo(now.centerX() - 1.6f * u, now.centerY() + 0.1f * u)
+            mark.lineTo(now.centerX() - 0.4f * u, now.centerY() + 1.3f * u)
+            mark.lineTo(now.centerX() + 1.7f * u, now.centerY() - 1.2f * u)
+            line.color = tone("paper")
+            line.alpha = fill.alpha
+            c.drawPath(mark, line)
+        }
+    }
+
+    // The words, with the tail or arrow that ties them to the box. Drawn once for each place; it grows from the tip by scale alone.
+    private inner class Bubble(ctx: Context) : View(ctx) {
+        private val line = line()
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val ink = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        private var text: StaticLayout? = null
+        private var spot: Spot? = null
+        private var box: Keys.Box? = null
+
+        fun set(t: StaticLayout, s: Spot, b: Keys.Box) {
+            text = t
+            spot = s
+            box = b
+            val l = s.label
+            val tip = s.to ?: tip(l, b)
+            val pad = dp(Space.s12)
+            layout(minOf(l.left, tip.first) - pad, minOf(l.top, tip.second) - pad, maxOf(l.right, tip.first) + pad, maxOf(l.bottom, tip.second) + pad)
+            pivotX = (tip.first - left).toFloat()
+            pivotY = (tip.second - top).toFloat()
+            invalidate()
+        }
+
+        fun hide() {
+            animate().cancel()
+            alpha = 0f
+        }
+
+        fun show(after: Long, ms: Long) {
+            alpha = 0f
+            scaleX = Motion.scaleFrom
+            scaleY = Motion.scaleFrom
+            animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(after).setDuration(ms).setInterpolator(Motion.ease()).withLayer().start()
+        }
+
+        fun wrapped(max: Int): StaticLayout {
             val step = context.texts.row
             ink.typeface = Look.font(context, Weight.strong)
             ink.textSize = Look.px(context, step)
@@ -259,88 +482,50 @@ class Highlight(private val svc: MittenService, private val say: String, private
         }
 
         override fun onDraw(c: Canvas) {
-            words = null
-            main.post { cover() }
-            val (r, menu, keys) = target ?: return
-            // The window may not start at the screen's corner, and the target's bounds are the screen's.
-            getLocationOnScreen(at)
-            val stroke = dp(3f)
-            val out = stroke + dp(2f)
-            val box = Keys.Box(
-                maxOf(r.left - at[0] - out, stroke), maxOf(r.top - at[1] - out, stroke),
-                minOf(r.right - at[0] + out, width - stroke), minOf(r.bottom - at[1] + out, height - stroke),
-            )
-            val shape = RectF(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(), box.bottom.toFloat())
+            val t = text ?: return
+            val (l, from, to) = spot ?: return
+            c.translate(-left.toFloat(), -top.toFloat())
             val round = dp(Radius.r12).toFloat()
-            twice(c, stroke) { drawRoundRect(shape, round, round, line) }
-
-            val room = room(keys?.minus(at[1]))
-            val padX = dp(Space.s16)
-            val padY = dp(Space.s12)
-            val text = wrapped((minOf(room.right - room.left, dp(340f)) - 2 * padX).coerceAtLeast(1))
-            fun placed(m: Keys.Box?) = place(box, text.width + 2 * padX, text.height + 2 * padY, room, dp(Space.s12), dp(40f), dp(72f), dp(20f), m)
-            val around = menu?.let { Keys.Box(minOf(it.left - at[0], box.left), minOf(it.top - at[1], box.top), maxOf(it.right - at[0], box.right), maxOf(it.bottom - at[1], box.bottom)) }
-            val spot = around?.let { placed(it) } ?: placed(null) ?: return
-            val l = spot.label
-            val bubble = RectF(l.left.toFloat(), l.top.toFloat(), l.right.toFloat(), l.bottom.toFloat())
-            val shell = Path().apply { addRoundRect(bubble, round, round, Path.Direction.CW) }
-            if (spot.from != null && spot.to != null) twice(c, stroke) { arrow(this, spot.from, spot.to) } else shell.op(tail(l, box), Path.Op.UNION)
-            val said = Rect(l.left + at[0], l.top + at[1], l.right + at[0], l.bottom + at[1])
-            words = said
-            WorkingTab.clearOf(listOf(r, said))
-            fill.color = tone("peach")
+            val shell = Path().apply { addRoundRect(RectF(l.left.toFloat(), l.top.toFloat(), l.right.toFloat(), l.bottom.toFloat()), round, round, Path.Direction.CW) }
+            if (from != null && to != null) twice(c, line) { arrow(this, from, to) } else shell.op(tail(l, box ?: return), Path.Op.UNION)
+            fill.color = tone(if (answer) "card" else "peach")
             fill.setShadowLayer(dp(4f).toFloat(), 0f, dp(1f).toFloat(), 0x33000000)
             c.drawPath(shell, fill)
             fill.clearShadowLayer()
             line.strokeWidth = dp(Border.hair).toFloat()
-            line.color = tone("cheek")
+            line.color = tone(if (answer) "line" else "cheek")
             c.drawPath(shell, line)
-            c.save()
-            c.translate(bubble.left + padX, bubble.top + padY)
-            text.draw(c)
-            c.restore()
+            c.translate((l.left + dp(Space.s16)).toFloat(), (l.top + dp(Space.s12)).toFloat())
+            t.draw(c)
+        }
+
+        private fun tip(l: Keys.Box, b: Keys.Box): Pair<Int, Int> {
+            val inset = dp(20f)
+            val x = ((b.left + b.right) / 2).coerceIn(l.left + inset, maxOf(l.left + inset, l.right - inset))
+            val y = ((b.top + b.bottom) / 2).coerceIn(l.top + inset, maxOf(l.top + inset, l.bottom - inset))
+            return when {
+                l.top >= b.bottom -> x to l.top - dp(Space.s8)
+                l.bottom <= b.top -> x to l.bottom + dp(Space.s8)
+                l.left >= b.right -> l.left - dp(Space.s8) to y
+                else -> l.right + dp(Space.s8) to y
+            }
         }
 
         // Without an arrow the words lie right beside the target; the tail ties them to it, or they read as a button of their own.
-        private fun tail(l: Keys.Box, box: Keys.Box) = Path().apply {
-            val long = dp(Space.s8).toFloat()
+        private fun tail(l: Keys.Box, b: Keys.Box) = Path().apply {
             val half = dp(Space.s8).toFloat()
-            val room = dp(20f)
-            val upright = l.top >= box.bottom || l.bottom <= box.top
-            val x = ((box.left + box.right) / 2).coerceIn(l.left + room, maxOf(l.left + room, l.right - room)).toFloat()
-            val y = ((box.top + box.bottom) / 2).coerceIn(l.top + room, maxOf(l.top + room, l.bottom - room)).toFloat()
+            val (x, y) = tip(l, b).let { it.first.toFloat() to it.second.toFloat() }
             // It starts inside the words, so the two outlines join without a seam.
-            fun up(edge: Int, to: Float) {
-                moveTo(x - half, edge - to)
-                lineTo(x - half, edge.toFloat())
-                lineTo(x, edge + to)
-                lineTo(x + half, edge.toFloat())
-                lineTo(x + half, edge - to)
-            }
-            fun aside(edge: Int, to: Float) {
-                moveTo(edge - to, y - half)
-                lineTo(edge.toFloat(), y - half)
-                lineTo(edge + to, y)
-                lineTo(edge.toFloat(), y + half)
-                lineTo(edge - to, y + half)
-            }
-            when {
-                upright && l.top >= box.bottom -> up(l.top, -long)
-                upright -> up(l.bottom, long)
-                l.left >= box.right -> aside(l.left, -long)
-                else -> aside(l.right, long)
+            if (l.top >= b.bottom || l.bottom <= b.top) {
+                val inside = if (y < l.top) 2 * half else -2 * half
+                moveTo(x, y)
+                for ((dx, dy) in listOf(-half to inside / 2, -half to inside, half to inside, half to inside / 2)) lineTo(x + dx, y + dy)
+            } else {
+                val inside = if (x < l.left) 2 * half else -2 * half
+                moveTo(x, y)
+                for ((dx, dy) in listOf(inside / 2 to -half, inside to -half, inside to half, inside / 2 to half)) lineTo(x + dx, y + dy)
             }
             close()
-        }
-
-        // A pale edge under the line keeps it visible on any app's colours.
-        private fun twice(c: Canvas, stroke: Int, draw: Canvas.() -> Unit) {
-            line.strokeWidth = stroke + dp(3f).toFloat()
-            line.color = Look.white
-            c.draw()
-            line.strokeWidth = stroke.toFloat()
-            line.color = Look.accent
-            c.draw()
         }
 
         private fun arrow(c: Canvas, from: Pair<Int, Int>, to: Pair<Int, Int>) {
