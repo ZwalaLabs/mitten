@@ -61,6 +61,10 @@ class AskActivity : Activity() {
     private lateinit var askCard: LinearLayout
     private lateinit var question: TextView
     private lateinit var questionScroll: ScrollView
+    private lateinit var memoScroll: ScrollView
+    private lateinit var choiceScroll: ScrollView
+    private lateinit var answers: LinearLayout
+    private lateinit var controls: LinearLayout
     private lateinit var readHint: View
     private lateinit var sourceIcon: ImageView
     private lateinit var source: TextView
@@ -90,6 +94,8 @@ class AskActivity : Activity() {
     private var typed = false
     // The keyboard leaves too little room above it for the whole head.
     private var cramped = false
+    // A phone held sideways: stacked buttons would leave a question no room.
+    private var low = false
     private lateinit var menu: View
     private lateinit var sheet: LinearLayout
     private lateinit var pane: FrameLayout
@@ -207,8 +213,10 @@ class AskActivity : Activity() {
             val v = window.decorView
             val now = Build.VERSION.SDK_INT >= 30 && v.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true &&
                 Rect().also(v::getWindowVisibleDisplayFrame).height() < dp(HEAD_ROOM)
-            if (now != cramped) {
+            val flat = low()
+            if (now != cramped || flat != low) {
                 cramped = now
+                low = flat
                 render()
             }
         }
@@ -374,13 +382,8 @@ class AskActivity : Activity() {
         // About six lines tall, so a long question scrolls inside its card and never pushes the slide or "no" off screen.
         questionScroll = object : ScrollView(this) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
-                super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(minOf(question.lineHeight * 6, View.MeasureSpec.getSize(heightMeasureSpec)), View.MeasureSpec.AT_MOST))
-        }.apply {
-            isVerticalFadingEdgeEnabled = true
-            setFadingEdgeLength(dp(Space.s24))
-            isScrollbarFadingEnabled = false
-            defaultFocusHighlightEnabled = false
-            addView(question)
+                super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(minOf(question.lineHeight * (if (low && Agent.picking) 2 else 6), View.MeasureSpec.getSize(heightMeasureSpec)), View.MeasureSpec.AT_MOST))
+        }.holding(question).apply {
             setOnScrollChangeListener { _, _, _, _, _ -> checkRead() }
         }
         question.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> checkRead() }
@@ -414,13 +417,19 @@ class AskActivity : Activity() {
         yes = button("yes", Btn.PRIMARY) { decide(true) }.apply { filterTouchesWhenObscured = true }
         deny = button("no, don't", Btn.LINE) { decide(false) }
         choiceRow = row()
+        choiceScroll = ScrollView(this).holding(choiceRow)
+        answers = LinearLayout(this).apply { isBaselineAligned = false }
+        controls = LinearLayout(this).apply { isBaselineAligned = false }
         memoText = text(Type.text18, "", Look.ink, Weight.strong)
         memoCard = column {
             background = box(Look.card, Radius.card)
             setPadding(dp(Space.s16), dp(Space.s16), dp(Space.s16), dp(Space.s16))
-            addView(memoText)
             memoError = text(Type.text16, "", Look.ember).apply { visibility = View.GONE }
-            addView(memoError, lp { topMargin = dp(Space.s8) })
+            memoScroll = ScrollView(this@AskActivity).holding(column {
+                addView(memoText)
+                addView(memoError, lp { topMargin = dp(Space.s8) })
+            })
+            addView(memoScroll, lp(weight = 1f))
         }
         memoButtons = row {
             addView(button("don't save", Btn.LINE) { keepMemo(false) }.apply { filterTouchesWhenObscured = true }, lp(0, WRAP_CONTENT, 1f) { marginEnd = dp(Space.s12) })
@@ -550,18 +559,14 @@ class AskActivity : Activity() {
             val chipBleed = dp((Size.touch - Size.chip) / 2f)
             addView(voice, lp { topMargin = dp(Space.s8) })
             addView(steps, lp { topMargin = dp(Space.s24) })
-            // On a small screen or with large text these two give up height and scroll, so the buttons under them stay on screen.
+            // On a small screen or with large text these three give up height and scroll, so the buttons under them stay on screen.
             addView(askCard, lp(weight = 1f) { topMargin = dp(Space.s24) })
-            addView(memoCard, lp { topMargin = dp(Space.s24) })
+            addView(memoCard, lp(weight = 1f) { topMargin = dp(Space.s24) })
             addView(resultBox, lp(weight = 1f) { topMargin = dp(Space.s8); bottomMargin = -dp(Space.s8); marginStart = -dp(Space.s12); marginEnd = -dp(Space.s12) })
             addView(chips, lp { topMargin = dp(Space.s16) - chipBleed; bottomMargin = -chipBleed })
-            addView(slide, lp { topMargin = dp(Space.s16) })
-            addView(yes, lp { topMargin = dp(Space.s16) })
-            addView(choiceRow, lp { topMargin = dp(Space.s16) })
-            addView(deny, lp { topMargin = dp(Space.s12) })
+            addView(answers, lp { topMargin = dp(Space.s16) })
             addView(memoButtons, lp { topMargin = dp(Space.s16) })
-            addView(goOn, lp { topMargin = dp(Space.s24) })
-            addView(stopBtn, lp { topMargin = dp(Space.s16) })
+            addView(controls, lp())
             addView(fix, lp { topMargin = dp(Space.s24) })
             addView(input, lp { topMargin = dp(Space.s16) })
             addView(FrameLayout(this@AskActivity).apply {
@@ -925,8 +930,14 @@ class AskActivity : Activity() {
         head.eye.isClickable = Agent.waiting
         // The question in large text, and the field over a small phone's keyboard, need his room more than he does.
         val brief = cramped && !approveVisible
-        head.eye.visibility = if (brief || approveVisible && large()) View.GONE else View.VISIBLE
-        head.line.visibility = if (brief && state == "idle") View.GONE else View.VISIBLE
+        val asking = approveVisible || memoVisible
+        arrange()
+        source.visibility = if (low && (large() || Agent.picking)) View.GONE else View.VISIBLE
+        sourceIcon.visibility = source.visibility
+        head.eye.visibility = if (brief || large() && (asking || low) || low && (asking || goOnVisible)) View.GONE else View.VISIBLE
+        head.line.visibility = if (brief && state == "idle" || low && asking && !judging && !answering && held == null) View.GONE else View.VISIBLE
+        // On a phone held sideways it would push the question itself off the sheet.
+        head.title.visibility = if (low && approveVisible) View.GONE else View.VISIBLE
         head.title.lead = !brief
         // Without him the title starts beside the menu button, which reaches this far past the sheet's padding.
         head.title.setPadding(0, 0, if (brief && resting) dp(Space.s16 + Size.round - Space.s24) + dp(Space.s8) else 0, 0)
@@ -967,6 +978,7 @@ class AskActivity : Activity() {
         if (!memoVisible) memoFor = -1
         else if (memo?.first != memoFor || running != memoRunning) {
             memoFor = memo?.first ?: -1
+            memoScroll.scrollTo(0, 0)
             memoRunning = running
             memoShown = SystemClock.uptimeMillis()
         }
@@ -986,7 +998,11 @@ class AskActivity : Activity() {
                 choiceRow.addView(b, if (stack) lp { if (i > 0) topMargin = dp(Space.s12) } else lp(0, WRAP_CONTENT, 1f) { if (i > 0) marginStart = dp(Space.s12) })
             }
         }
-        choiceRow.visibility = if (picks.isEmpty()) View.GONE else View.VISIBLE
+        choiceScroll.visibility = if (picks.isEmpty()) View.GONE else View.VISIBLE
+        // Four options in large text need more than the screen; the question gives up less than they do.
+        val picking = picks.isNotEmpty() && Agent.picking
+        (answers.layoutParams as LinearLayout.LayoutParams).weight = if (picking) 3f else 0f
+        (askCard.layoutParams as LinearLayout.LayoutParams).weight = if (picking && low) 0f else 1f
         val slid = Agent.waiting && Agent.money
         slide.visibility = if (approveVisible && picks.isEmpty() && slid) View.VISIBLE else View.GONE
         yes.visibility = if (approveVisible && picks.isEmpty() && !slid) View.VISIBLE else View.GONE
@@ -1035,12 +1051,28 @@ class AskActivity : Activity() {
         })
     }
 
+    private fun arrange() {
+        val way = if (low) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        if (answers.childCount > 0 && answers.orientation == way) return
+        fun fill(into: LinearLayout, all: List<View>, top: (View) -> Float) {
+            into.removeAllViews()
+            into.orientation = way
+            // Side by side the yes is on the right, as on every pair of buttons here.
+            (if (low) all.reversed() else all).forEach { v ->
+                into.addView(v, if (low) lp(0, WRAP_CONTENT, 1f) { topMargin = dp(top(all[0])); if (v !== all.last()) marginStart = dp(Space.s12) }
+                    else lp(weight = if (v === choiceScroll) 1f else 0f) { topMargin = dp(top(v)) })
+            }
+        }
+        fill(answers, listOf(slide, yes, choiceScroll, deny)) { if (it === deny) Space.s12 else 0f }
+        fill(controls, listOf(goOn, stopBtn)) { if (it === goOn) Space.s24 else Space.s16 }
+    }
+
     private fun checkRead() {
         val more = questionScroll.canScrollVertically(1)
         if (!more) readAll = true
         slide.locked = !readAll
         // Posted, because a change made during layout can leave the card at its old height.
-        readHint.post { readHint.visibility = if (more) View.VISIBLE else View.GONE }
+        readHint.post { readHint.visibility = if (more && !low) View.VISIBLE else View.GONE }
     }
 
     private fun renderStop() {
