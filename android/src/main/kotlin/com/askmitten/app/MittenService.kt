@@ -213,7 +213,8 @@ class MittenService : AccessibilityService() {
         private const val MAX_NEWEST_SCROLLS = 10
         private const val MAX_DATE = 40
         private val DATE = Regex("\\d\\s?[./\\-年月]\\s?\\d")
-        private val CLOCK = Regex("\\b\\d{1,2}[:.]\\d{2}\\b")
+        // A line of a printed screen that is part of a message.
+        private val SIDED = Regex(" \\((?:${Sides.YOU}|${Sides.THEM}|${Regex.escape(Sides.UNSURE)}|in \\[\\d+])\\)$")
         // Gate.chatKey never starts with a control character, so this prefix keeps app-wide marks apart from chat titles.
         private const val STRANGER_APP = "\u0001app:"
         private const val CHAT_SETTLE_MS = 5000L
@@ -2482,7 +2483,11 @@ class MittenService : AccessibilityService() {
             return "$head, which doesn't read as $name; nothing typed. If it is the chat the user meant, type with phone type; " +
                 "if not, tell the user $wrong\n" + finalScreen()
         }
-        if (text.isBlank()) return finalScreen().let { if (atEnd) "$head${newest(it)}\n$it${inOrder(clip(title, 60))}" else "$head\n$it" }
+        if (text.isBlank()) return finalScreen().let {
+            if (!atEnd) return@let "$head\n$it"
+            val read = ChatSoFar(pkg, clip(title, 60), Agent.logId, messages).also { r -> soFar = r }
+            "$head${newest(it)}\n$it${read.list(older)}"
+        }
         val held = boxText(box)
         if (held.isNotBlank() && !ownField(box)) {
             return "$head; nothing typed: its message box holds the user's unsent text “${clip(held.trim(), 60)}”. For a draft, leave it and say so. " +
@@ -2501,7 +2506,7 @@ class MittenService : AccessibilityService() {
     private fun newest(screen: String): String {
         val last = screen.lineSequence().mapNotNull { l ->
             val i = l.takeIf { it.startsWith('[') }?.substringAfter('[')?.substringBefore(']')?.toIntOrNull()?.minus(1) ?: return@mapNotNull null
-            bounds.getOrNull(i)?.takeIf { CLOCK.containsMatchIn(l) }?.let { l to it.bottom }
+            bounds.getOrNull(i)?.takeIf { ChatSoFar.CLOCK.containsMatchIn(l) }?.let { l to it.bottom }
         }.maxByOrNull { it.second }?.first ?: return ""
         return when {
             last.endsWith(" (${Sides.YOU})") -> "; the newest message is the user's own, with nothing from them after it"
@@ -2511,17 +2516,17 @@ class MittenService : AccessibilityService() {
         }
     }
 
-    // Rows show a time but no day. Replayed with this list, 118 of 120 questions about the last messages came out right; with who, day and rank on the screen's own rows, 64 of 90.
-    private fun inOrder(name: String): String {
-        if (messages.all { it.side == Sides.UNSURE }) return ""
-        val met = HashSet<String>()
-        val list = messages.withIndex().joinToString("\n") { (i, m) ->
-            val first = met.add(m.side)
-            val mark = if (i == 0) " (the newest)" else if (!first) "" else when (m.side) { Sides.YOU -> " (your newest)"; Sides.THEM -> " (their newest)"; else -> "" }
-            "${i + 1}. ${if (m.side == Sides.THEM) name else m.side}$mark, ${m.day}: “${m.text}”"
-        }
-        val theirs = messages.indices.filter { messages[it].side == Sides.THEM }.joinToString(", ") { "${it + 1}" }
-        return "\nThe messages on this screen, newest first, with who wrote each and its day:\n$list" + if (theirs.isEmpty()) "" else "\nFrom $name, newest first: $theirs."
+    // The chat `phone chat` last opened, while it is in front in the same run.
+    private fun reading(): ChatSoFar? = soFar?.takeIf { c -> c.run == Agent.logId && topApp()?.let { it.packageName?.toString() == c.pkg && chatTitle(it)?.let { t -> clip(t, 60) } == c.title } == true }
+
+    // What a scroll in that chat printed, with the chat's list in place of the screen's messages, whose order runs the other way: with both in the print,
+    // a "hello" just after three GIFs came out skipped or misplaced in 10 of 24 replays, with the list alone in 1 of 24.
+    // Nothing here names phone screen: of the replays that ran it next, 13 of 86 were wrong, of the others 2 of 154.
+    private fun readOn(out: String): String {
+        val c = reading()?.takeIf { messages.isNotEmpty() } ?: return out
+        c.add(messages, newer)
+        val list = c.list(older).ifEmpty { return out }
+        return out.lineSequence().filterNot { SIDED.containsMatchIn(it) }.joinToString("\n") + list
     }
 
     // A chat with unread messages opens at the first unread one, above the newest: on the Oppo a reply check then read the older screen as the end.
@@ -3140,13 +3145,16 @@ class MittenService : AccessibilityService() {
         screenHeight = dm.heightPixels
         val lines = ArrayList<Printed>()
         messages = emptyList()
+        older = false
+        newer = false
         days.clear()
         chatScreen = Gate.messagingApp(pkg, smsApp())
         walk(root, false, lines, ArrayList(), 0)
         bare = lines.isEmpty()
         // A row's title comes before the toggle named after it, so it drops out only once the whole screen is read.
-        val sided = if (chatScreen && pkg != null) sides(root, lines, pkg) else emptyMap()
-        for (l in lines) if (!l.plain || l.n !in said) emit(l.n, l.text, sb, sided[l] ?: nodes.lastIndexOf(l.inside).takeIf { it >= 0 }?.let { "in [${it + 1}]" })
+        val printed = lines.filter { !it.plain || it.n !in said }
+        val sided = if (chatScreen && pkg != null) sides(root, printed, pkg) else emptyMap()
+        for (l in printed) emit(l.n, l.text, sb, sided[l] ?: nodes.lastIndexOf(l.inside).takeIf { it >= 0 }?.let { "in [${it + 1}]" })
         if (nodes.isEmpty()) sb.append(if (lines.isEmpty() && Gate.moneyApp(pkg)) NOTHING_READABLE else "(no readable elements)")
         if (!Gate.moneyApp(pkg) && thin(dm) && Endpoint.canLook(this)) sb.append('\n').append(LOOK_HINT)
         if (emptySince?.pkg != pkg) emptySince = null
@@ -3202,10 +3210,11 @@ class MittenService : AccessibilityService() {
 
     private var chatScreen = false
 
-    private class Message(val side: String, val day: String, val text: String)
-
-    // The messages on the screen last read, the lowest first.
-    private var messages: List<Message> = emptyList()
+    // The messages on the screen last read, the lowest first, and whether their list goes on above and below it.
+    private var messages: List<ChatSoFar.Message> = emptyList()
+    private var older = false
+    private var newer = false
+    private var soFar: ChatSoFar? = null
 
     // The dates between messages on that screen, each with its top.
     private val days = ArrayList<Pair<Int, String>>()
@@ -3235,10 +3244,16 @@ class MittenService : AccessibilityService() {
             // Other apps give a date a row of its own.
             for (r in rows.map { it.first }) if (marks[r] == null) found.first { it.sided!!.row == r }.let { p -> days.add(Rect().also { r.getBoundsInScreen(it) }.top to p.text) }
             val dates = days.filter { dated(it.second) }
-            if (messages.isEmpty()) messages = rows.filter { marks[it.first] != null }.map { (r, _) -> r to Rect().also { r.getBoundsInScreen(it) } }
+            if (messages.isNotEmpty()) continue
+            // A list hidden from accessibility (see bareRow) can't say whether it goes on, so it may.
+            fun goesOn(way: Int) = list.actionList.any { it.id == way } || !list.isScrollable && list.collectionInfo == null
+            older = goesOn(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            newer = goesOn(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            messages = rows.filter { marks[it.first] != null }.map { (r, _) -> r to Rect().also { r.getBoundsInScreen(it) } }
                 .sortedByDescending { it.second.bottom }.map { (r, at) ->
-                    val day = dates.filter { it.first < at.bottom }.maxByOrNull { it.first }?.second ?: if (dates.isEmpty()) "on a day the screen doesn't show" else "an earlier day"
-                    Message(marks.getValue(r)!!, day, found.filter { it.sided!!.row == r && it in out }.joinToString(" · ") { it.text })
+                    val day = dates.filter { it.first < at.bottom }.maxByOrNull { it.first }?.second
+                    val own = found.filter { it.sided!!.row == r && it in out }
+                    ChatSoFar.Message(marks.getValue(r)!!, day, own.joinToString(" · ") { it.text }, cut = older && at.top <= lb.top, taps = own.map { lines.indexOf(it) + 1 })
                 }.filter { it.text.isNotBlank() }
         }
         return out
@@ -5011,7 +5026,8 @@ class MittenService : AccessibilityService() {
             return it
         }
         val path = Path().apply { moveTo(x0, y0); lineTo(x1, y1) }
-        return gesture(path, x0, y0, 300, "swiped $dir", "error: swipe failed")
+        // Slower in a chat being read: a fling can pass a whole screen, and its list is joined where two screens overlap.
+        return gesture(path, x0, y0, if (reading() == null) 300 else 600, "swiped $dir", "error: swipe failed")
     }
 
     // The screen printed after a swipe against the one printed before it: the same print means nothing moved, which the agent can't tell from one screen.
@@ -5019,7 +5035,11 @@ class MittenService : AccessibilityService() {
         val before = shown
         val out = then(result)
         if (result.startsWith("error")) return out
-        return if (before.isNotEmpty() && shown == before) out.replaceFirst(result, "$result; the screen didn't change, so there is nothing more that way") else out
+        val still = before.isNotEmpty() && shown == before
+        // The only sign of the end in a list hidden from accessibility.
+        if (still && result == "swiped down") older = false
+        if (still && result == "swiped up") newer = false
+        return readOn(if (still) out.replaceFirst(result, "$result; the screen didn't change, so there is nothing more that way") else out)
     }
 
     // Gboard's window spans the whole screen (2337 of 2400 px on the emulator), so its keys say where it starts; false when none were read.
@@ -5442,6 +5462,7 @@ class MittenService : AccessibilityService() {
         }
         if (r.startsWith("error")) return r
         settle()
+        if (verb == "swipe" && reading() != null) readOn(screen())
         return guard() ?: r.takeIf { it.startsWith("typed in the message") } ?: "ok"
     }
 
@@ -5533,7 +5554,7 @@ class MittenService : AccessibilityService() {
             batchEnd = 0L
             batchInRun = false
         }
-        return out.append(finalScreen()).toString()
+        return out.append(finalScreen()).toString().let { if (parsed.any { t -> t[0].first.lowercase() == "swipe" }) readOn(it) else it }
     }
 
     // One per launcher entry, not per label or package: the Oppo has Phone and Contacts as two entries of com.android.contacts.

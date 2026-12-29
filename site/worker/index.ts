@@ -18,8 +18,6 @@ interface Env {
 }
 
 const HN_MAX_DOWNLOADS = 10;
-// Countries where Play Protect's enhanced fraud protection can block a sideloaded app that uses screen access.
-const PLAY_PROTECT_PILOT = new Set(['IN', 'BR', 'SG', 'TH']);
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -285,9 +283,7 @@ export default {
       if (pathname === '/dl/latest' && reading) return await latest(request);
       if (pathname.startsWith('/dl/') && reading) return await early(request, env, pathname);
       if (pathname === '/api/hn' && reading) {
-        const country = (request as Request & { cf?: { country?: string } }).cf?.country;
-        const pilot = country ? PLAY_PROTECT_PILOT.has(country) : null;
-        return json({ left: await hnLeft(env), cap: EARLY_CAP, version: env.APK_VERSION, pilot });
+        return json({ left: await hnLeft(env), cap: EARLY_CAP, version: env.APK_VERSION });
       }
       if (pathname === '/api/release' && reading) return json({ version: await released() });
       if (pathname === '/api/where' && reading) {
