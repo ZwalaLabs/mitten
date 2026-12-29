@@ -5,8 +5,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-// Mitten's outline on his 120 grid: his body, and the point he grows to show something. Body and point are one convex path, so
-// they have one edge and one fill, and it is changed in place, so a frame allocates nothing.
+// Body and point are one convex path, so they have one edge and one fill; it is changed in place, so a frame allocates nothing.
 class Outline {
     val path = Path().also(::whole)
 
@@ -55,7 +54,6 @@ class Outline {
         const val TIP = 73f
         private const val SUNK = 40f
         private const val MIDDLE = GRID / 2
-        // How far back along each side the tip starts to round.
         private const val ROUND = 5f
         private const val FLAT = 8.238f
         private const val STEPS = 24

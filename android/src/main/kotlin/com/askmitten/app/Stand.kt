@@ -8,31 +8,29 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-// What is ringed and where Mitten stands to point at it. It knows only bounds, in px, never an app or a word.
+// It knows only bounds, in px, never an app or a word.
 object Stand {
-    // room: where he and his words may be. end: right, or left in a right-to-left layout.
     data class Screen(val wide: Int, val high: Int, val dp: Float, val room: Box, val rtl: Boolean = false) {
         // Whole px, as Look.dp gives what is drawn.
         fun px(v: Float) = (v * dp).toInt()
     }
 
-    // Something inside a target. leaf: it has no children.
+    // words: it has some, or a description. leaf: it has no children.
     data class Part(val at: Box, val words: Boolean, val leaf: Boolean)
 
     // The middle of the ring's line.
     data class Ring(val at: Box, val corner: Float)
 
-    // One way to set the words: how wide they are, and how high their pill is.
+    // wide is the words' own, high their pill's.
     data class Words(val wide: Int, val high: Int)
 
-    // text: the left of the words. flat: it runs off the screen's end, as the tab does, so it has no corners there.
+    // text: the left of the words. flat: it runs off the screen's end, as the tab does.
     data class Pill(val at: Box, val text: Int, val words: Words, val flat: Boolean)
 
     // all: him with his white edge, and the words.
     data class Spot(val place: Place, val pill: Pill?, val all: Box)
 
-    // The target, or in a row about as wide as the screen only its label and the icon before that, so he can stand in the row's
-    // own empty half. Without a label in its first half, as on a wide button, it is the whole row.
+    // Of a row about as wide as the screen only its label and the icon before that, so he can stand in the row's own empty half.
     fun ringed(at: Box, parts: List<Part>, screen: Screen): Box {
         if (4 * (at.right - at.left) < 3 * screen.wide) return at
         if (screen.rtl) return flip(ringed(flip(at, screen), parts.map { it.copy(at = flip(it.at, screen)) }, screen.copy(rtl = false)), screen)
@@ -53,9 +51,7 @@ object Stand {
         return Ring(g, minOf(Radius.card * screen.dp, (g.right - g.left) / 2f, (g.bottom - g.top) / 2f))
     }
 
-    // r: what is ringed. high: his own height. words: the ways to set them, best first. busy: the bounds of everything else worth
-    // reading. The first place that fits and covers none of it, else the one that covers least, else the same without the words;
-    // null when he fits nowhere and the ring has to do.
+    // high: his own height. words: the ways to set them, best first. Null when he fits nowhere and the ring has to do.
     fun spot(r: Box, high: Int, words: List<Words>, busy: List<Box>, screen: Screen): Spot? {
         if (screen.rtl) {
             val ltr = screen.copy(rtl = false, room = flip(screen.room, screen))
@@ -66,7 +62,6 @@ object Stand {
         return null
     }
 
-    // One place that fits; left to bottom are the bounds of all of him and the words.
     private class Try(val place: Place, val pill: Pill?, val left: Float, val top: Float, val right: Float, val bottom: Float) {
         fun covers(b: Box): Double {
             val wide = minOf(b.right.toFloat(), right) - maxOf(b.left.toFloat(), left)
@@ -77,7 +72,7 @@ object Stand {
         fun spot() = Spot(place, pill, Box(floor(left).toInt(), floor(top).toInt(), ceil(right).toInt(), ceil(bottom).toInt()))
     }
 
-    // Beside the ring on the side with more room, then on the other, then above it, then below.
+    // Best first, since the first of those that cover as little is taken.
     private fun tries(ring: Ring, high: Int, w: Words?, screen: Screen): List<Try> {
         val g = ring.at
         val room = screen.room

@@ -21,11 +21,9 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-// Somewhere for Mitten to be: his middle on the screen, the px to one unit of his grid, and the way he points there.
+// x and y: his middle on the screen. size: the px to one unit of his grid.
 data class Place(val x: Float, val y: Float, val size: Float, val aim: Float = 0f)
 
-// How he is drawn out of his tab. point and edge: how much of his point and of his white edge he shows, 0 to 1. landedAt: since
-// when he has stood still, on the animations' clock, or 0 while he flies.
 class Pose {
     var x = 0f
     var y = 0f
@@ -33,6 +31,8 @@ class Pose {
     var aim = 0f
     var point = 0f
     var edge = 0f
+
+    // On the animations' clock, or 0 while he flies.
     var landedAt = 0L
 
     fun set(p: Pose) {
@@ -54,8 +54,7 @@ class Pose {
     }
 }
 
-// Mitten himself as the pointer: he leaves his tab, flies to a place, waits there with a nod now and then, and flies home. aim and
-// home are for the main thread, and each starts from wherever he is.
+// aim and home are for the main thread, and each starts from wherever he is.
 class Pointer(private val svc: MittenService) {
     private companion object {
         // The flight home, and a frame each to start it, end it, show the tab's face and take the window away.
@@ -81,7 +80,7 @@ class Pointer(private val svc: MittenService) {
         addUpdateListener { step(it.animatedFraction) }
     }
 
-    // Where he should be; null is his tab.
+    // null is his tab.
     private var place: Place? = null
     private var to = Place(0f, 0f, 0f)
     private var out = false
@@ -215,7 +214,7 @@ class Pointer(private val svc: MittenService) {
         }
     }
 
-    // From (x, y) to the spot on the ring that his tip will rest before, so that he points at it all the way there.
+    // To the spot on the ring that his tip will rest before, so that he points at it all the way there.
     private fun towards(x: Float, y: Float): Float {
         val reach = Outline.TIP * to.size + dp(Space.s8)
         return atan2(to.y + sin(to.aim) * reach - y, to.x + cos(to.aim) * reach - x)
@@ -226,7 +225,6 @@ class Pointer(private val svc: MittenService) {
     private fun dp(v: Float) = Look.dp(svc, v).toFloat()
 }
 
-// What his tab shows in his place while he is out: a tap there stops the run.
 class Cross(ctx: Context) : View(ctx) {
     private val mark = Path()
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
