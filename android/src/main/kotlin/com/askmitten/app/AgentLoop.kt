@@ -980,7 +980,7 @@ object AgentLoop {
         for ((i, s) in steps.withIndex()) {
             val next = steps.getOrNull(i + 1)?.path == "/turn"
             out = run(r, if (s.path == "/turn" && next) s.copy(pairs = s.pairs + ("next" to "1")) else s)
-            val on = if (s.path == "/turn") MittenService.tapped(out) else !out.startsWith("error:") && "\nstopped at step " !in out
+            val on = if (s.path == "/turn") MittenService.did(out) else !out.startsWith("error:") && "\nstopped at step " !in out
             if (!on && i < steps.lastIndex) return "$out\n(the ${steps.size - i - 1} steps after \"${c.pairs[i].second}\" weren't run)"
         }
         return out

@@ -112,8 +112,12 @@ class MittenService : AccessibilityService() {
         // What a step pointed at prints once they tapped it or held it.
         private const val TAPPED = "continue: the user tapped it"
         private const val HELD = "continue: the user held it and let go"
+        private const val TYPED = "continue: the user typed in it and paused; they may still be typing"
 
         fun tapped(out: String) = out.startsWith(TAPPED) || out.startsWith(HELD)
+
+        // They did the step, so the next one planned after it can show.
+        fun did(out: String) = tapped(out) || out.startsWith(TYPED)
 
         const val POINTED = "pointed"
 
@@ -1280,12 +1284,12 @@ class MittenService : AccessibilityService() {
             }
             when {
                 a in Agent.TURN_DONE -> {
-                    val on = next && (a == Agent.TAPPED || a == Agent.HELD)
+                    val on = next && a in setOf(Agent.TAPPED, Agent.HELD, Agent.TYPED)
                     if (on) ledOn = at?.node()?.let { it to actedAt } else if (a != Agent.CONTINUE) settle()
                     // Taps chained before the turn and a refused change belong to a screen the user has since changed.
                     Agent.breakTaps()
                     Agent.dropChangeRefusal()
-                    if (on) return if (a == Agent.HELD) HELD else TAPPED
+                    if (on) return if (a == Agent.HELD) HELD else if (a == Agent.TYPED) TYPED else TAPPED
                     val out = freshScreen()
                     val back = handBack?.takeIf { it.third == Agent.logId }
                     if (back != null && again && Agent.running && !Agent.halted()) {
@@ -1297,7 +1301,7 @@ class MittenService : AccessibilityService() {
                     val did = when (a) {
                         Agent.TAPPED -> TAPPED
                         Agent.HELD -> HELD
-                        Agent.TYPED -> "continue: the user typed in it and paused; they may still be typing"
+                        Agent.TYPED -> TYPED
                         Agent.LEFT -> "continue: the user touched the screen and what you pointed at is gone; they may have tapped something else"
                         else -> "continue: the user says they did it"
                     }
