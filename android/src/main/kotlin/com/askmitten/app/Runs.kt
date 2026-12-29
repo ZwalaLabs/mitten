@@ -32,6 +32,8 @@ data class RunEntry(
     // Null when the steps were not kept, as for a missed one-time task or routine.
     val steps: List<RunStep>? = emptyList(),
     val proc: String = "",
+    // The clients whose pages it read.
+    val clients: List<String> = emptyList(),
 )
 
 // The log's rules, kept free of Android so they can be unit tested.
@@ -157,6 +159,11 @@ object Runs {
         write(ctx) { RunLog.add(it, RunEntry("m$now-$schedule", task, source, schedule, now, now, RunOutcome.MISSED, result.take(RunLog.MAX_RESULT), null, proc)) }
     }
 
+    fun about(ctx: Context, id: String, clients: List<String>) = write(ctx) { l -> RunLog.update(l, id) { it.copy(clients = (it.clients + clients).distinct()) } }
+
+    // Their page was deleted, and these answers were read from it.
+    fun forget(ctx: Context, client: String) = write(ctx) { l -> l.filter { client !in it.clients } }
+
     fun clear(ctx: Context) = write(ctx) { l -> l.filter { it.end == null } }
 
     private fun write(context: Context, notify: Boolean = true, f: (List<RunEntry>) -> List<RunEntry>) {
@@ -200,6 +207,7 @@ object Runs {
         put("result", e.result)
         e.steps?.let { s -> put("steps", JSONArray(s.map { JSONObject().put("t", it.text).put("a", it.asked).put("w", it.at) })) }
         put("proc", e.proc)
+        if (e.clients.isNotEmpty()) put("clients", JSONArray(e.clients))
     }
 
     private fun parse(text: String): List<RunEntry> {
@@ -216,6 +224,7 @@ object Runs {
                     o.optString("result"),
                     o.optJSONArray("steps")?.let { s -> (0 until s.length()).map { j -> s.getJSONObject(j).let { RunStep(it.getString("t"), it.optBoolean("a"), it.optLong("w")) } } },
                     o.optString("proc"),
+                    o.optJSONArray("clients")?.let { c -> (0 until c.length()).map(c::getString) }.orEmpty(),
                 )
             }.getOrNull()
         }

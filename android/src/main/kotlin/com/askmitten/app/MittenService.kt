@@ -326,7 +326,7 @@ class MittenService : AccessibilityService() {
         private const val ENDED = "error: this task has ended"
         const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
-        private val RUN_SCOPED = setOf("/ask", "/turn", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/replied", "/client", "/screenshot")
+        private val RUN_SCOPED = setOf("/ask", "/turn", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/replied", "/people", "/client", "/screenshot")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
         private const val SHOT_SETTLE_MS = 500L
@@ -1076,6 +1076,10 @@ class MittenService : AccessibilityService() {
         "/replied" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else replied(p).also {
             Agent.readThirdParty()
             Log.i("mitten", "phone replied ${p["app"]}: ${it.substringBefore(':')}")
+        }
+        "/people" -> if (run < 0) NO_RUN else if (Agent.halted()) STOPPED else {
+            Agent.note("looking at your clients' pages")
+            ClientPage.answer(this, p["who"].orEmpty().trim(), mask = !Agent.interactive)
         }
         "/search" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else search(p["q"].orEmpty().trim(), run)
         "/look" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING

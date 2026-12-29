@@ -35,6 +35,13 @@ class PhoneCommandTest {
     }
 
     @Test
+    fun peopleTakesOneNameOrNone() {
+        assertEquals(Call.Route("/people", listOf("who" to "Mei Lin")), route("phone people \"Mei Lin\""))
+        assertEquals(Call.Route("/people", listOf("who" to "Mei Lin")), route("people Mei Lin"))
+        assertEquals(Call.Route("/people", listOf("who" to "")), route("phone people"))
+    }
+
+    @Test
     fun shellChainsPipesAndRedirectsAreRefused() {
         listOf(
             "phone back; phone back",

@@ -1,6 +1,5 @@
 package com.askmitten.app
 
-import android.content.Context
 import android.content.Intent
 import android.graphics.Paint
 import android.text.TextUtils
@@ -13,18 +12,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 
-private fun day(d: LocalDate, today: LocalDate = LocalDate.now()) =
-    if (d.year == today.year || d > today.minusDays(7)) Wording.day(d) else d.format(DateTimeFormatter.ofPattern("d MMM yyyy")).lowercase()
-
-private fun clock(ctx: Context, at: Long) = Wording.clockText(ctx, java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).toLocalTime())
-
-private fun at(ctx: Context, at: Long) = day(RunRows.date(at)) + ", " + clock(ctx, at)
-
-private const val LOOKING = "looking for what's pending in the chat…"
 private const val LOOKING_AT_CALL = "looking for what's pending on your call…"
-private const val NOT_LOOKED = "i didn't get to look for what's pending."
 
 class PeopleScreen(app: MittenActivity) : PageScreen(
     app,
@@ -51,9 +40,9 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
 
     private fun unread(p: Client, calls: List<Call>) = when {
         calls.any(CallNotes::asks) -> "which one is you on your call?"
-        ClientNotes.working(p.id) -> LOOKING
+        ClientNotes.working(p.id) -> ClientPage.LOOKING
         calls.any { CallNotes.working(it.id) } -> LOOKING_AT_CALL
-        else -> NOT_LOOKED
+        else -> ClientPage.NOT_LOOKED
     }
 
     private fun part(label: String, some: List<Client>, who: People) {
@@ -63,7 +52,7 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
     }
 
     private fun row(p: Client, line: String, at: Long): View {
-        val day = if (p.sample) "sample" else if (at > 0) day(RunRows.date(at)) else ""
+        val day = if (p.sample) "sample" else if (at > 0) ClientPage.day(RunRows.date(at)) else ""
         return c.groupRow(null, p.name, line, trailing = c.text(c.texts.line, day, Look.soft)).apply {
             minimumHeight = c.dp(Size.touch + Space.s8)
             (getChildAt(0) as LinearLayout).let { words ->
@@ -123,13 +112,13 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         val waits = theirs.any(CallNotes::waits)
         val now = p.pending + p.followUp + touched.keys
         val notes = (items.map { it.note }.filter { it in now } + now).distinct().sortedByDescending { it.line.at }
-        val facts = p.notes.orEmpty().filter { it.kind in FACTS }
+        val facts = p.notes.orEmpty().filter { it.kind in ClientPage.FACTS }
         val aged = p.aged(System.currentTimeMillis())
         val key = listOf(p.name, p.upTo, aged, notes, facts, working, failure, p.unread, theirs.size, waits, LocalDate.now())
         if (key == drawn) return items.forEach { it.draw() }
         drawn = key
         body.removeAllViews()
-        title(p.name, if (p.sample) "a sample. i made up this person and their chat." else if (p.upTo > 0) "from your chat up to ${at(c, p.upTo)}." + (if (aged) "\nthings may have changed since." else "") else if (theirs.isNotEmpty()) "from your calls." else null)
+        title(p.name, ClientPage.upTo(c, p, theirs))
         if (aged) body.addView(c.button("get the latest chat", Btn.QUIET, small = true) {
             val name = Clients.plain(p.name)
             val task = "get the latest WhatsApp chat for my client ‘$name’"
@@ -141,15 +130,12 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         items = notes.map { Item(it, who) }
         part("pending", items.filter { it.note.kind != NoteKind.WAIT }.map { it.view })
         part("follow up", items.filter { it.note.kind == NoteKind.WAIT }.map { it.view })
-        val before = if (p.stale && p.notes.orEmpty().any { it.call == null }) " what you see here is from before." else ""
-        val said = when {
-            working -> c.text(c.texts.row, LOOKING).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
-            p.unread -> c.banner((failure ?: if (p.stale) "i haven't looked through the newest messages yet." else NOT_LOOKED) + before, c.button("try again", Btn.PRIMARY, small = true) { Clients.note(c, id) })
-            notes.isEmpty() && !waits -> c.text(c.texts.row, "nothing pending in what i've seen.").apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
-            else -> null
+        val said = ClientPage.standing(p, notes.isNotEmpty(), theirs)?.let {
+            if (p.unread && !working) c.banner(it, c.button("try again", Btn.PRIMARY, small = true) { Clients.note(c, id) })
+            else c.text(c.texts.row, it).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
         }
         said?.let { body.addView(it, lp { topMargin = c.dp(Space.s24) }) }
-        part("what i know", FACTS.mapNotNull { (k, label) -> facts.firstOrNull { it.kind == k }?.let { fact(label, it.what) } })
+        part("what i know", ClientPage.FACTS.mapNotNull { (k, label) -> facts.firstOrNull { it.kind == k }?.let { fact(label, it.what) } })
         body.addView(calls.view)
         val delete = if (p.sample) "delete this sample" else "delete $who's page"
         fun gone() {
@@ -171,7 +157,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         gravity = Gravity.TOP
         setPadding(0, c.dp(Space.s12), 0, c.dp(Space.s12))
         val name = c.text(c.texts.line, label, Look.soft)
-        val wide = FACTS.values.maxOf { name.paint.measureText(it) }.toInt() + c.dp(Space.s16)
+        val wide = ClientPage.FACTS.values.maxOf { name.paint.measureText(it) }.toInt() + c.dp(Space.s16)
         addView(name, lp(wide, WRAP_CONTENT))
         addView(c.text(c.texts.line, value), lp(0, WRAP_CONTENT, 1f))
         together()
@@ -179,15 +165,14 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
 
     private inner class Item(val note: ClientNote, who: String) {
         // The mark keeps "Layla, yesterday, 12:00" in that order when the name is in Arabic.
-        private val source = "\u200e" + listOfNotNull(if (note.kind == NoteKind.OPEN) "one of you" else if (note.line.mine) "you" else who, note.call?.let { onCall(app, it) },
-            at(c, note.call?.let { Calls.find(c, it) }?.began ?: note.line.at)).joinToString(", ")
+        private val source = "\u200e" + ClientPage.source(c, note, who)
         private val title = c.text(c.texts.row, note.what, Look.ink, Weight.strong).apply { gravity = Gravity.LEFT }
         private val line = c.text(c.texts.line, source, Look.soft).apply {
             gravity = Gravity.LEFT
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         private val said = c.column {
-            addView(c.text(c.texts.line, "“${if (note.line.text.length > LONG) "…${note.quote}…" else note.line.text}”").apply {
+            addView(c.text(c.texts.line, ClientPage.words(note)).apply {
                 background = c.box(Look.well, Radius.row)
                 setPadding(c.dp(Space.s12), c.dp(Space.s8), c.dp(Space.s12), c.dp(Space.s8))
             }, lp { topMargin = c.dp(Space.s8) })
@@ -247,10 +232,5 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
     private fun redraw() {
         TransitionManager.beginDelayedTransition(content, AutoTransition().setOrdering(AutoTransition.ORDERING_TOGETHER).setDuration(Motion.fast).setInterpolator(Motion.ease()))
         items.forEach { it.draw() }
-    }
-
-    private companion object {
-        const val LONG = 240
-        val FACTS = linkedMapOf(NoteKind.WANTS to "wants", NoteKind.BUDGET to "budget", NoteKind.PRICE to "your price")
     }
 }

@@ -52,7 +52,7 @@ object AgentLoop {
     // The instant pick's own deadline, and a little more for its thread.
     private const val INSTANT_WAIT_MS = 4500L
     private val SWITCH_READS = setOf("/media", "/torch", "/dnd", "/dark", "/bright", "/ring")
-    private val READS = setOf("/alarm", "/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/brief", "/ping")
+    private val READS = setOf("/alarm", "/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/people", "/brief", "/ping")
     // Per-call limits, as android/device/phone gives curl: commands that may wait on the user get 200 s (chat and who for Android's
     // contacts question), a hand-off to the user (its 5 minutes and a screen read) and a call (its question, then Android's) 330 s, a rule (its question, then notification
     // access) 400 s, a client's page (the share list, a hand-off, then the notes) 450 s, a batch 60 s, the rest 30 s.
@@ -120,6 +120,10 @@ object AgentLoop {
         val kept = Kept()
 
         var compactions = 0
+
+        // It has read a client's page, so the proxy keeps no record of anything it sends from then on.
+        @Volatile
+        var untraced = false
     }
 
     class Kept {
@@ -141,6 +145,12 @@ object AgentLoop {
     fun endingFor(id: Int?, why: String) {
         current?.takeIf { it.id == id }?.why = why
     }
+
+    fun untrace() {
+        current?.untraced = true
+    }
+
+    fun untraced() = current?.let { it.untraced && it.ending == null } == true
 
     @Volatile
     private var debug = false
@@ -197,7 +207,7 @@ object AgentLoop {
     private fun reportEnd(ctx: Context, r: Run) {
         val e = r.ending ?: return
         val why = if (e.handedBack) "hand_back" else if (e.outcome == RunOutcome.STOPPED) "stopped" else r.why
-        runCatching { Endpoint.ended(ctx, r.session, r.source, r.task, r.answer, r.startedAt, e, why, r.steps) }
+        runCatching { Endpoint.ended(ctx, r.session, r.source, r.task, r.answer, r.startedAt, e, why, r.steps, traced = !r.untraced) }
             .onFailure { Log.w(TAG, "run ${r.id}: its end wasn't recorded: ${brief(it)}") }
     }
 
@@ -568,7 +578,7 @@ object AgentLoop {
             Log.i(TAG, "run ${r.id}: dropped old screens instead: ${before / 1024} \u2192 ${messages.toString().length / 1024} KB")
             return
         }
-        if (debug) Log.i(TAG, "run ${r.id}: summary: " + summary.replace('\n', ' ').take(2000))
+        if (debug && !r.untraced) Log.i(TAG, "run ${r.id}: summary: " + summary.replace('\n', ' ').take(2000))
         keep(r.kept, old)
         // JSONArray can't insert, so the first old message's slot takes the summary and the rest go.
         for (i in to - 1 downTo from + 1) messages.remove(i)
@@ -746,6 +756,7 @@ object AgentLoop {
     fun draftNote(d: Agent.Draft, app: String): String {
         // The draft and the chat's name came from the screen, so they are someone else's words as far as links and intents go.
         Agent.readThirdParty()
+        if (d.untraced) untrace()
         val mins = ((SystemClock.elapsedRealtime() - d.at) / 60_000).toInt()
         val where = if (d.who.isBlank()) "in $app" else "in $app, in the chat with «${d.who}»"
         val head = "Your last task, ${if (mins < 1) "under a minute" else "$mins min"} ago, typed this message $where and didn't send it " +

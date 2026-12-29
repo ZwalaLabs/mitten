@@ -1,16 +1,17 @@
 package com.askmitten.app
 
+import android.content.Context
 import android.view.View
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import java.time.LocalDate
 
-private fun MittenActivity.name(call: Call) = (if (call.at == null) "shared " else "") + Wording.at(this, call.began)
+fun Context.name(call: Call) = (if (call.at == null) "shared " else "") + Wording.at(this, call.began)
 
 // Enough of a turn to tell one call, or one person, from another.
 private fun short(said: String) = if (said.length > 120) said.take(120) + "…" else said
 
 // Beside an item that came from a call. One that was shared doesn't say when it was, only when it came in.
-fun onCall(app: MittenActivity, id: String) = if (Calls.find(app, id)?.at == null) "on a call you shared" else "on a call"
+fun onCall(ctx: Context, id: String) = if (Calls.find(ctx, id)?.at == null) "on a call you shared" else "on a call"
 
 // On top of the people list, null when every call has its client.
 fun unclaimedCalls(app: MittenActivity): View? {

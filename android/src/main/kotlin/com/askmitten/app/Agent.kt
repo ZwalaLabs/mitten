@@ -770,7 +770,7 @@ object Agent {
 
     // A message a task the user started left typed and unsent, so the next task they start can answer it. In memory, the last one only.
     // forWho: who the user's words asked the message for, as the reply judge read them, so a yes can't send it into someone else's chat.
-    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null)
+    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null, val untraced: Boolean = AgentLoop.untraced())
 
     private const val DRAFT_MS = 10 * 60_000L
 
@@ -1117,6 +1117,16 @@ object Agent {
 
     fun about(clients: Collection<String>) = about.addAll(clients)
 
+    // Its answer holds what the pages say, so it leaves the activity log with any of them too.
+    fun readPages(ctx: Context, clients: List<String>) {
+        about(clients)
+        pagesRead = true
+        logId?.let { Runs.about(ctx, it, clients) }
+    }
+
+    @Volatile
+    private var pagesRead = false
+
     @Volatile
     var askedAt = 0L
         private set
@@ -1355,6 +1365,7 @@ object Agent {
         val now = System.currentTimeMillis()
         logId = "$id-$now"
         about.clear()
+        pagesRead = false
         val source = from ?: when {
             interactive -> RunSource.USER
             origin?.startsWith(Scheduler.ORIGIN) == true ->
@@ -1537,7 +1548,9 @@ object Agent {
         }
         val from = origin
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
-        main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, result) }
+        // A saved task keeps its last answer apart from the activity log, where a deleted page couldn't take it along.
+        val last = if (pagesRead) "" else result
+        main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, last) }
         main.post { Rules.ended(ctx, from) }
         origin = null
         MittenService.keepAwake(false)
@@ -2182,8 +2195,17 @@ object Agent {
 
     // Their page was deleted: what names them leaves the shade. note: the morning's, without them.
     fun dropClient(ctx: Context, client: String, note: Pair<String, String>?) {
+        synchronized(this) {
+            if (client in about && !running) {
+                result = ""
+                lastDraft = null
+            }
+        }
         val there = manager(ctx).activeNotifications
-        there.filter { it.notification.extras.getStringArray(EXTRA_CLIENTS)?.contains(client) == true }.forEach { cancel(ctx, it.id) }
+        there.filter { it.notification.extras.getStringArray(EXTRA_CLIENTS)?.contains(client) == true }.forEach { n ->
+            cancel(ctx, n.id)
+            heldAloud.removeIf { it.nid == n.id }
+        }
         val old = there.firstOrNull { it.id == ID_PENDING }?.notification?.extras ?: return
         if (listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT).map { old.getCharSequence(it)?.toString() } != listOf(note?.first, note?.second)) pendingNotice(ctx, note, quiet = true)
     }
