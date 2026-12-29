@@ -148,6 +148,7 @@ class WorkingTab(private val svc: MittenService) {
 
     fun start() {
         current = this
+        lent = false
         main.post { update() }
     }
 
@@ -508,7 +509,8 @@ class WorkingTab(private val svc: MittenService) {
                 pebble.visibility = if (away) INVISIBLE else VISIBLE
                 cross.show(away)
             }
-            contentDescription = if (away) "stop mitten." else when (state) {
+            // TalkBack says this each time he leaves, so it is news and not an order.
+            contentDescription = if (away) "mitten is pointing. tap here to stop." else when (state) {
                 State.WORKING -> "mitten, on it."
                 State.ASKING -> "mitten needs you."
                 State.SENDING -> "sending to ${Agent.sending?.first.orEmpty()}."
