@@ -178,6 +178,7 @@ class MittenService : AccessibilityService() {
         // How often a highlight looks for its words while the page the last tap opened comes up.
         private const val LEAD_MS = 100L
         private const val STILL_MS = 900L
+        private const val SECRET_SCREEN = "error: Mitten never points on a password or payment screen; say in words what the user does there, and use no --at"
         private const val MAX_PASSED = 80
         // How long an answer stays where it points, and about what fits beside it in two lines at the largest text size.
         private const val ANSWER_MS = 8_000
@@ -1206,6 +1207,7 @@ class MittenService : AccessibilityService() {
         }
         if (!fresh(nodes[at])) return SCREEN_CHANGED
         blocked(nodes[at])?.let { return it }
+        if (blockedScreen != null || nodes.any { it.isPassword } || Gate.moneyApp(nodes[at].packageName?.toString())) return SECRET_SCREEN
         val dm = realMetrics()
         if (nowAt(nodes[at])?.let { it.width().toLong() * it.height() > dm.widthPixels.toLong() * dm.heightPixels / 2 } != false) return "error: [${at + 1}] fills most of the screen; point at one thing in it"
         return at
