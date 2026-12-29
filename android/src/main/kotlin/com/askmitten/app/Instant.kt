@@ -11,7 +11,8 @@ import java.util.concurrent.FutureTask
 // A short model call that maps a request onto a few harmless one-step actions (media, torch, Do Not Disturb, volume, brightness, the ringer, an
 // alarm, a timer) or says none. The model decides what the user meant; code only refuses anything outside the set.
 object Instant {
-    class Pick(val command: String, val reply: String)
+    // glance: false for an alarm: nothing on the phone shows it, and a wrong hour or day is found only when it doesn't ring.
+    class Pick(val command: String, val reply: String, val glance: Boolean)
 
     private const val MAX_TOKENS = 60
     private const val DEADLINE_MS = 4000
@@ -59,7 +60,7 @@ object Instant {
         val lines = said.trim().lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.size != 2) return null
         val reply = lines[1].takeIf { it.length in 1..200 } ?: return null
-        return command(lines[0])?.let { Pick(it, reply) }
+        return command(lines[0])?.let { Pick(it, reply, glance = "SET_ALARM" !in it) }
     }
 
     private fun command(line: String): String? {

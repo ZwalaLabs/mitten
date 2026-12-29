@@ -280,7 +280,7 @@ object AgentLoop {
         val under = if (r.source == RunSource.USER) MittenService.under() else null
         val mode = ctx.getSystemService(android.media.AudioManager::class.java).mode
         val callOn = NotifReader.talking() || mode == android.media.AudioManager.MODE_IN_CALL || mode == android.media.AudioManager.MODE_IN_COMMUNICATION
-        val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, note, replyHint, Prefs.speakAnswers(ctx), defaults, under, callOn)))
+        val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, note, replyHint, Prefs.speakAnswers(ctx), defaults, under, callOn, r.source == RunSource.USER)))
         Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + (if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "") + cards.joinToString("") { ", card ${it.name}" } + (if (replyHint != null) ", reply offered" else "") + (if (under != null) ", screen carried in ${SystemClock.elapsedRealtime() - tu} ms" else "") + ", waited $defaultsMs ms for default apps: $defaults")
         var format = 0
         val compactBytes = mark(ctx, r, "compact-kb")?.times(1024) ?: COMPACT_BYTES
@@ -302,7 +302,7 @@ object AgentLoop {
         val turns = ArrayList<Int>()
         var acted = false
         var landed = false
-        var receipt = false
+        var worked = false
         var declined: String? = null
         var turn = 0
 
@@ -446,12 +446,6 @@ object AgentLoop {
                     result(call, NOT_RUN_UNCHECKED)
                     continue
                 }
-                // What went out can't be taken back, so the user gets who and what to read. Asked once: Agent never shows a glance after a send.
-                if (c is PhoneCommand.Call.Done && c.glance && Agent.sends > 0 && !receipt) {
-                    receipt = true
-                    result(call, SENT_WANTS_REPLY)
-                    continue
-                }
                 if (ends != null) {
                     val said = (if (c is PhoneCommand.Call.Fail) c.text else (c as PhoneCommand.Call.Done).text).ifBlank { reply.text }
                     val text = (if (ends) said.trim() else answer(said, acted)).ifEmpty { if (ends) "I couldn't do it." else declined ?: "Done." }
@@ -461,6 +455,7 @@ object AgentLoop {
                         continue
                     }
                     val glance = c is PhoneCommand.Call.Done && c.glance && landed && declined == null && r.plan.orEmpty().all { it.mark == 'x' }
+                    if (c is PhoneCommand.Call.Done && c.glance && !glance) Log.i(TAG, "run ${r.id}: not a glance: " + if (landed) "a no, or a part left undone" else "the last step showed nothing")
                     if (finish(ctx, r, text, failed = ends, say = c is PhoneCommand.Call.Done && c.say, glance = glance, why = if (ends) "gave_up" else if (declined != null) "declined" else "answered")) return
                     result(call, "error: not done yet: the user added something; read their message")
                     reopened = true
@@ -488,7 +483,9 @@ object AgentLoop {
                 check(r)
                 SCREEN_APP.find(out)?.let { pkg = it.groupValues[1] }
                 if (!reads(c)) unchecked = !confirms(c, out)
-                if (!reads(c) && c is PhoneCommand.Call.Route && c.pairs.isNotEmpty()) landed = shows(c, out)
+                // A glance stands on the last step, or, when that one failed (an ad's Skip that wasn't there), on a switch or the player read back since.
+                if (c is PhoneCommand.Call.Route && !reads(c) && c.path != "/look" && c.pairs.isNotEmpty()) landed = shows(c, out).also { worked = worked || it }
+                else if (worked && c is PhoneCommand.Call.Route && c.path in SWITCH_READS && !out.startsWith("error:") && !out.startsWith("nothing")) landed = true
                 val sign = when {
                     out.startsWith(MittenService.TYPING) -> null
                     c is PhoneCommand.Call.Wait || c is PhoneCommand.Call.Route && (c.path == "/wait" || c.path == "/turn") -> stuck.waited(out)
@@ -785,8 +782,6 @@ object AgentLoop {
             "send them, or for what is still missing. Anything else is a new task: leave the draft alone.\n\n"
     }
 
-    private const val SENT_WANTS_REPLY = "error: not done yet: a message went out, so end with a plain reply that names the person and gives the words sent."
-
     // Never "send it now": a send Mitten can't see (another language's button, an app it doesn't know) would then go twice.
     private const val NO_SEND_SEEN = "note from Mitten: not done yet. Your answer says a message went out, but Mitten saw no message sent in this " +
         "task, and a conversation also shows messages from earlier tasks. Read the conversation with phone screen before you send or claim " +
@@ -935,7 +930,7 @@ object AgentLoop {
 
     // The time and the cards go in the user message and earlier turns are never edited: hosts cache by prefix.
     // callOn: a call is going on, which the screen the task starts on may not show ("put it on speaker").
-    private fun opening(task: String, cards: List<Skills.Skill>, draft: String? = null, reply: String? = null, spoken: Boolean = true, defaults: String = "", screen: String? = null, callOn: Boolean = false): String {
+    private fun opening(task: String, cards: List<Skills.Skill>, draft: String? = null, reply: String? = null, spoken: Boolean = true, defaults: String = "", screen: String? = null, callOn: Boolean = false, byUser: Boolean = true): String {
         val now = SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH).format(Date())
         // Small models skip phone fail and phone done's flags when they are only in the brief, so the task message repeats them.
         return "Task: $task\n\nOn the phone it is now $now (${TimeZone.getDefault().id})." + (if (callOn) " A phone call is on." else "") + "\n\n" +
@@ -943,8 +938,9 @@ object AgentLoop {
             cards.joinToString("") { "Mitten already ran `phone skill ${it.name}` for you:\n\n${it.card()}\n\n---\n\n" } +
             (reply?.let { "$it\n\n" } ?: "") +
             (screen?.let { "The screen the user asked from, under the sheet, as phone screen prints it (its numbers work):\n\n$it\n\n---\n\n" } ?: "") +
-            "If the task asks you to do something and it now shows or plays on the phone, end with the command phone done --glance \"…\" (two to four words, " +
-            "such as \"timer, 5 minutes\"). If you can't do the task, end with phone fail \"…\". A question, a message you sent, or anything else gets a plain reply." +
+            (if (!byUser) "" else "If the task asks you to do something and it now shows or plays on the phone, end with the command phone done --glance \"…\" (two to four words, " +
+                "such as \"timer, 5 minutes\"). A question, an alarm, a message you sent (say to whom, and its words) or anything else gets a plain reply. ") +
+            "If you can't do the task, end with phone fail \"…\" instead of a plain reply." +
             (if (!Features.SPEECH) "" else if (spoken) " If the user's own task asks you to read something to them, what someone wrote, or to say the answer aloud, end with phone done --say \"…\" and the words themselves."
             // --say speaks even with spoken answers off, so then only words that ask to hear it earn it.
             else " Spoken answers are off on this phone: end with phone done --say \"…\" only when the user's own words ask to hear something read out or said aloud, not for a question such as what someone wrote.")
@@ -1056,7 +1052,7 @@ object AgentLoop {
         Analytics.tool(verb(c))
         Log.i(TAG, "tool ${t1 - t0} ms: instant " + if (debug) pick.command.take(120) else verb(c))
         r.steps += Step(Chat.ToolCall("instant", "phone", JSONObject().put("command", pick.command).toString()), t0, t1, out.startsWith("error:"))
-        if (confirms(c, out) && finish(ctx, r, pick.reply, failed = false, glance = true, why = "instant")) return null
+        if (confirms(c, out) && finish(ctx, r, pick.reply, failed = false, glance = pick.glance, why = "instant")) return null
         turn1.cancel(true)
         val opening = messages.getJSONObject(1)
         opening.put("content", opening.getString("content") + "\n\nMitten already ran `${pick.command}` for you:\n\n$out")
