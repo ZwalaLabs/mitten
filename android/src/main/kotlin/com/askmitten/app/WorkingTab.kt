@@ -631,11 +631,11 @@ class WorkingTab(private val svc: MittenService) {
             this.dark = dark
             this.from = from
             pebble.mood = when (state) {
-                State.WORKING, State.POINTING -> PebbleView.Mood.WORKING
+                State.WORKING -> PebbleView.Mood.WORKING
                 State.ASKING -> PebbleView.Mood.ASKING
                 State.DONE, State.GLANCE -> PebbleView.Mood.HAPPY
                 State.SORRY -> PebbleView.Mood.SORRY
-                State.SENDING, State.STOPPED -> PebbleView.Mood.IDLE
+                State.POINTING, State.SENDING, State.STOPPED -> PebbleView.Mood.IDLE
             }
             pebble.orbit = tone("ink")
             cross.ink(tone("ink"))
