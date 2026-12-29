@@ -212,7 +212,6 @@ class MittenService : AccessibilityService() {
         private val DATE = Regex("\\d\\s?[./\\-年月]\\s?\\d")
         // A line of a printed screen that is part of a message.
         private val SIDED = Regex(" \\((?:${Sides.YOU}|${Sides.THEM}|${Regex.escape(Sides.UNSURE)}|in \\[\\d+])\\)$")
-        private val CLOCK = Regex("\\b\\d{1,2}[:.]\\d{2}\\b")
         // Gate.chatKey never starts with a control character, so this prefix keeps app-wide marks apart from chat titles.
         private const val STRANGER_APP = "\u0001app:"
         private const val CHAT_SETTLE_MS = 5000L
@@ -2454,7 +2453,7 @@ class MittenService : AccessibilityService() {
     private fun newest(screen: String): String {
         val last = screen.lineSequence().mapNotNull { l ->
             val i = l.takeIf { it.startsWith('[') }?.substringAfter('[')?.substringBefore(']')?.toIntOrNull()?.minus(1) ?: return@mapNotNull null
-            bounds.getOrNull(i)?.takeIf { CLOCK.containsMatchIn(l) }?.let { l to it.bottom }
+            bounds.getOrNull(i)?.takeIf { ChatSoFar.CLOCK.containsMatchIn(l) }?.let { l to it.bottom }
         }.maxByOrNull { it.second }?.first ?: return ""
         return when {
             last.endsWith(" (${Sides.YOU})") -> "; the newest message is the user's own, with nothing from them after it"
@@ -2472,7 +2471,7 @@ class MittenService : AccessibilityService() {
     // Nothing here names phone screen: of the replays that ran it next, 13 of 86 were wrong, of the others 2 of 154.
     private fun readOn(out: String): String {
         val c = reading()?.takeIf { messages.isNotEmpty() } ?: return out
-        c.messages = ChatSoFar.joined(c.messages, messages) ?: return "$out\nThis screen doesn't meet the list from before, so messages in between may be missing: phone swipe up goes back to them."
+        c.add(messages, newer)
         val list = c.list(older).ifEmpty { return out }
         return out.lineSequence().filterNot { SIDED.containsMatchIn(it) }.joinToString("\n") + list
     }
@@ -3094,6 +3093,7 @@ class MittenService : AccessibilityService() {
         val lines = ArrayList<Printed>()
         messages = emptyList()
         older = false
+        newer = false
         days.clear()
         chatScreen = Gate.messagingApp(pkg, smsApp())
         walk(root, false, lines, ArrayList(), 0)
@@ -3157,9 +3157,10 @@ class MittenService : AccessibilityService() {
 
     private var chatScreen = false
 
-    // The messages on the screen last read, the lowest first, and whether their list goes on above it.
+    // The messages on the screen last read, the lowest first, and whether their list goes on above and below it.
     private var messages: List<ChatSoFar.Message> = emptyList()
     private var older = false
+    private var newer = false
     private var soFar: ChatSoFar? = null
 
     // The dates between messages on that screen, each with its top.
@@ -3192,7 +3193,9 @@ class MittenService : AccessibilityService() {
             val dates = days.filter { dated(it.second) }
             if (messages.isNotEmpty()) continue
             // A list hidden from accessibility (see bareRow) can't say whether it goes on, so it may.
-            older = list.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD } || !list.isScrollable && list.collectionInfo == null
+            fun goesOn(way: Int) = list.actionList.any { it.id == way } || !list.isScrollable && list.collectionInfo == null
+            older = goesOn(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            newer = goesOn(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             messages = rows.filter { marks[it.first] != null }.map { (r, _) -> r to Rect().also { r.getBoundsInScreen(it) } }
                 .sortedByDescending { it.second.bottom }.map { (r, at) ->
                     val day = dates.filter { it.first < at.bottom }.maxByOrNull { it.first }?.second
@@ -4982,6 +4985,7 @@ class MittenService : AccessibilityService() {
         val still = before.isNotEmpty() && shown == before
         // The only sign of the end in a list hidden from accessibility.
         if (still && result == "swiped down") older = false
+        if (still && result == "swiped up") newer = false
         return readOn(if (still) out.replaceFirst(result, "$result; the screen didn't change, so there is nothing more that way") else out)
     }
 

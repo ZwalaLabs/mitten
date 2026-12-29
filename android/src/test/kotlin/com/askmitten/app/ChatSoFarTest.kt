@@ -2,7 +2,9 @@ package com.askmitten.app
 
 import com.askmitten.app.ChatSoFar.Message
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatSoFarTest {
@@ -37,6 +39,33 @@ class ChatSoFarTest {
     @Test
     fun aDateFoundFurtherUpCountsForWhatIsBelowIt() {
         assertEquals(listOf("them, Today: c", "you, Today: b", "them, Today: a", "you, null: z"), joined(listOf(them("c"), you("b"), them("a")), listOf(you("b", "Today"), them("a", "Today"), you("z"))))
+    }
+
+    @Test
+    fun ticksThatChangeOnSeveralAtOnceDontHideAMessage() {
+        val known = listOf(you("Shall I do both? · 09:04 · Sent"), you("09:03 · Delivered · Photo"), them("How long? · 08:50"))
+        val now = listOf(you("09:03 · Read · Photo"), them("How long? · 08:50"), you("Hi · 08:41 · Read"))
+        assertEquals(listOf("Shall I do both? · 09:04 · Sent", "09:03 · Read · Photo", "How long? · 08:50", "Hi · 08:41 · Read"), ChatSoFar.joined(known, now)!!.map { it.text })
+        assertNull(joined(listOf(you("ok · 09:03 · Delivered")), listOf(you("yes · 09:03 · Read"))))
+    }
+
+    @Test
+    fun photosOfOneMinuteFromTwoPeopleStayApart() {
+        val mine = you("19:47 · Read · Photo")
+        val theirs = them("19:47 · Photo")
+        assertEquals(listOf(mine, theirs, mine, them("hi · 19:40")).map { it.side to it.text }, ChatSoFar.joined(listOf(mine, theirs), listOf(theirs, mine, them("hi · 19:40")))!!.map { it.side to it.text })
+    }
+
+    @Test
+    fun afterAGapTheListStartsAgainAndCallsNothingTheNewestUntilTheEndShows() {
+        val chat = ChatSoFar("app", "Mei Lin", null, before)
+        val far = listOf(them("bye · 10:00"), you("see you · 10:01 · Read"))
+        chat.add(far, newer = true)
+        chat.add(listOf(them("later · 10:02")) + far, newer = true)
+        assertEquals(listOf("later · 10:02", "bye · 10:00", "see you · 10:01 · Read"), chat.messages.map { it.text })
+        assertFalse("newest)" in chat.list(older = true))
+        chat.add(chat.messages, newer = false)
+        assertTrue("later · 10:02" in chat.list(older = true).lineSequence().first { "(the newest)" in it })
     }
 
     @Test
