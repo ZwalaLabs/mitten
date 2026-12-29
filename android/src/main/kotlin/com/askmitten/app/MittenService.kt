@@ -1316,6 +1316,11 @@ class MittenService : AccessibilityService() {
             else -> typingHold()
         }
         var i = locate(t, exactOnly = false)
+        // The step before may have opened a page that is still coming up.
+        if (batchEnd > 0 && "$i".startsWith(Labels.NO_MATCH)) {
+            settle()
+            i = locate(t, exactOnly = false)
+        }
         // Its page may still be drawing.
         while ("$i".startsWith(Labels.NO_MATCH) && nodes.none { it.isScrollable } && SystemClock.uptimeMillis() - start < TARGET_WAIT_MS && stop() == null) {
             Thread.sleep(POLL_MS)
