@@ -1244,7 +1244,7 @@ class MittenService : AccessibilityService() {
             Aim(nodes[i], answer = true).also { aim = it }
         }
         a.show(say)
-        main.postDelayed({ a.leave() }, am.getRecommendedTimeoutMillis(ANSWER_MS, android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT).toLong())
+        main.postDelayed({ if (aim === a) a.leave() }, am.getRecommendedTimeoutMillis(ANSWER_MS, android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT).toLong())
         return POINTED
     }
 
