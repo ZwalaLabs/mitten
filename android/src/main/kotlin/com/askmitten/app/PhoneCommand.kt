@@ -417,5 +417,6 @@ phone done --say "answer"   end the task with this answer, all of it read aloud,
 without words relative to now: "tomorrow at 9, text Mei good luck" saves "text Mei good luck", but "every evening, check
 tomorrow's flights" keeps "tomorrow's". With no time given, use 08:00 for morning, 14:00 afternoon, 19:00 evening, 21:00 night.
 Keep the user's own limits in it: "draft", "show me", "ask me first" or "don't send" stay in their words. A task that only drafts or shows
-a message never sends it; one that should send says so: "text Mei good luck", "reply that I'm driving"."""
+a message never sends it; one that should send says so: "text Mei good luck", "reply that I'm driving".
+Saving is all you do now: apart from a name or an app the save needs, check, read and draft nothing the task asks for; its run does that at its time."""
 }

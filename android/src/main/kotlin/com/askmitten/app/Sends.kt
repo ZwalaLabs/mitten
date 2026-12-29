@@ -88,10 +88,10 @@ object Sends {
 
     // For the run of a task saved as draft-only (sends=false), from before saved tasks stopped asking.
     const val DRAFT_ONLY = "This task may not send messages: if it has you write one, leave it typed in its app as a draft, don't send it or ask to, " +
-        "and end by telling the user what the draft says and that it is ready for them to send."
+        "and end by telling the user what the draft says, and what is missing from it or that it is ready for them to send."
 
     const val REFUSED = "error: not sent: this saved task didn't ask to send a message, so it stays a draft for the user to send. Leave it typed where it is, don't try " +
-        "another way and don't ask. Finish the rest of the task, then tell the user what the draft says and that it's ready to send"
+        "another way and don't ask. Finish the rest of the task, then tell the user what the draft says, and what is missing from it or that it's ready to send"
 
     // A name runs to a few words; an answer cut off at the cap counts as no answer.
     fun replyTo(ctx: Context, task: String, source: RunSource) =
