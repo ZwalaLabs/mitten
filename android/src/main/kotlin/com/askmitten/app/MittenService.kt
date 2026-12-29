@@ -1220,10 +1220,10 @@ class MittenService : AccessibilityService() {
     }
 
     // at: what locate said last. ended: there was no further to go. whole: every row from the list's one end to the other was read.
-    // stuck: the swipes changed nothing. refused: why one wasn't made.
-    private class Sought(val at: Any, val swipes: Int, val ended: Boolean = false, val whole: Boolean = false, val stuck: Boolean = false, val refused: String? = null)
+    // moved: a swipe changed the screen. refused: why one wasn't made.
+    private class Sought(val at: Any, val swipes: Int, val ended: Boolean = false, val whole: Boolean = false, val moved: Boolean = false, val refused: String? = null)
 
-    // Swipes down the screen until t shows, for as long as may allows; then up where nothing moved or, with all, where rows were left out.
+    // Scrolls down until t shows, for as long as may allows; then back up where nothing moved or, with all, where rows were left out.
     private fun seek(t: Target, found: Any, all: Boolean = false, may: () -> Boolean): Sought {
         var i = found
         var dir = "up"
@@ -1247,21 +1247,21 @@ class MittenService : AccessibilityService() {
             if (was != null && !still && list?.met(was, dir) != true) whole = false
             // An endless list adds rows only once its end shows.
             val by = SystemClock.uptimeMillis() + MORE_MS
-            while (!still && i !is Int && list?.more(dir) == false && SystemClock.uptimeMillis() < by && pause(POLL_MS) == null) {
+            while (!still && "$i".startsWith(Labels.NO_MATCH) && list?.more(dir, was) == false && SystemClock.uptimeMillis() < by && pause(POLL_MS) == null) {
                 i = locate(t, exactOnly = false)
                 list = Listed()
             }
-            val more = list?.more(dir)
+            val more = list?.more(dir, was)
             // A page that is still loading can miss a swipe.
             val missed = still && more == true && !again
             again = missed
             if (missed || !still && more != false) continue
             val back = if (list != null) !whole && list.more("down") == true && !list.inSheet() else !moved && nodes.any { AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD in it.actionList }
-            if (dir == "down" || !back) return Sought(i, swipes, ended = true, whole = whole && more == false, stuck = !moved && more != true)
+            if (dir == "down" || !back) return Sought(i, swipes, ended = true, whole = whole && more == false, moved = moved)
             dir = "down"
             whole = more == false
         }
-        return Sought(i, swipes)
+        return Sought(i, swipes, moved = moved)
     }
 
     // The list a swipe starts on, as the screen was last read.
@@ -1271,9 +1271,14 @@ class MittenService : AccessibilityService() {
         private val lists = under(0.5f + SWIPE_REACH)
         // As last read, a web page that has grown can still say that it ends.
         private val says = lists.map { nodes[it].apply { refresh() }.actionList }
-        private val rows = lists.lastOrNull()?.let { l ->
-            nodes.indices.filter { texts[it].isNotEmpty() && bounds[l].contains(bounds[it]) }.associate { nodes[it] to (texts[it] to bounds[it].top) }
-        }.orEmpty()
+        private val list = lists.lastOrNull()?.let { nodes[it] }
+        // By its place in the list too, where the list tells it: a row that has gone gives its node to another.
+        private val rows = nodes.indices.filter { texts[it].isNotEmpty() && list != null && bounds[lists.last()].contains(bounds[it]) }.mapNotNull { i ->
+            generateSequence(nodes[i]) { it.parent }.firstOrNull { it.parent == list }?.let { (nodes[i] to it.collectionItemInfo?.rowIndex) to (texts[i] to bounds[i]) }
+        }.toMap()
+
+        // Words another row says too may have come with a reused node, as a web page doesn't tell a row's place.
+        private fun once(row: Pair<String, Rect>) = rows.values.none { it.first == row.first && !Rect.intersects(it.second, row.second) }
 
         // The innermost last; a carousel is too low to be one.
         private fun under(y: Float) = nodes.indices.filter {
@@ -1281,8 +1286,10 @@ class MittenService : AccessibilityService() {
         }
 
         // Whether the list itself says a swipe that way brings more of it; null when it says nothing. Pages swiped sideways go
-        // forward too, so what is around the list counts only when it names the direction.
-        fun more(dir: String): Boolean? {
+        // forward too, so what is around the list counts only when it names the direction, and a list other than was, which the
+        // swipe began on, may be a carousel the page brought along.
+        fun more(dir: String, was: Listed? = null): Boolean? {
+            if (was != null && list != was.list) return null
             val up = dir == "up"
             val (on, back) = listOf(AccessibilityAction.ACTION_SCROLL_FORWARD, AccessibilityAction.ACTION_SCROLL_BACKWARD).let { if (up) it else it.reversed() }
             val named = if (up) AccessibilityAction.ACTION_SCROLL_DOWN else AccessibilityAction.ACTION_SCROLL_UP
@@ -1291,8 +1298,10 @@ class MittenService : AccessibilityService() {
 
         // Whether a row read before the swipe moved with it and is still there. With none, rows flew past unread, as in Google
         // Contacts, whose list is lower than a swipe is long. A row cut off by the list's edge says only part of its words.
-        fun met(was: Listed, dir: String) = rows.any { (n, now) ->
-            was.rows[n]?.let { (said, top) -> (said in now.first || now.first in said) && if (dir == "up") now.second < top else now.second > top } == true
+        fun met(was: Listed, dir: String) = list == was.list && rows.any { (n, now) ->
+            val then = was.rows[n] ?: return@any false
+            val by = now.second.top - then.second.top
+            (if (dir == "up") by < 0 else by > 0) && (then.first in now.first || now.first in then.first) && once(now) && was.once(then)
         }
 
         // A swipe down can drag a sheet shut, as on the share sheet, or land above it and close it.
@@ -1354,7 +1363,7 @@ class MittenService : AccessibilityService() {
             nodes.isEmpty() -> out
             nodes[0].windowId != window -> "error: $what not found: another screen came up during the search"
             s.whole -> "error: $what isn't in this list, searched from end to end"
-            nodes.none { it.isScrollable } || s.stuck -> "$out, and nothing here scrolls"
+            !s.moved && nodes.none { n -> n.isScrollable && n.actionList.any { it == AccessibilityAction.ACTION_SCROLL_FORWARD || it == AccessibilityAction.ACTION_SCROLL_BACKWARD } } -> "$out, and nothing here scrolls"
             else -> "error: $what not found, but the search stopped before the whole list was read, so it may still be there: use the app's own search"
         }
     }
