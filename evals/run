@@ -75,6 +75,7 @@ TAGS = {
     "media": "playing, pausing and skipping videos and music",
     "clients": "questions answered from Mitten's own pages about clients",
     "speech": "answers and messages read aloud, and the sheet's chimes",
+    "endings": "whether a finished task shows a few words at the edge or an answer to read",
 }
 ZEN = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}
 # A stuck or long run's question has its own heading, and the same no and yes buttons as an OK.

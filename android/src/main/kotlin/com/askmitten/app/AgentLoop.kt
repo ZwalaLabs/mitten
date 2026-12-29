@@ -302,6 +302,7 @@ object AgentLoop {
         val turns = ArrayList<Int>()
         var acted = false
         var landed = false
+        var receipt = false
         var declined: String? = null
         var turn = 0
 
@@ -443,6 +444,12 @@ object AgentLoop {
                 val ends = ending(c, declined != null)
                 if (c is PhoneCommand.Call.Done && unchecked) {
                     result(call, NOT_RUN_UNCHECKED)
+                    continue
+                }
+                // What went out can't be taken back, so the user gets who and what to read. Asked once: Agent never shows a glance after a send.
+                if (c is PhoneCommand.Call.Done && c.glance && Agent.sends > 0 && !receipt) {
+                    receipt = true
+                    result(call, SENT_WANTS_REPLY)
                     continue
                 }
                 if (ends != null) {
@@ -777,6 +784,8 @@ object AgentLoop {
             "a gap with what the task above gives, type the new version over it, don't send it, and end by quoting the new words and asking whether to " +
             "send them, or for what is still missing. Anything else is a new task: leave the draft alone.\n\n"
     }
+
+    private const val SENT_WANTS_REPLY = "error: not done yet: a message went out, so end with a plain reply that names the person and gives the words sent."
 
     // Never "send it now": a send Mitten can't see (another language's button, an app it doesn't know) would then go twice.
     private const val NO_SEND_SEEN = "note from Mitten: not done yet. Your answer says a message went out, but Mitten saw no message sent in this " +
