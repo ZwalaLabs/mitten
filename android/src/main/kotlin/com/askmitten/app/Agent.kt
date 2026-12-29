@@ -1486,10 +1486,11 @@ object Agent {
         handOver = null
         handedBack = turn
         val lit = ctx.getSystemService(android.os.PowerManager::class.java).isInteractive
-        holdUntil = if (turn != null && lit) SystemClock.elapsedRealtime() + HOLD_MS else 0L
+        val hold = turn != null || MittenService.answering()
+        holdUntil = if (hold && lit) SystemClock.elapsedRealtime() + HOLD_MS else 0L
         val until = holdUntil
-        if (turn != null) holdCtx = ctx.applicationContext
-        if (turn != null) main.postDelayed({ if (holdUntil == until) release(ctx) }, HOLD_MS)
+        if (hold) holdCtx = ctx.applicationContext
+        if (hold) main.postDelayed({ if (holdUntil == until) release(ctx) }, HOLD_MS)
         val heading = if (turn != null) TURN else if (title == "Didn't finish") "Couldn't do it" else title
         val retry = !stopped && !resultOk
         val outcome = if (stopped) RunOutcome.STOPPED else if (resultOk) RunOutcome.DONE else RunOutcome.DIDNT_FINISH
@@ -1682,7 +1683,7 @@ object Agent {
         if (held()) release(ctx)
     }
 
-    private fun release(ctx: Context) {
+    fun release(ctx: Context) {
         if (holdUntil == 0L) return
         holdUntil = 0L
         val app = ctx.applicationContext
@@ -1819,10 +1820,13 @@ object Agent {
             sends > 0 -> "Stopped, but $gone. I won't do anything more."
             else -> "Stopped. I won't do anything more."
         }
-        val dropped = queue.map { it.origin }
-        main.post { dropped.forEach { Scheduler.finished(ctx, it, "Missed", "Skipped because you stopped the task before it.") } }
-        main.post { Rules.stopped(ctx) }
-        queue.clear()
+        // One tap on the tab only leaves what was being shown, so what waits still runs.
+        if (!seen) {
+            val dropped = queue.map { it.origin }
+            main.post { dropped.forEach { Scheduler.finished(ctx, it, "Missed", "Skipped because you stopped the task before it.") } }
+            main.post { Rules.stopped(ctx) }
+            queue.clear()
+        }
         stopped = true
         stoppedAt = SystemClock.elapsedRealtime()
         pending?.slot?.offer("stopped by the user")

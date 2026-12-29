@@ -970,6 +970,7 @@ object AgentLoop {
 
     // phone do with highlights in it: each waits for the user's own tap, which leads straight on to the next with no turn between.
     private fun guide(r: Run, c: PhoneCommand.Call.Route): String {
+        MittenService.misfit(c.pairs.map { it.second })?.let { return it }
         val steps = try {
             c.pairs.map { (_, s) -> if (s.trim().startsWith("highlight ")) PhoneCommand.parse("phone $s") as PhoneCommand.Call.Route else PhoneCommand.Call.Route("/do", listOf("s" to s)) }
         } catch (e: PhoneCommand.Rejected) {
