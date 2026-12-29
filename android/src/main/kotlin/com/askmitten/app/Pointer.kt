@@ -147,6 +147,11 @@ class Pointer(private val svc: MittenService) {
         if (p == null && !out) return
         clock.cancel()
         clock.duration = if (p != null && now.landedAt == 0L) Motion.slow else Motion.base
+        // A touch in the middle of a nod is likely, and he must not jump out of it.
+        if (now.landedAt > 0) {
+            now.x -= mitten.nodded * cos(now.aim)
+            now.y -= mitten.nodded * sin(now.aim)
+        }
         now.landedAt = 0L
         root.getLocationOnScreen(at)
         val home = WorkingTab.home()

@@ -50,6 +50,10 @@ class PebbleView(ctx: Context, private val pose: Pose? = null) : View(ctx) {
     private val white = Look.dp(ctx, Border.strong).toFloat()
     private val back = Look.dp(ctx, Space.s4).toFloat()
 
+    // How far back his nod had him when he was last drawn, in px.
+    var nodded = 0f
+        private set
+
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
@@ -199,10 +203,8 @@ class PebbleView(ctx: Context, private val pose: Pose? = null) : View(ctx) {
     // His point, his nod at what it shows, and the white edge that keeps him clear of any app's colours.
     private fun point(c: Canvas, p: Pose, nod: Long) {
         outline.point(p.aim, p.point)
-        if (nod < Motion.spring) {
-            val by = -back / p.size * sin(nod * Math.PI.toFloat() / Motion.spring)
-            c.translate(by * cos(p.aim), by * sin(p.aim))
-        }
+        nodded = if (nod < Motion.spring) back * sin(nod * Math.PI.toFloat() / Motion.spring) else 0f
+        c.translate(-nodded / p.size * cos(p.aim), -nodded / p.size * sin(p.aim))
         if (p.edge <= 0f) return
         line.color = Look.white
         line.strokeWidth = 2 * white * p.edge / p.size
