@@ -191,6 +191,8 @@ class MittenService : AccessibilityService() {
         private const val TICK_MS = 250L
         private const val SECRET_SCREEN = "error: Mitten never points on a password or payment screen; say in words what the user does there, and use no --at"
         private const val MAX_PASSED = 80
+        // A line that changes by itself, such as a countdown, hides that a page has stood still at its end.
+        private const val PASS_MS = 20_000L
         // How long an answer stays where it points, and about what fits beside it in two lines at the largest text size.
         private const val ANSWER_MS = 8_000
         private const val MAX_POINT = 60
@@ -1197,7 +1199,7 @@ class MittenService : AccessibilityService() {
         var dir = "up"
         var moved = false
         val saw = LinkedHashSet<String>()
-        while (from == null && "$i".startsWith(Labels.NO_MATCH) && saw.size < MAX_PASSED && nodes.any { it.isScrollable } && !Agent.halted()) {
+        while (from == null && "$i".startsWith(Labels.NO_MATCH) && saw.size < MAX_PASSED && SystemClock.uptimeMillis() - start < PASS_MS && nodes.any { it.isScrollable } && !ringing() && !Agent.halted()) {
             saw += texts.filter { it.isNotEmpty() }.map { clip(it, MAX_CALLEE) }
             before = shown
             if (acted { swipe(dir) }.startsWith("error")) break
