@@ -213,8 +213,7 @@ class MittenService : AccessibilityService() {
         private const val MAX_NEWEST_SCROLLS = 10
         private const val MAX_DATE = 40
         private val DATE = Regex("\\d\\s?[./\\-年月]\\s?\\d")
-        // A line of a printed screen that is part of a message.
-        private val SIDED = Regex(" \\((?:${Sides.YOU}|${Sides.THEM}|${Regex.escape(Sides.UNSURE)}|in \\[\\d+])\\)$")
+        private val SIDED = Regex(" \\((?:${Sides.YOU}|${Sides.THEM}|${Regex.escape(Sides.UNSURE)})\\)$")
         // Gate.chatKey never starts with a control character, so this prefix keeps app-wide marks apart from chat titles.
         private const val STRANGER_APP = "\u0001app:"
         private const val CHAT_SETTLE_MS = 5000L
@@ -2522,9 +2521,7 @@ class MittenService : AccessibilityService() {
     // The chat `phone chat` last opened, while it is in front in the same run.
     private fun reading(): ChatSoFar? = soFar?.takeIf { c -> c.run == Agent.logId && topApp()?.let { it.packageName?.toString() == c.pkg && chatTitle(it)?.let { t -> clip(t, 60) } == c.title } == true }
 
-    // What a scroll in that chat printed, with the chat's list in place of the screen's messages, whose order runs the other way: with both in the print,
-    // a "hello" just after three GIFs came out skipped or misplaced in 10 of 24 replays, with the list alone in 1 of 24.
-    // Nothing here names phone screen: of the replays that ran it next, 13 of 86 were wrong, of the others 2 of 154.
+    // With the list beside the screen's own messages, whose order runs the other way, 10 of 24 replays got a message wrong; with the list alone 1 of 24.
     private fun readOn(out: String): String {
         val c = reading()?.takeIf { messages.isNotEmpty() } ?: return out
         c.add(messages, newer)
@@ -3248,13 +3245,18 @@ class MittenService : AccessibilityService() {
             for (r in rows.map { it.first }) if (marks[r] == null) found.first { it.sided!!.row == r }.let { p -> days.add(Rect().also { r.getBoundsInScreen(it) }.top to p.text) }
             val dates = days.filter { dated(it.second) }
             if (messages.isNotEmpty()) continue
+            // WhatsApp floats the top message's date over a list that has just moved.
+            val above = lines.firstOrNull { p ->
+                val b = Rect().also { p.n.getBoundsInScreen(it) }
+                p.sided == null && p.inside == null && days.none { it.first == b.top } && lb.contains(b) && b.bottom < lb.top + lb.height() / 4 && Sides.centred(b.left, b.right, lb.left, lb.right) && dated(p.text)
+            }?.text
             // A list hidden from accessibility (see bareRow) can't say whether it goes on, so it may.
             fun goesOn(way: Int) = list.actionList.any { it.id == way } || !list.isScrollable && list.collectionInfo == null
             older = goesOn(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
             newer = goesOn(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             messages = rows.filter { marks[it.first] != null }.map { (r, _) -> r to Rect().also { r.getBoundsInScreen(it) } }
                 .sortedByDescending { it.second.bottom }.map { (r, at) ->
-                    val day = dates.filter { it.first < at.bottom }.maxByOrNull { it.first }?.second
+                    val day = dates.filter { it.first < at.bottom }.maxByOrNull { it.first }?.second ?: above
                     val own = found.filter { it.sided!!.row == r && it in out }
                     ChatSoFar.Message(marks.getValue(r)!!, day, own.joinToString(" · ") { it.text }, cut = older && at.top <= lb.top, taps = own.map { lines.indexOf(it) + 1 })
                 }.filter { it.text.isNotBlank() }

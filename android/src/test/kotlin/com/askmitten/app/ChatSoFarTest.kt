@@ -34,6 +34,36 @@ class ChatSoFarTest {
     fun repeatedMessagesLineUpWhereMostAgree() {
         val ok = them("ok · 18:18")
         assertEquals(listOf("a", "ok · 18:18", "ok · 18:18", "b", "c"), ChatSoFar.joined(listOf(you("a"), ok, ok, you("b")), listOf(ok, ok, you("b"), you("c")))!!.map { it.text })
+        assertEquals(listOf("a", "ok · 18:18", "ok · 18:18", "ok · 18:18", "c"), ChatSoFar.joined(listOf(you("a"), ok, ok, ok), listOf(ok, ok, you("c")))!!.map { it.text })
+        assertNull(joined(listOf(them("21:40 · View GIF Pizza")), listOf(them("21:40 · View GIF Wow"))))
+    }
+
+    @Test
+    fun theListSaysWhenAMessageMayBeMissingFromARunOfTheSameOnes() {
+        val photo = them("19:47 · Photo")
+        val chat = ChatSoFar("app", "Mei Lin", null, before)
+        chat.add(after, newer = false)
+        assertFalse("exactly alike" in chat.list(older = true))
+        val run = ChatSoFar("app", "Mei Lin", null, listOf(them("bye · 19:48"), photo, photo, them("19:47")))
+        run.add(listOf(photo, photo, them("hi · 19:40")), newer = true)
+        assertTrue("exactly alike" in run.list(older = true))
+    }
+
+    @Test
+    fun theListNamesWhoWroteEachMessageItsDayAndWhereToTap() {
+        val list = ChatSoFar("app", "Mei Lin", null, listOf(Message(Sides.YOU, "Today", "Yes · 午後2:14", taps = listOf(12)), Message(Sides.UNSURE, "Today", "14:10"), them("Is it ready? · 14:02"), them("Photo · 13:59"))).list(older = false)
+        assertTrue(list, list.endsWith("""
+            |1. you (the newest), Today: “Yes · 午後2:14” [12]
+            |2. who?, Today: “14:10”
+            |3. Mei Lin (their newest), an earlier day: “Is it ready? · 14:02”
+            |4. Mei Lin (their 2nd newest), an earlier day: “Photo · 13:59”
+            |From Mei Lin, newest first: 3, 4.""".trimMargin()))
+    }
+
+    @Test
+    fun aTimeWrittenRightAfterALetterIsATime() {
+        val now = listOf(you("了解 · 午後2:14 · 既読"), them("こんにちは · 午後2:10"))
+        assertEquals(1, ChatSoFar.joined(listOf(you("了解 · 午後2:14 · 配信済み")), now)!!.count { it.side == Sides.YOU })
     }
 
     @Test
