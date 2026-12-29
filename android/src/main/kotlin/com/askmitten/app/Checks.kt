@@ -319,9 +319,8 @@ object Checks {
             fix = { a ->
                 a.confirm.show(
                     "let me place calls?",
-                    "when you ask me to call someone, i place the call myself, without the dialler. first i check the call against what you " +
-                        "asked, and ask you when it isn't clear. with “ask before acting” on, i ask you every time. for routines, one-time tasks and rules, i send you " +
-                        "a notification and call only when you press call now.",
+                    "when you ask for a call, i check it against what you asked and place it myself, without the dialler. i ask you first when it isn't " +
+                        "clear, and every time with “ask before acting” on. routines, one-time tasks and rules call only when you press call now in my notification.",
                     "continue", "not now", forward = true,
                 ) { a.ask(Manifest.permission.CALL_PHONE) }
             },
@@ -340,8 +339,9 @@ object Checks {
             fix = { a ->
                 a.confirm.show(
                     "let me find your recorded calls?",
-                    "if your phone app records calls, i look for them in its recordings folder. android asks about music, audio or files, but i only " +
-                        "look for calls. when a call with one of your clients ends, or you share one with me, its sound and the person's name go to the AI model to be written out, then its words to find what's pending. i keep the words on this phone. i never open calls with anyone else, and i don't change your recordings.",
+                    "if your phone app records a call with a client, its sound and the person's name go to the AI model when it ends, to write it out and " +
+                        "find what's pending. calls you share with me go there too. i keep the words on this phone, never open calls with anyone else and never " +
+                        "change a recording. android asks about music, audio or files: i only look for calls.",
                     "continue", "not now", forward = true,
                 ) { a.ask(Recordings.PERMISSION) }
             },
