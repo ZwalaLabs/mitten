@@ -3189,13 +3189,18 @@ class MittenService : AccessibilityService() {
             for (r in rows.map { it.first }) if (marks[r] == null) found.first { it.sided!!.row == r }.let { p -> days.add(Rect().also { r.getBoundsInScreen(it) }.top to p.text) }
             val dates = days.filter { dated(it.second) }
             if (messages.isNotEmpty()) continue
+            // WhatsApp floats the top message's date over a list that has just moved.
+            val above = lines.firstOrNull { p ->
+                val b = Rect().also { p.n.getBoundsInScreen(it) }
+                p.sided == null && p.inside == null && days.none { it.first == b.top } && lb.contains(b) && b.bottom < lb.top + lb.height() / 4 && Sides.centred(b.left, b.right, lb.left, lb.right) && dated(p.text)
+            }?.text
             // A list hidden from accessibility (see bareRow) can't say whether it goes on, so it may.
             fun goesOn(way: Int) = list.actionList.any { it.id == way } || !list.isScrollable && list.collectionInfo == null
             older = goesOn(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
             newer = goesOn(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             messages = rows.filter { marks[it.first] != null }.map { (r, _) -> r to Rect().also { r.getBoundsInScreen(it) } }
                 .sortedByDescending { it.second.bottom }.map { (r, at) ->
-                    val day = dates.filter { it.first < at.bottom }.maxByOrNull { it.first }?.second
+                    val day = dates.filter { it.first < at.bottom }.maxByOrNull { it.first }?.second ?: above
                     val own = found.filter { it.sided!!.row == r && it in out }
                     ChatSoFar.Message(marks.getValue(r)!!, day, own.joinToString(" · ") { it.text }, cut = older && at.top <= lb.top, taps = own.map { lines.indexOf(it) + 1 })
                 }.filter { it.text.isNotBlank() }
