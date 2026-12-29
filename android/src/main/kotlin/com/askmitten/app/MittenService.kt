@@ -1465,7 +1465,10 @@ class MittenService : AccessibilityService() {
             val ws = windows
             val own = ws.firstOrNull { it.id == n.windowId }?.layer ?: Int.MAX_VALUE
             val over = ws.filter { it.layer > own && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.map { it.root }
-            return Highlight.Around(parts(n, inked = true), (over + windowRoot(n)).flatMap(::parts).filter { it.leaf && (it.words || it.turns) }.map { it.at })
+            val mine = parts(n, inked = true)
+            val at = Rect().also { n.getBoundsInScreen(it) }
+            val rest = (over + windowRoot(n)).flatMap { parts(it) }.filterNot { p -> p.at.run { at.contains(left, top, right, bottom) } }
+            return Highlight.Around(mine, (mine + rest).filter { it.leaf && (it.words || it.turns) }.map { it.at })
         }
 
         // Where its words are drawn, as a row often lays its label out as wide as itself. Null when the app can't say, and for a field or

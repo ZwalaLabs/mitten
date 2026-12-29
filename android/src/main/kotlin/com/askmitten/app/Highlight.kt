@@ -225,9 +225,9 @@ class Highlight(
         ring.start()
         spot?.pill?.let { words.show(it, spot.place) }
         if (spot != null) m.aim(spot.place) else m.home()
-        // In the target's own row a touch on him has to reach the row, unless his words reach past its end, where another button may
+        // In the target's own row a touch on him has to reach the row, unless he or his words reach past it, where another button may
         // be. A third window would cost his flight frames.
-        val own = unit?.let { u -> rect(a.at).run { contains(u.left, u.centerY()) && u.right <= right } }
+        val own = unit?.let { u -> rect(a.at).contains(maxOf(u.left, 0), u.top, minOf(u.right, screen.wide), u.bottom) }
         if (own == false) main.postDelayed(cover, Motion.slow + Motion.fast)
     }
 
