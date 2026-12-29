@@ -579,6 +579,8 @@ class WorkingTab(private val svc: MittenService) {
 
         init {
             setWillNotDraw(false)
+            // After a typed key Android marks whatever could take focus, which would turn this window's whole square grey.
+            defaultFocusHighlightEnabled = false
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
             // A glance is announced as it shows instead: its window opens with the words already in it.
             accessibilityLiveRegion = if (label == null) ACCESSIBILITY_LIVE_REGION_POLITE else ACCESSIBILITY_LIVE_REGION_NONE
