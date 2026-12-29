@@ -128,7 +128,7 @@ class AskActivity : Activity() {
     private var touched = false
     private val autoHide = object : Runnable {
         override fun run() {
-            if (isFinishing || touched || !showResult || Agent.running || Agent.waiting || listening) return
+            if (isFinishing || touched || field.text.isNotEmpty() || !showResult || Agent.running || Agent.waiting || listening) return
             if (Agent.proposal() != null || Agent.memory() != null) return
             if (Speaker.speaking) sheet.postDelayed(this, HIDE_POLL_MS) else finish()
         }
@@ -701,6 +701,7 @@ class AskActivity : Activity() {
     }
 
     private fun render() {
+        if (isFinishing) return
         if (wasRunning && !Agent.running) {
             showResult = true
             justEnded = true
@@ -865,6 +866,7 @@ class AskActivity : Activity() {
                 val back = Agent.handedBack
                 head.title.say(when {
                     back != null -> "your turn."
+                    Agent.end == Agent.End.GLANCE -> Agent.result
                     Agent.resultOk -> "done."
                     stopped -> "stopped."
                     else -> "i couldn't do it."
@@ -875,7 +877,7 @@ class AskActivity : Activity() {
                 // With a movement method a TextView keeps its scroll across new text, so an answer would open where the
                 // last one was scrolled to: blank when it's shorter.
                 if (fresh) result.scrollTo(0, 0)
-                resultVisible = true
+                resultVisible = Agent.end != Agent.End.GLANCE
                 if (justEnded && Agent.resultOk && back == null && !hideArmed && !touched && !talkBack()) {
                     hideArmed = true
                     sheet.postDelayed(autoHide, HIDE_MS)
@@ -1907,6 +1909,11 @@ class AskActivity : Activity() {
 
         // On screen and staying: a sheet finishing or being rebuilt can't show what comes next, so a new one must open.
         fun open() = showing && sheets.any { it.resumed && !it.isFinishing && !it.isChangingConfigurations }
+
+        // Whether the user is saying or typing something in the open sheet.
+        fun writing() = open() && (sheets.any { it.listening || it.field.text.isNotEmpty() } || MittenService.keyboardShown())
+
+        fun leave() = sheets.forEach { it.runOnUiThread { it.finish() } }
 
         @Volatile
         var resumedAt = 0L

@@ -239,6 +239,7 @@ class PhoneCommandTest {
     fun sayIsAFlagInAnyPlace() {
         assertEquals(Call.Done("It's 18 degrees.", say = true), PhoneCommand.parse("phone done --say \"It's 18 degrees.\""))
         assertEquals(Call.Done("It's 18 degrees.", say = true), PhoneCommand.parse("phone done \"It's 18 degrees.\" --say"))
+        assertEquals(Call.Done("timer, 5 minutes", glance = true), PhoneCommand.parse("phone done --glance \"timer, 5 minutes\""))
         assertEquals(
             Call.Route("/when", listOf("app" to "Messages", "match" to "", "task" to "read it to me", "from" to "Kenji", "say" to "1")),
             route("phone when Messages --from Kenji --say \"\" \"read it to me\""),
