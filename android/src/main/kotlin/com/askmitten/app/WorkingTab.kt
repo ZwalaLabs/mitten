@@ -23,14 +23,16 @@ import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.FrameLayout
+import android.widget.TextView
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.hypot
 
 // Mitten's face on the screen's edge while he works in other apps: one window per run, hidden by making it invisible and untouchable.
 class WorkingTab(private val svc: MittenService) {
-    private enum class State { WORKING, ASKING, SENDING, DONE, SORRY, STOPPED }
+    private enum class State { WORKING, ASKING, SENDING, DONE, SORRY, STOPPED, GLANCE }
 
     companion object {
         private const val TICK_MS = 250L
@@ -39,6 +41,7 @@ class WorkingTab(private val svc: MittenService) {
         private const val DONE_MS = 4_000
         private const val SORRY_MS = 8_000
         private const val STOPPED_MS = 2_000
+        private const val GLANCE_MS = 2_000
         // An untouchable flag this old has reached input; a newer one waits for its frame to commit, then one more vsync.
         private const val SETTLE_MS = 150L
         private const val FRAME_MS = 20L
@@ -68,6 +71,14 @@ class WorkingTab(private val svc: MittenService) {
 
         fun poke() {
             current?.let { it.main.post { it.update() } } ?: android.util.Log.i("mitten", "tab: none to update; the service isn't connected")
+        }
+
+        // Whether words at the edge would be seen now.
+        fun seen() = current?.dark() == false
+
+        // The end of run id in a few words: Mitten's face pulls them out from the edge, and they slide away on their own.
+        fun glance(id: String?, words: String) {
+            current?.let { it.main.post { it.pull(id, words) } }
         }
 
         // dispatchGesture lands on the topmost touchable window, so the tab takes no touches while Mitten's own gesture is in flight.
@@ -128,6 +139,7 @@ class WorkingTab(private val svc: MittenService) {
     private var run: String? = null
     private var startedAt = 0L
     private var endAt = 0L
+    private var glanced: String? = null
     private var state = State.WORKING
     private var sendingFrom = 0L
     private var tab: Tab? = null
@@ -148,6 +160,8 @@ class WorkingTab(private val svc: MittenService) {
     private fun update() {
         main.removeCallbacks(tick)
         if (current !== this) return
+        // The words get their time even when the next run has already begun.
+        if (state == State.GLANCE) return hold()
         if (!Prefs.showTab(svc)) {
             close()
             run = null
@@ -205,22 +219,66 @@ class WorkingTab(private val svc: MittenService) {
         val ms = when (s) {
             State.DONE -> DONE_MS
             State.SORRY -> SORRY_MS
+            State.GLANCE -> GLANCE_MS
             else -> STOPPED_MS
         }
         // Android's "time to take action" setting stretches it.
-        return svc.getSystemService(AccessibilityManager::class.java).getRecommendedTimeoutMillis(ms, AccessibilityManager.FLAG_CONTENT_ICONS).toLong()
+        return svc.getSystemService(AccessibilityManager::class.java).getRecommendedTimeoutMillis(ms, AccessibilityManager.FLAG_CONTENT_ICONS or AccessibilityManager.FLAG_CONTENT_TEXT).toLong()
     }
 
-    private fun covered(): Boolean {
+    private fun pull(id: String?, words: String) {
+        val old = tab
+        val from = old?.let { it.w - abs(it.translationX) } ?: 0f
+        open(words)
+        val t = tab?.takeIf { it !== old } ?: return
+        glanced = id
+        state = State.GLANCE
+        endAt = Long.MAX_VALUE
+        t.away(from)
+        // The face hops only once its view is attached, over a second late when the sheet's leaving turns the screen, and the words' time starts then.
+        t.post {
+            endAt = SystemClock.uptimeMillis() + Motion.slow + linger(State.GLANCE)
+            show()
+            t.animate().translationX(0f).setDuration(Motion.slow).setInterpolator(Motion.ease())
+            t.announceForAccessibility(words)
+            android.util.Log.i("mitten", "tab: the glance shows")
+            // By now the new window covers the old one.
+            main.postDelayed({ old?.let(::remove) }, SETTLE_MS)
+        }
+        main.postDelayed(tick, TICK_MS)
+    }
+
+    private fun hold() {
+        val t = tab ?: return gone()
+        val left = endAt - SystemClock.uptimeMillis()
+        show()
+        if (left > 0) main.postDelayed(tick, minOf(TICK_MS, left))
+        else if (!t.leaving) {
+            t.leaving = true
+            t.animate().translationX(t.off(0f)).setDuration(Motion.leave(Motion.slow)).setInterpolator(Motion.ease()).withEndAction { if (tab === t) gone() }
+        }
+    }
+
+    private fun gone() {
+        close()
+        state = State.WORKING
+        run = null
+        update()
+    }
+
+    private fun dark(): Boolean {
         val lock = svc.getSystemService(android.app.KeyguardManager::class.java)
         val power = svc.getSystemService(android.os.PowerManager::class.java)
-        return started > 0 || AskActivity.open() || lock.isKeyguardLocked || !power.isInteractive
+        return lock.isKeyguardLocked || !power.isInteractive
     }
+
+    // Mitten's own pages show how a run goes, but not a glance.
+    private fun covered() = started > 0 && state != State.GLANCE || AskActivity.open() || dark()
 
     private fun prefs() = svc.getSharedPreferences("mitten", Context.MODE_PRIVATE)
 
-    private fun open() {
-        val t = Tab(svc)
+    private fun open(words: String? = null) {
+        val t = Tab(svc, words)
         val p = WindowManager.LayoutParams(
             0, 0, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -240,13 +298,15 @@ class WorkingTab(private val svc: MittenService) {
     }
 
     private fun close() {
-        tab?.let {
-            runCatching { wm.removeViewImmediate(it) }
-            android.util.Log.i("mitten", "tab: removed")
-        }
+        tab?.let(::remove)
         tab = null
         lp = null
         said = null
+    }
+
+    private fun remove(t: Tab) {
+        runCatching { wm.removeViewImmediate(t) }
+        android.util.Log.i("mitten", "tab: removed")
     }
 
     // Calls go once a gesture over area can no longer land on the tab: at once when the tab is clear of it.
@@ -415,11 +475,24 @@ class WorkingTab(private val svc: MittenService) {
 
     private fun tapped(shown: State) {
         if (shown == State.STOPPED) return
-        runCatching { svc.startActivity(Intent(svc, AskActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        val run = glanced?.takeIf { shown == State.GLANCE }
+        runCatching { svc.startActivity(run?.let { MittenActivity.openRun(svc, it) } ?: Intent(svc, AskActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        if (run != null) {
+            endAt = 0L
+            update()
+        }
     }
 
-    private inner class Tab(ctx: Context) : FrameLayout(ctx) {
+    private inner class Tab(ctx: Context, words: String?) : FrameLayout(ctx) {
         val pebble = PebbleView(ctx)
+        val label = words?.let {
+            TextView(ctx).apply {
+                text = it
+                gravity = Gravity.CENTER_VERTICAL
+                compoundDrawablePadding = Look.dp(ctx, Space.s4)
+            }
+        }
+        var leaving = false
         var right = true
         var dragging = false
         var w = 0
@@ -446,9 +519,18 @@ class WorkingTab(private val svc: MittenService) {
         init {
             setWillNotDraw(false)
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-            accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+            // A glance is announced as it shows instead: its window opens with the words already in it.
+            accessibilityLiveRegion = if (label == null) ACCESSIBILITY_LIVE_REGION_POLITE else ACCESSIBILITY_LIVE_REGION_NONE
             isClickable = true
             addView(pebble)
+            label?.let(::addView)
+        }
+
+        // Where it sits with only v pixels of it out from the edge.
+        fun off(v: Float) = (w - v) * if (right) 1 else -1
+
+        fun away(v: Float) {
+            translationX = off(v.coerceAtMost(w.toFloat()))
         }
 
         fun size(size: Int, margin: Int) {
@@ -456,10 +538,21 @@ class WorkingTab(private val svc: MittenService) {
             m = margin
             w = size + margin
             h = size + 2 * margin
+            label?.let {
+                Look.type(it, Type.text16, Weight.strong)
+                val tick = (it.textSize * 1.25f).toInt()
+                it.setCompoundDrawables(context.getDrawable(R.drawable.ic_check)?.mutate()?.apply { setBounds(0, 0, tick, tick) }, null, null, null)
+                // Whole words wrap rather than being cut: the number in them is what the user checks.
+                it.maxWidth = screen().widthPixels * 2 / 3
+                it.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED)
+                val gap = Look.dp(context, Space.s12)
+                w += it.measuredWidth + gap
+                h = maxOf(h, it.measuredHeight + gap + 2 * margin)
+                it.layoutParams = LayoutParams(it.measuredWidth, it.measuredHeight, Gravity.CENTER_VERTICAL or Gravity.LEFT).apply { leftMargin = if (right) m + s else gap }
+            }
             val face = size - Look.dp(context, 8f)
-            pebble.layoutParams = LayoutParams(face, face, Gravity.TOP or Gravity.LEFT).apply {
-                leftMargin = (if (right) m else 0) + (s - face) / 2
-                topMargin = m + (s - face) / 2
+            pebble.layoutParams = LayoutParams(face, face, Gravity.CENTER_VERTICAL or Gravity.LEFT).apply {
+                leftMargin = (if (right) m else w - m - s) + (s - face) / 2
             }
         }
 
@@ -471,11 +564,13 @@ class WorkingTab(private val svc: MittenService) {
             pebble.mood = when (state) {
                 State.WORKING -> PebbleView.Mood.WORKING
                 State.ASKING -> PebbleView.Mood.ASKING
-                State.DONE -> PebbleView.Mood.HAPPY
+                State.DONE, State.GLANCE -> PebbleView.Mood.HAPPY
                 State.SORRY -> PebbleView.Mood.SORRY
                 State.SENDING, State.STOPPED -> PebbleView.Mood.IDLE
             }
             pebble.orbit = tone("ink")
+            label?.setTextColor(tone("ink"))
+            label?.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(tone("good"))
             contentDescription = when (state) {
                 State.WORKING -> "mitten, on it."
                 State.ASKING -> "mitten needs you."
@@ -483,6 +578,7 @@ class WorkingTab(private val svc: MittenService) {
                 State.DONE -> "mitten, done."
                 State.SORRY -> "mitten couldn't do it."
                 State.STOPPED -> "mitten, stopped."
+                State.GLANCE -> label?.text
             }
             if (changed) invalidate()
         }
@@ -493,8 +589,8 @@ class WorkingTab(private val svc: MittenService) {
             val r = s / 2f
             val asking = shown == State.ASKING
             // Flat against the screen's edge: the shape runs past the window on that side.
-            if (right) shape.set(m.toFloat(), m.toFloat(), (m + s + s).toFloat(), (m + s).toFloat())
-            else shape.set(-s.toFloat(), m.toFloat(), s.toFloat(), (m + s).toFloat())
+            if (right) shape.set(m.toFloat(), m.toFloat(), (w + s).toFloat(), (h - m).toFloat())
+            else shape.set(-s.toFloat(), m.toFloat(), (w - m).toFloat(), (h - m).toFloat())
             fill.color = if (asking) tone("peach") else tone("card")
             fill.setShadowLayer(m * 0.75f, 0f, m * 0.25f, 0x33000000)
             c.drawRoundRect(shape, r, r, fill)
@@ -532,7 +628,7 @@ class WorkingTab(private val svc: MittenService) {
                     isPressed = true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!dragging && hypot(e.rawX - downX, e.rawY - downY) > slop) {
+                    if (label == null && !dragging && hypot(e.rawX - downX, e.rawY - downY) > slop) {
                         dragging = true
                         isPressed = false
                     }

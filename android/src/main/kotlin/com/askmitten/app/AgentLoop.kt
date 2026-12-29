@@ -238,13 +238,13 @@ object AgentLoop {
     }
 
     // Ends the run unless the user added words meanwhile; Agent.follow takes the same lock, so none can slip in unread.
-    private fun finish(ctx: Context, r: Run, text: String, failed: Boolean, say: Boolean = false, why: String? = null): Boolean {
+    private fun finish(ctx: Context, r: Run, text: String, failed: Boolean, say: Boolean = false, glance: Boolean = false, why: String? = null): Boolean {
         // Outside the lock: it reads windows, Mitten's own included, whose answer needs the main thread, which may be waiting
         // on this lock; that waited out Android's 5 s accessibility timeout before the answer showed.
         val offered = r.added.isEmpty() && offerDraft(r, failed)
         return synchronized(Agent) {
             if (r.added.isNotEmpty()) return false
-            end(ctx, r, text, failed, say, why, offered)
+            end(ctx, r, text, failed, say, glance, why, offered)
             true
         }
     }
@@ -280,7 +280,7 @@ object AgentLoop {
         val under = if (r.source == RunSource.USER) MittenService.under() else null
         val mode = ctx.getSystemService(android.media.AudioManager::class.java).mode
         val callOn = NotifReader.talking() || mode == android.media.AudioManager.MODE_IN_CALL || mode == android.media.AudioManager.MODE_IN_COMMUNICATION
-        val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, note, replyHint, Prefs.speakAnswers(ctx), defaults, under, callOn)))
+        val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, note, replyHint, Prefs.speakAnswers(ctx), defaults, under, callOn, r.source == RunSource.USER)))
         Log.i(TAG, "prompt built in ${SystemClock.elapsedRealtime() - t0} ms" + (if (submitAt > 0) ", ${SystemClock.elapsedRealtime() - submitAt} ms after submit" else "") + cards.joinToString("") { ", card ${it.name}" } + (if (replyHint != null) ", reply offered" else "") + (if (under != null) ", screen carried in ${SystemClock.elapsedRealtime() - tu} ms" else "") + ", waited $defaultsMs ms for default apps: $defaults")
         var format = 0
         val compactBytes = mark(ctx, r, "compact-kb")?.times(1024) ?: COMPACT_BYTES
@@ -301,6 +301,8 @@ object AgentLoop {
         // Index of each turn's assistant message in messages.
         val turns = ArrayList<Int>()
         var acted = false
+        var landed = false
+        var worked = false
         var declined: String? = null
         var turn = 0
 
@@ -452,7 +454,9 @@ object AgentLoop {
                         held = NOT_RUN_DONE
                         continue
                     }
-                    if (finish(ctx, r, text, failed = ends, say = c is PhoneCommand.Call.Done && c.say, why = if (ends) "gave_up" else if (declined != null) "declined" else "answered")) return
+                    val glance = c is PhoneCommand.Call.Done && c.glance && landed && declined == null && r.plan.orEmpty().all { it.mark == 'x' }
+                    if (c is PhoneCommand.Call.Done && c.glance && !glance) Log.i(TAG, "run ${r.id}: not a glance: " + if (landed) "a no, or a part left undone" else "the last step showed nothing")
+                    if (finish(ctx, r, text, failed = ends, say = c is PhoneCommand.Call.Done && c.say, glance = glance, why = if (ends) "gave_up" else if (declined != null) "declined" else "answered")) return
                     result(call, "error: not done yet: the user added something; read their message")
                     reopened = true
                     continue
@@ -479,6 +483,9 @@ object AgentLoop {
                 check(r)
                 SCREEN_APP.find(out)?.let { pkg = it.groupValues[1] }
                 if (!reads(c)) unchecked = !confirms(c, out)
+                // A glance stands on the last step, or, when that one failed (an ad's Skip that wasn't there), on a switch or the player read back since.
+                if (c is PhoneCommand.Call.Route && !reads(c) && c.path != "/look" && c.pairs.isNotEmpty()) landed = shows(c, out).also { worked = worked || it }
+                else if (worked && c is PhoneCommand.Call.Route && c.path in SWITCH_READS && !out.startsWith("error:") && !out.startsWith("nothing")) landed = true
                 val sign = when {
                     out.startsWith(MittenService.TYPING) -> null
                     c is PhoneCommand.Call.Wait || c is PhoneCommand.Call.Route && (c.path == "/wait" || c.path == "/turn") -> stuck.waited(out)
@@ -535,6 +542,13 @@ object AgentLoop {
 
     fun confirms(c: PhoneCommand.Call, out: String): Boolean = c is PhoneCommand.Call.Route && !out.startsWith("error:") &&
         (c.path in CONFIRMS && c.pairs.isNotEmpty() && (c.path != "/dark" || out.startsWith("dark theme:")) && (c.path != "/media" || !out.startsWith("nothing")) || CONFIRMATION_LINE in out)
+
+    private val LATER = setOf("/once", "/every", "/when")
+
+    // Whether a step left something to see now: read back from the system, or the screen it opened. Unless its last step did, a run can't end in a glance.
+    fun shows(c: PhoneCommand.Call.Route, out: String) = c.path !in LATER &&
+        (confirms(c, out) || !out.startsWith("error:") && "\nstopped at step " !in out && SCREEN_APP.containsMatchIn(out))
+
     private const val NOT_RUN_TURN = "error: not run: the screen changed while it was the user's turn; read it and decide again"
     private const val SKIP = "skip"
     private const val GO_ON = "go"
@@ -916,14 +930,17 @@ object AgentLoop {
 
     // The time and the cards go in the user message and earlier turns are never edited: hosts cache by prefix.
     // callOn: a call is going on, which the screen the task starts on may not show ("put it on speaker").
-    private fun opening(task: String, cards: List<Skills.Skill>, draft: String? = null, reply: String? = null, spoken: Boolean = true, defaults: String = "", screen: String? = null, callOn: Boolean = false): String {
+    private fun opening(task: String, cards: List<Skills.Skill>, draft: String? = null, reply: String? = null, spoken: Boolean = true, defaults: String = "", screen: String? = null, callOn: Boolean = false, byUser: Boolean = true): String {
         val now = SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH).format(Date())
-        // Small models skip phone fail and phone done --say when they are only in the brief, so the task message repeats them.
+        // Small models skip phone fail and phone done's flags when they are only in the brief, so the task message repeats them.
         return "Task: $task\n\nOn the phone it is now $now (${TimeZone.getDefault().id})." + (if (callOn) " A phone call is on." else "") + "\n\n" +
             (if (defaults.isEmpty()) "" else "Default apps on this phone: $defaults. An app `<about-the-user>` names for a kind of task comes before these and before `phone apps`.\n\n") + draft.orEmpty() +
             cards.joinToString("") { "Mitten already ran `phone skill ${it.name}` for you:\n\n${it.card()}\n\n---\n\n" } +
             (reply?.let { "$it\n\n" } ?: "") +
             (screen?.let { "The screen the user asked from, under the sheet, as phone screen prints it (its numbers work):\n\n$it\n\n---\n\n" } ?: "") +
+            (if (!byUser) "" else "If the task is a question, end with a plain reply that answers it, even when the screen you opened shows it. If it asks you to do something " +
+                "and that now shows or plays on the phone, end with the command phone done --glance \"…\" (two to four words, such as \"timer, 5 minutes\"). " +
+                "An alarm, a message you sent (say to whom, and its words) or anything else gets a plain reply. ") +
             "If you can't do the task, end with phone fail \"…\" instead of a plain reply." +
             (if (!Features.SPEECH) "" else if (spoken) " If the user's own task asks you to read something to them, what someone wrote, or to say the answer aloud, end with phone done --say \"…\" and the words themselves."
             // --say speaks even with spoken answers off, so then only words that ask to hear it earn it.
@@ -1036,7 +1053,7 @@ object AgentLoop {
         Analytics.tool(verb(c))
         Log.i(TAG, "tool ${t1 - t0} ms: instant " + if (debug) pick.command.take(120) else verb(c))
         r.steps += Step(Chat.ToolCall("instant", "phone", JSONObject().put("command", pick.command).toString()), t0, t1, out.startsWith("error:"))
-        if (confirms(c, out) && finish(ctx, r, pick.reply, failed = false, why = "instant")) return null
+        if (confirms(c, out) && finish(ctx, r, pick.reply, failed = false, glance = pick.glance, why = "instant")) return null
         turn1.cancel(true)
         val opening = messages.getJSONObject(1)
         opening.put("content", opening.getString("content") + "\n\nMitten already ran `${pick.command}` for you:\n\n$out")
@@ -1266,7 +1283,7 @@ object AgentLoop {
         if (ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) Agent.logId?.let { Runs.step(ctx, it, line) }
     }
 
-    private fun end(ctx: Context, r: Run, text: String, failed: Boolean, say: Boolean = false, why: String? = null, offered: Boolean = false) {
+    private fun end(ctx: Context, r: Run, text: String, failed: Boolean, say: Boolean = false, glance: Boolean = false, why: String? = null, offered: Boolean = false) {
         if (r.cancelled) return
         why?.let {
             r.why = it
@@ -1279,6 +1296,6 @@ object AgentLoop {
         val said = synchronized(Agent) { unread(text, generateSequence { r.added.poll() }.toList()) }
         if (submitAt > 0) Log.i(TAG, "run ${r.id} ends ${SystemClock.elapsedRealtime() - submitAt} ms after submit")
         if (!offered) offerDraft(r, failed)
-        Agent.done(ctx, said, r.id, failed = failed, say = say)
+        Agent.done(ctx, said, r.id, failed = failed, say = say, glance = glance)
     }
 }
