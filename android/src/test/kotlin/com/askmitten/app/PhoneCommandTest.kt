@@ -225,6 +225,7 @@ class PhoneCommandTest {
         val more = Call.Route("/turn", listOf("text" to "tap the three dots", "sel" to "More options"))
         for (c in listOf("\"More options\" --say \"tap the three dots\"", "--say \"tap the three dots\" \"More options\"", "\"More options\" \"tap the three dots\"")) assertEquals(more, route("phone highlight $c"))
         assertEquals(Call.Route("/turn", listOf("text" to "", "sel" to "3")), route("phone highlight 3"))
+        assertEquals(Call.Route("/turn", listOf("text" to "tap 5", "sel" to "\"5\"")), route("phone highlight \"5\" --say \"tap 5\""))
         val held = Call.Route("/turn", listOf("text" to "hold this", "sel" to "3", "hold" to "1"))
         for (c in listOf("3 --hold --say \"hold this\"", "--hold 3 --say \"hold this\"", "3 --say \"hold this\" --hold")) assertEquals(held, route("phone highlight $c"))
         assertEquals(Call.Route("/turn", listOf("text" to "", "sel" to "")), route("phone highlight"))
@@ -239,6 +240,9 @@ class PhoneCommandTest {
     fun sayIsAFlagInAnyPlace() {
         assertEquals(Call.Done("It's 18 degrees.", say = true), PhoneCommand.parse("phone done --say \"It's 18 degrees.\""))
         assertEquals(Call.Done("It's 18 degrees.", say = true), PhoneCommand.parse("phone done \"It's 18 degrees.\" --say"))
+        assertEquals(Call.Done("timer, 5 minutes", glance = true), PhoneCommand.parse("phone done --glance \"timer, 5 minutes\""))
+        for (c in listOf("\"blue mug, 4 euros\" --at 7", "--at 7 \"blue mug, 4 euros\"")) assertEquals(Call.Done("blue mug, 4 euros", at = "7"), PhoneCommand.parse("phone done $c"))
+        assertEquals(Call.Done("on thursday", say = true, at = "Arrives Thu"), PhoneCommand.parse("phone done --say \"on thursday\" --at \"Arrives Thu\""))
         assertEquals(
             Call.Route("/when", listOf("app" to "Messages", "match" to "", "task" to "read it to me", "from" to "Kenji", "say" to "1")),
             route("phone when Messages --from Kenji --say \"\" \"read it to me\""),

@@ -87,6 +87,8 @@ object Labels {
         }
     }
 
+    const val NO_MATCH = "error: nothing on screen matches"
+
     // A 0-based index into items, or an error. slider: for set, where only a slider can act.
     fun locate(items: List<Item>, text: String, id: String?, exactOnly: Boolean, slider: Boolean = false): Any {
         val want = norm(text)
@@ -104,7 +106,7 @@ object Labels {
         return when {
             hits.size == 1 -> hits[0]
             acts.size == 1 && (!partial || slider) -> acts[0]
-            hits.isEmpty() -> "error: nothing on screen matches $what"
+            hits.isEmpty() -> "$NO_MATCH $what"
             else -> {
                 val same = hits.map { norm(items[it].text) }.distinct().size == 1
                 "error: ${hits.size} elements match $what: " +

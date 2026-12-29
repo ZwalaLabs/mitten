@@ -15,6 +15,18 @@ class AgentLoopTest {
         assertEquals(null, AgentLoop.ending(PhoneCommand.Call.Route("/screen", emptyList()), declined = false))
     }
 
+    // A run ends in a glance only on a step that worked and shows now; a miss here would hide a failure.
+    @Test
+    fun onlyAStepThatShowsCanEndInAGlance() {
+        fun shows(path: String, out: String) = AgentLoop.shows(PhoneCommand.Call.Route(path, listOf("to" to "on")), out)
+        assertTrue(shows("/torch", "torch: on"))
+        assertTrue(shows("/open", "app: com.google.android.apps.maps | Maps\n1 Search here"))
+        assertFalse(shows("/open", "error: no app named \"Snapchat\""))
+        assertFalse(shows("/do", "1. open Clock: ok\n2. tap \"Start\": error: nothing matches\nstopped at step 2\napp: com.google.android.deskclock | Clock"))
+        assertFalse(shows("/once", "saved: once 18:00 tell me to stretch"))
+        assertFalse(shows("/search", "It's 28 degrees in Nairobi."))
+    }
+
     @Test
     fun everyNoAndTimeoutCounts() {
         val no = listOf(
