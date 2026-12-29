@@ -543,7 +543,9 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
                 (if (ep.ours) "through Mitten's server to an AI model" else "to an AI model through OpenRouter, with your own key") + " each time the chat comes in, and again when you ask me to look again." +
                 (if (ep.ours) " i ask the server to keep no record of them, whether “share usage stats” is on or off." else "") +
                 (if (records && Analytics.shared) " when i do the export, the messages on the screen are part of that task's record." else "") +
-                " the last button on a client's page, like “delete Mei's page”, deletes the page, the chat, what's pending and the words of your calls with them from this phone.",
+                " when you ask me about a client, what their page says goes to the AI model too, so it can answer." +
+                (if (ep.ours) " from the moment i read a page, i ask the server to keep no record of that task." else "") +
+                " the last button on a client's page, like “delete Mei's page”, deletes from this phone the page, the chat, what's pending, the words of your calls with them and my answers from their page.",
             "when you talk" to "your phone's voice typing turns your voice into words. on most phones that is Google's.",
             "recorded calls" to "if you let me find your recorded calls, i pick up the recording by myself when a call with one of your clients ends. i never open calls with anyone else, unless you share one with me. its sound goes through Mitten's server to an AI model that writes out what was said. " +
                 "if the recording is named after a person, that name goes too, so it's spelled right. once i know which client it was, the words and that client's name go to an AI model again, to find what's pending" +
