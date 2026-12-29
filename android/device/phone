@@ -89,7 +89,7 @@ phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument
                         plan the whole path with the labels apps usually show and end with expect;
                         add wait steps only for something slow, such as a page loading
 phone swipe up|down|left|right
-phone scroll to "text"  swipes down, then up, until the text shows, and prints that screen; says so when the list hasn't got it
+phone scroll to "text"  scrolls down, then back up, until the text shows, and prints that screen; says so when the list hasn't got it
 phone back | home | recents | notifications | quicksettings
 phone key enter|search|send|done   press the focused field's keyboard action (submit a search, send, finish);
                         if it says it saw no change or can't tell whether the app acted, check the screen
