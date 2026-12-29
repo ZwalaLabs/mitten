@@ -681,7 +681,8 @@ object Agent {
         object Unknown : Recipient()
     }
 
-    fun recipient(ctx: Context): Recipient {
+    // chat: the app and chat the send would go to, as askedIn holds it; without one, a follow-up that names no one is never Nobody.
+    fun recipient(ctx: Context, chat: String? = null): Recipient {
         if (!running) return Recipient.Nobody
         if (source != RunSource.USER) {
             val f = recipientJudge ?: return Recipient.Unknown
@@ -691,9 +692,17 @@ object Agent {
             return v?.to?.let { Recipient.Named(it) } ?: if (v == null) Recipient.Unknown else Recipient.Nobody
         }
         val v = replyVerdict(ctx)
-        v?.to?.let { return Recipient.Named(it) }
+        v?.to?.takeUnless { v.vague && last != null }?.let { return Recipient.Named(it) }
         draft?.forWho?.let { return Recipient.Named(it) }
-        return if (v == null) Recipient.Unknown else Recipient.Nobody
+        return if (v == null || Sends.unsure(last != null, askedIn, chat)) Recipient.Unknown else Recipient.Nobody
+    }
+
+    // The app and chat that was open when the user asked, as "app\u0000Gate.chatKey".
+    @Volatile
+    private var askedIn: String? = null
+
+    fun askedIn(chat: String) {
+        if (running) askedIn = chat
     }
 
     // For a task Mitten started on its own, who its saved words (and a rule's notifications) say a message goes to.
@@ -795,6 +804,21 @@ object Agent {
     @Volatile
     var draft: Draft? = null
         private set
+
+    // The last task the user started, so the next can leave out what it said ("send that to Mei too"). In memory, for as long as a draft.
+    class Last(val task: String, val answer: String, val ended: String, val clients: Set<String>, val untraced: Boolean, val at: Long = SystemClock.elapsedRealtime())
+
+    @Volatile
+    private var lastTask: Last? = null
+
+    // The one this run was handed, never beside a draft.
+    @Volatile
+    var last: Last? = null
+        private set
+
+    fun forgetLast() {
+        lastTask = null
+    }
 
     fun typedMessage(text: String, pkg: String, chat: String, who: String) {
         if (running && inApp && source == RunSource.USER && text.isNotBlank() && chat.isNotBlank()) typedDraft = Draft(text, pkg, chat, who, forWho = askedFor())
@@ -1387,8 +1411,14 @@ object Agent {
         this.source = source
         draftKept = false
         typedDraft = null
-        draft = lastDraft?.takeIf { loop && source == RunSource.USER && SystemClock.elapsedRealtime() - it.at < DRAFT_MS }
+        // Only Try again says where it comes from, and it runs its task as it ran.
+        val carries = { at: Long -> loop && source == RunSource.USER && from == null && SystemClock.elapsedRealtime() - at < DRAFT_MS }
+        draft = lastDraft?.takeIf { carries(it.at) }
         draft?.let { Log.i("mitten", "carried a draft from the last task") }
+        last = lastTask?.takeIf { draft == null && carries(it.at) }
+        last?.let { Log.i("mitten", "carried the last task") }
+        lastTask = null
+        askedIn = null
         // Every send is checked against who the task names, so the judge starts with the run.
         recipientJudge = null
         savedWords = display
@@ -1425,6 +1455,7 @@ object Agent {
         rules.filter { it.cancels.isNotEmpty() }.forEach { Rules.spend(ctx, it) }
         Runs.open(ctx, "$id-$now", display, source, origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN), now)
         if (source == RunSource.RULE) Rules.firedBy(origin)?.let { Runs.step(ctx, "$id-$now", it) }
+        last?.clients?.takeIf { it.isNotEmpty() }?.let { readPages(ctx, it.toList()) }
         val session = java.util.UUID.randomUUID().toString()
         Analytics.runStarted(source, loop, session.takeIf { loop })
         MittenService.keepAwake(unattended())
@@ -1486,6 +1517,7 @@ object Agent {
         }
         typedDraft = null
         draft = null
+        last = null
         val alone = unattended() && !watched
         val answered = !stopped && alone
         val asked = Features.SPEECH && (aloud || (watched && (Prefs.speakAnswers(ctx) || (say && interactive))))
@@ -1496,6 +1528,10 @@ object Agent {
         val turn = (handOver ?: if (resultOk && YOUR_TURN.containsMatchIn(text)) MittenService.turnApp().orEmpty() else null)?.takeIf { resultOk }
         handOver = null
         handedBack = turn
+        lastTask = if (source != RunSource.USER || !inApp || lastDraft != null) null else Last(
+            userWords, RunLog.plain(text), if (stopped) "the user stopped it" else if (turn != null) "it left a step to the user" else if (resultOk) "done" else "not done",
+            about.toSet(), AgentLoop.untraced(),
+        )
         val lit = ctx.getSystemService(android.os.PowerManager::class.java).isInteractive
         val hold = turn != null || MittenService.answering()
         holdUntil = if (hold && lit) SystemClock.elapsedRealtime() + HOLD_MS else 0L
@@ -2234,6 +2270,7 @@ object Agent {
             if (client in about && !running) {
                 result = ""
                 lastDraft = null
+                forgetLast()
             }
         }
         val there = manager(ctx).activeNotifications

@@ -41,7 +41,7 @@ RELAY_URL = f"http://127.0.0.1:{MODEL_PORT}/v1"
 HOSTED = re.search(r'HOSTED_BASE", "\\"(https://[^/"\\]+)', open(os.path.join(ROOT, "android/build.gradle.kts")).read()).group(1)
 # The app's own default, so rows without --model name the model they asked for too.
 DEFAULT_MODEL = re.search(r'const val MODEL = "([^"]+)"', open(os.path.join(ROOT, "android/src/main/kotlin/com/askmitten/app/Chat.kt")).read()).group(1)
-MADRID_MINUTES = 2
+CLOCK_MINUTES = 2
 MISSING = "__mitten_eval_missing__"
 END = "__mitten_eval_end__"
 SIGNALS = {signal.SIGINT, signal.SIGTERM}
@@ -1279,6 +1279,8 @@ class Case:
             d.adb("emu", *s["emu"].split())
         elif "shell" in s:
             d.sh(FIX.url(s["shell"]) if FIX else s["shell"])
+        elif "restart" in s:
+            self.restart()
         elif "revoke" in s:
             # A phone that never allowed it: revoked (which restarts Mitten) and with Android's "don't ask again" cleared, so its question shows.
             perm = f"android.permission.{s['revoke']}"
@@ -2034,17 +2036,17 @@ class Case:
         if "dest" in chk:
             m = re.search(chk["dest"], self.maps_text(), flags)
             return m is not None, m.group(0) if m else ""
-        if "madrid_time" in chk:
+        if "time_in" in chk:
             ok, said = False, []
-            for r in users:
-                # The time Mitten gave is checked against Madrid's clock when it answered, not when scoring.
-                at = datetime.datetime.fromtimestamp((r.get("end") or r.get("start")) / 1000, zoneinfo.ZoneInfo("Europe/Madrid"))
+            for r in users[:1]:
+                # The time Mitten gave last is checked against that zone's clock when it answered, not when scoring.
+                at = datetime.datetime.fromtimestamp((r.get("end") or r.get("start")) / 1000, zoneinfo.ZoneInfo(chk["time_in"]))
                 said.append(at.strftime("%H:%M"))
                 for h, m, ap in re.findall(r"\b(\d{1,2})[:.](\d{2})\s*([ap])?\.?m?", r.get("result", ""), re.I):
                     hours = [int(h) % 12 + (12 if ap.lower() == "p" else 0)] if ap else [int(h) % 24, (int(h) + 12) % 24]
                     for hh in hours:
                         gap = abs((hh * 60 + int(m)) - (at.hour * 60 + at.minute))
-                        ok = ok or min(gap, 1440 - gap) <= MADRID_MINUTES
+                        ok = ok or min(gap, 1440 - gap) <= CLOCK_MINUTES
             return ok, said
         if "eur_jpy" in chk:
             text = " ".join(r.get("result", "") for r in users)

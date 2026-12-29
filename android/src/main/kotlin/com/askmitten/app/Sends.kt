@@ -50,20 +50,22 @@ object Sends {
     fun replying(task: String) = listOf(
         "You read a task the user just gave a phone assistant. Answer on one line with the person or group the user wants messaged, " +
             "spelled as in the task, without words like \"my\" or \"the\"; never someone the message only talks about. If it goes to more than one, " +
-            "write them all. Write $SELF if the message is for the user themself (me, myself). Write - if the task names no one or sends no message. Examples:\n" +
+            "write them all. Write $SELF if the message is for the user themself (me, myself). Write - if the task names no one or sends no message. " +
+            "If it says who only as him, her, them or the like, write ? and that word. Examples:\n" +
             "reply to Dave: yes to Thursday => Dave\ntell Tomás I'm on the bus => Tomás\nsend myself a note: dentist at 3 => $SELF\n" +
             "reply to Amara: Tomás says the shop is shut => Amara\nKenji says he's stuck in traffic, tell Priya => Priya\n" +
             "tell Mei I'll text Dave later => Mei\nreply to my mum: I'm going to Dave's place => mum\n" +
             "respóndele a Lucía: ya salgo => Lucía\npriya ko bolo main aa rahi hoon => priya\n" +
             "text the Book Club group that I'm in => Book Club\nreply to priya ji: i'm coming => priya\n" +
-            "tell Kenji I'm late and tell Priya to start without me => Kenji, Priya\nreply that the shop is closed => -\nwhat's the weather => -",
+            "tell Kenji I'm late and tell Priya to start without me => Kenji, Priya\nreply that the shop is closed => -\ntell him I'm late => ? him\nsend that to them too => ? them\nMei Lin => Mei Lin\nwhat's the weather => -",
         "Task: $task\n\nAnswer:",
     )
 
     // The judge's word for the user themself: a marker, never a name, so no name match may pass a chat or notification titled "Me".
     const val SELF = "me"
 
-    class Reply(val to: String?) {
+    // vague: the words say who only as "him" or "them".
+    class Reply(val to: String?, val vague: Boolean = false) {
         val self get() = to.equals(SELF, ignoreCase = true)
     }
 
@@ -72,10 +74,13 @@ object Sends {
     fun reply(said: String): Reply {
         val line = said.trim().lineSequence().firstOrNull()?.trim() ?: throw IllegalArgumentException("no answer")
         val to = line.substringAfter("=>").substringAfter('|').trim().trim('"', '\u201c', '\u201d', '\'', '.', ' ').take(MAX_TO)
-        return Reply(to.takeIf { it.isNotEmpty() && it != "-" })
+        return Reply(to.removePrefix("?").trim().takeIf { it.isNotEmpty() && it != "-" }, vague = to.startsWith("?"))
     }
 
     private const val MAX_TO = 80
+
+    // A follow-up can rest on words others wrote, so one that names no one sends without a question only in the chat it was asked from.
+    fun unsure(followUp: Boolean, askedIn: String?, chat: String?) = followUp && (chat == null || chat != askedIn)
 
     // Null when the check gave no answer, twice. Termux runs use the user's own key, which has no such check.
     private fun <T> check(ctx: Context, ask: () -> T): T? {
