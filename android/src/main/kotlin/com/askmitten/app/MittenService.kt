@@ -1954,7 +1954,8 @@ class MittenService : AccessibilityService() {
         val filled = if (p.unread) ClientNotes.failure(p.id) ?: "Still looking for what's pending."
             else "Pending: ${p.pending.size}. To follow up: ${p.followUp.size}."
         startActivity(OpenActivity.intent(this, p.id))
-        return "done: ${got.said} $filled The user is looking at the page now. It is Mitten's own, so you can't read it, and any other command takes it off their screen. If the task names another client, set that one up now; else reply in one sentence with only this, nothing from the chat and no \"Your turn\""
+        return "done: ${got.said} $filled The user is looking at the page now. It is Mitten's own, so you can't read it, and any other command takes it off their screen. " +
+            "If the task names another client, set that one up now; else reply in one sentence that the page is ready and how much is pending and to follow up, with nothing from the chat and no \"Your turn\""
     }
 
     // Whether someone wrote after the user's last message, without opening the chat; "can't tell" sends the agent to phone chat.
