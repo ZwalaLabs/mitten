@@ -1555,9 +1555,9 @@ object Agent {
         val back = turn?.let { reopen(ctx, it) }
         // Nobody watched a one-time task, routine or rule run, so its answer comes to them: the sheet rises if they're using the phone, otherwise a heads-up.
         // Each answer has its own notification, which opens its run, so one that follows can't hide it.
-        // The answer before a glance is gone from the sheet, so its notification would open on the wrong one. Someone who tapped a
-        // pointer away knows it is over, unless something had been sent.
-        if (end == End.GLANCE || seen && outcome == RunOutcome.STOPPED && sends == 0) manager(ctx).cancel(ID_RESULT)
+        // The answer before a glance is gone from the sheet, so its notification would open on the wrong one. An answer pointed at
+        // keeps its own, since it leaves with its target. Someone who tapped a pointer away knows it is over, unless something had been sent.
+        if (end == End.GLANCE && !there || seen && outcome == RunOutcome.STOPPED && sends == 0) manager(ctx).cancel(ID_RESULT)
         else if (answered) answer(ctx, runId, heading, if (retry) again else null, listOfNotNull(back) + hush, back?.second)
         else post(
             ctx, ID_RESULT, CHANNEL_RUN, heading, result, ongoing = false,
