@@ -1429,12 +1429,13 @@ class MittenService : AccessibilityService() {
             if (s != state) turnedAt = SystemClock.uptimeMillis()
             state = s
             if (!hold && touchedAt > 0 && turnedAt - touchedAt in 0..LEFT_MAX_MS) done("changed after a touch", Agent.TAPPED)
-            val r = nowAt(n) ?: return null.also { gone = true }
+            val seen = nowAt(n) ?: return null.also { gone = true }
+            val r = Rect(seen).apply { offset(-slid(), 0) }
             // Not every list says it scrolled (a ListView only does when a row comes or goes).
             if (spot?.let { it.left != r.left || it.top != r.top } == true) moved()
             spot = r
             if (lost) return null
-            val at = tapAt(r.centerX(), r.centerY(), cleared = true).let { it.under ?: it.node } ?: return null
+            val at = tapAt(seen.centerX(), seen.centerY(), cleared = true).let { it.under ?: it.node } ?: return null
             if (at.windowId != n.windowId) return null.also { gone = at.packageName == n.packageName }
             // Some apps lay out boxes that a hit test misses; those are trusted until it has found the target once.
             if (generateSequence(at) { it.parent }.any { it == n }) hit = true else if (hit) return null.also { gone = true }
@@ -1455,19 +1456,24 @@ class MittenService : AccessibilityService() {
             return read().also { forget() }
         }
 
+        // How far from its place Android says a page is that slides in. Newer ones go on saying so once it has stopped, so what it holds
+        // is pointed at where it comes to rest.
+        private fun slid() = windowRoot(n)?.let { w -> Rect().also { w.getBoundsInScreen(it) } }?.takeIf { it.width() == realMetrics().widthPixels }?.left ?: 0
+
         private fun box(r: Rect) = Keys.Box(r.left, r.top, r.right, r.bottom)
 
         // From bounds alone: the target's own parts, and whatever has words or is a switch in its window or in one of an app's over that.
         private fun around(): Highlight.Around {
-            fun parts(root: AccessibilityNodeInfo?, inked: Boolean = false) = root?.let(::flatten).orEmpty().filter { it.isVisibleToUser }.map { p ->
-                Stand.Part(box((if (inked) ink(p) else null) ?: Rect().also { p.getBoundsInScreen(it) }), !p.text.isNullOrBlank() || !p.contentDescription.isNullOrBlank(), p.childCount == 0, p.isCheckable)
+            fun parts(root: AccessibilityNodeInfo?, slid: Int, inked: Boolean = false) = root?.let(::flatten).orEmpty().filter { it.isVisibleToUser }.map { p ->
+                Stand.Part(box(((if (inked) ink(p) else null) ?: Rect().also { p.getBoundsInScreen(it) }).apply { offset(-slid, 0) }), !p.text.isNullOrBlank() || !p.contentDescription.isNullOrBlank(), p.childCount == 0, p.isCheckable)
             }
             val ws = windows
             val own = ws.firstOrNull { it.id == n.windowId }?.layer ?: Int.MAX_VALUE
             val over = ws.filter { it.layer > own && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.map { it.root }
-            val mine = parts(n, inked = true)
-            val at = Rect().also { n.getBoundsInScreen(it) }
-            val rest = (over + windowRoot(n)).flatMap { parts(it) }.filterNot { p -> p.at.run { at.contains(left, top, right, bottom) } }
+            val slid = slid()
+            val mine = parts(n, slid, inked = true)
+            val at = Rect().also { n.getBoundsInScreen(it) }.apply { offset(-slid, 0) }
+            val rest = (over.flatMap { parts(it, 0) } + parts(windowRoot(n), slid)).filterNot { p -> p.at.run { at.contains(left, top, right, bottom) } }
             return Highlight.Around(mine, (mine + rest).filter { it.leaf && (it.words || it.turns) }.map { it.at })
         }
 
