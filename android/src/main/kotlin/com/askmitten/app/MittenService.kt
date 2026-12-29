@@ -106,7 +106,11 @@ class MittenService : AccessibilityService() {
             t.join(UNDER_WAIT_MS)
         }
 
-        // The screen read as the sheet opened, once, for the run the user just started from it; null if it's gone stale.
+        fun sheetLeft() {
+            instance?.behind = null
+        }
+
+        // The screen read as the sheet opened, for the run the user just started from it; null if it's gone stale.
         fun under(): String? = instance?.takeUnder()
 
         // What a step pointed at prints once they tapped it or held it.
@@ -411,6 +415,8 @@ class MittenService : AccessibilityService() {
     private var snapping: MutableList<() -> Unit>? = null
     private class Under(val pkg: String?, val text: String, val chat: String?, val effects: List<() -> Unit>, val at: Long = SystemClock.elapsedRealtime())
     @Volatile private var under: Under? = null
+    // The same read while that sheet stays up: a follow-up typed under its answer can't read the app beneath again.
+    @Volatile private var behind: Under? = null
 
     // When another app's screen last changed, when one of Mitten's own windows came or went, and when the action being run started.
     @Volatile private var changedAt = 0L
@@ -470,8 +476,10 @@ class MittenService : AccessibilityService() {
     }
 
     private fun takeUnder(): String? {
-        val u = under ?: return null
+        val u = under ?: behind ?: return null
         under = null
+        behind = u
+        if (!AskActivity.showing) behind = null
         if (!Agent.running || SystemClock.elapsedRealtime() - u.at > UNDER_MS) return null
         u.effects.forEach { it() }
         u.chat?.let(Agent::askedIn)
