@@ -224,8 +224,10 @@ class Highlight(
         ring.start()
         spot?.pill?.let { words.show(it, spot.place) }
         if (spot != null) m.aim(spot.place) else m.home()
-        // In the target's own row a touch on him has to reach the row. A third window would cost his flight frames.
-        if (unit?.let { rect(a.at).contains(it.centerX(), it.centerY()) } == false) main.postDelayed(cover, Motion.slow + Motion.fast)
+        // In the target's own row a touch on him has to reach the row, unless his words reach past its end, where another button may
+        // be. A third window would cost his flight frames.
+        val own = unit?.let { u -> rect(a.at).run { contains(u.left, u.centerY()) && u.right <= right } }
+        if (own == false) main.postDelayed(cover, Motion.slow + Motion.fast)
     }
 
     // Without SPLIT_TOUCH a thumb resting on the words would take every other finger's touch too. Added last, it lies over his
