@@ -53,7 +53,7 @@ case "${1:-}" in
   unschedule) WAIT=200 call unschedule --data-urlencode "id=${2:-}" ;;
   fail) call fail --data-urlencode "text=${*:2}" ;;
   # Speaking a watched task's answer is the in-app agent's; here the reply is the answer.
-  done) for x in "${@:2}"; do if [ "$x" = --say ]; then echo "error: phone done --say works only in the app's own agent; end with a plain reply"; exit 0; fi; done
+  done) for x in "${@:2}"; do if [ "$x" = --say ] || [ "$x" = --glance ] || [ "$x" = --at ]; then echo "error: phone done $x works only in the app's own agent; end with a plain reply"; exit 0; fi; done
     call done --data-urlencode "text=${*:2}" --data-urlencode "run=${RUN_ID:-}" --data-urlencode "exit=${EXIT:-0}" ;;
   # The checklist lives in the in-app agent's loop, which shows it back when it changes.
   plan) echo "error: phone plan works only in the app's own agent; keep your checklist in your own notes" ;;
