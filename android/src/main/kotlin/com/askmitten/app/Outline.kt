@@ -57,7 +57,7 @@ class Outline {
         private const val MIDDLE = GRID / 2
         // How far back along each side the tip starts to round.
         private const val ROUND = 5f
-        private const val FLAT = 8.2f
+        private const val FLAT = 8.238f
         private const val STEPS = 24
 
         // Four cubics, each ending where the next starts.
