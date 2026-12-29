@@ -639,7 +639,7 @@ class MittenService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event != null && event.eventType and CHANGES != 0) {
-            if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) aim?.scrolled(event)
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) aim?.let { heard(event, it::scrolled) }
             aim?.box?.look()
             if (event.packageName?.toString() != packageName) {
                 changedAt = SystemClock.uptimeMillis()
@@ -656,7 +656,7 @@ class MittenService : AccessibilityService() {
         // A tap is someone using the phone, which a phone with no lock screen never reports with an unlock. Mitten's own sheet
         // doesn't count: a tap there is for the mic or the keyboard.
         if (event?.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED || event?.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) {
-            if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) aim?.tapped(event)
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) aim?.let { heard(event, it::tapped) }
             if (event.packageName?.toString() != packageName && !Agent.running && !Agent.injectedWithin(OWN_TAP_MS)) Agent.present(this)
             return
         }
@@ -673,6 +673,13 @@ class MittenService : AccessibilityService() {
             callUi = pkg in IN_CALL_UI || cls.contains("InCallActivity", ignoreCase = true) || cls.contains(".incallui.", ignoreCase = true)
             if (callUi) watchCalls()
         }
+    }
+
+    // Asks the app what was touched, which it answers late while it opens its next page, and he must not stop in mid-air for that.
+    private fun heard(e: AccessibilityEvent, by: (AccessibilityEvent) -> Unit) {
+        @Suppress("DEPRECATION")
+        val copy = AccessibilityEvent.obtain(e)
+        workers.execute { by(copy) }
     }
 
     private fun startWatch() {
@@ -1373,8 +1380,8 @@ class MittenService : AccessibilityService() {
             private set
 
         fun show(step: String) {
-            box = Highlight(this@MittenService, step, answer, leads, if (typing || hold) TYPED_MS else BACK_MS, { if (answer) leave() else touchedAt = it }, ::around) {
-                now().also { if (answer) { if (gone && missed) leave() } else if (gone) left() else unsure() }
+            box = Highlight(this@MittenService, step, answer, leads, if (typing || hold) TYPED_MS else BACK_MS, { if (answer) leave() else touchedAt = it }, { afresh(::around) }) {
+                afresh(::now).also { if (answer) { if (gone && missed) leave() } else if (gone) left() else unsure() }
             }.also { it.start() }
         }
 
@@ -1410,7 +1417,6 @@ class MittenService : AccessibilityService() {
             missed = gone
             gone = false
             if (lost || Agent.halted()) return null
-            if (Build.VERSION.SDK_INT >= 33) clearCache()
             if (typing && n.refresh()) {
                 val t = typed(n)
                 if (t != text) typedAt = SystemClock.uptimeMillis()
@@ -1440,6 +1446,13 @@ class MittenService : AccessibilityService() {
             // They are at it, so nothing flies out over what they say or type.
             if (held || typing && text != first) return null
             return Highlight.Aimed(box(r), keyboardTop()?.first?.takeIf { it >= r.bottom })
+        }
+
+        // Nothing is left in Android's cache either: on a tap it asks the app about whatever it holds of the row again, on the main thread.
+        private fun <T> afresh(read: () -> T): T {
+            fun forget() { if (Build.VERSION.SDK_INT >= 33) clearCache() }
+            forget()
+            return read().also { forget() }
         }
 
         private fun box(r: Rect) = Keys.Box(r.left, r.top, r.right, r.bottom)
