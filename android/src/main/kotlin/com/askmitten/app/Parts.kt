@@ -23,6 +23,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import java.text.BreakIterator
 
@@ -31,6 +32,7 @@ fun Context.dp(v: Float) = Look.dp(this, v)
 val Context.texts get() = (this as? MittenActivity)?.texts ?: Texts.MAIN
 
 fun Context.large() = resources.configuration.fontScale >= 1.5f
+fun Context.low() = resources.configuration.screenHeightDp < 480
 
 fun Context.text(t: Text, s: CharSequence = "", color: Int = Look.ink, weight: Int = Weight.text) = TextView(this).apply {
     Look.type(this, t, weight, color)
@@ -66,6 +68,15 @@ fun Context.column(block: LinearLayout.() -> Unit = {}) = LinearLayout(this).app
 }
 
 fun Context.space() = View(this)
+
+// What may outgrow the screen: given a weight, it gives up height and scrolls, so the buttons beside it stay on screen.
+fun <T : ScrollView> T.holding(v: View) = apply {
+    isVerticalFadingEdgeEnabled = true
+    setFadingEdgeLength(context.dp(Space.s24))
+    isScrollbarFadingEnabled = false
+    defaultFocusHighlightEnabled = false
+    addView(v)
+}
 
 // The stock focus highlight is a grey rectangle over our rounded shapes; a keyboard user gets a rounded Tangerine ring instead.
 fun View.ring(radius: Float = Radius.card): View {
