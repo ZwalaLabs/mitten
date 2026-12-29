@@ -143,7 +143,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
             app.back()
         }
         body.addView(c.textButton(delete, R.drawable.ic_trash) {
-            if (p.sample) gone() else app.confirm.show("$delete?", "i'll delete their chat, what's pending and what was said on your calls, for good. your WhatsApp chat stays.", delete, onYes = ::gone)
+            if (p.sample) gone() else app.confirm.show("$delete?", "i'll delete their chat, what's pending, what was said on your calls and my answers from their page, for good. your WhatsApp chat stays.", delete, onYes = ::gone)
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s32) })
     }
 
