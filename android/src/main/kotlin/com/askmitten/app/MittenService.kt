@@ -1348,10 +1348,14 @@ class MittenService : AccessibilityService() {
         }
         i = s.at
         Log.i(AgentLoop.TAG, "scroll to: ${s.swipes} swipes in ${SystemClock.uptimeMillis() - start} ms")
-        if (i is Int) cutOff(nodes[i])?.let {
-            if (acted { swipe(it) }.startsWith("error")) return@let
-            settle()
-            i = locate(t, exactOnly = false)
+        // The swipe that brings a row out can carry it off the other side; then the way back.
+        if (i is Int && s.swipes > 0) cutOff(nodes[i])?.let {
+            for (dir in listOf(it, if (it == "up") "down" else "up")) {
+                if (stop() != null || acted { swipe(dir) }.startsWith("error")) break
+                settle()
+                i = locate(t, exactOnly = false)
+                if (!"$i".startsWith(Labels.NO_MATCH)) break
+            }
         }
         (i as? Int)?.let { return "found: [${it + 1}] ${role(nodes[it])} \"${texts[it]}\"" }
         val out = "$i"
