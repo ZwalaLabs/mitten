@@ -6,15 +6,11 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.AnimationUtils
 import android.widget.FrameLayout
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -54,20 +50,26 @@ class Pose {
     }
 }
 
-// aim and home are for the main thread, and each starts from wherever he is.
-class Pointer(private val svc: MittenService) {
-    private companion object {
-        const val FRAME_MS = 17L
+// Mitten out of his tab, in a window that is there until he is home. He is for the main thread, and starts from wherever he is.
+class Pointer private constructor(private val svc: MittenService) {
+    companion object {
+        private const val FRAME_MS = 17L
         // As many of his frames can be waiting for the display, and the tab's would overtake them.
-        const val SEEN_MS = 3 * FRAME_MS
-        // The flight home, and a frame each to start it, end it, show the tab's face and take the window away.
-        const val HOME_MS = Motion.base + SEEN_MS + 4 * FRAME_MS
-        const val WAIT_MS = 300L
+        private const val SEEN_MS = 3 * FRAME_MS
+        // By then the next planned step's mark shows, or this one's again after a touch that was nothing; else he waits at home.
+        private const val STAY_MS = 1000L
+
+        private var current: Pointer? = null
+
+        // There is only one of him, so a step takes over the one the step before it left out.
+        fun take(svc: MittenService): Pointer =
+            (current?.takeIf { it.svc === svc && it.root.parent != null } ?: Pointer(svc).also { it.open() }).also {
+                current = it
+                it.ending = false
+            }
     }
 
-    private val main = Handler(Looper.getMainLooper())
     private val wm = svc.getSystemService(WindowManager::class.java)
-    private val gone = CountDownLatch(1)
     private val now = Pose()
     private val from = Pose()
     private val mitten = PebbleView(svc, now).apply {
@@ -76,7 +78,7 @@ class Pointer(private val svc: MittenService) {
         alpha = 0.004f
         now.size = 1f
     }
-    private val root = FrameLayout(svc).apply {
+    val root = FrameLayout(svc).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         // Room for him at the height of any row, as laying him out again would cost his first frame.
         val side = Look.dp(svc, Space.s128)
@@ -98,49 +100,68 @@ class Pointer(private val svc: MittenService) {
     private var lag = 0f
     private val at = IntArray(2)
 
-    fun start() {
-        main.post {
-            if (!over) runCatching { wm.addView(root, params("mitten pointer", WindowManager.LayoutParams.MATCH_PARENT, 0)) }
-                .onFailure { android.util.Log.w("mitten", "pointer: not added: $it") }
-        }
+    private fun open() {
+        // Opens the tab, which has to be there before him, or he would land underneath it.
+        WorkingTab.point(emptyList())
+        runCatching { wm.addView(root, params("mitten pointer", WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)) }
+            .onFailure { android.util.Log.w("mitten", "pointer: not added: $it") }
     }
 
     fun aim(p: Place) {
-        if (p == place || ending) return
-        place = p
+        mitten.removeCallbacks(leave)
         mitten.mood = PebbleView.Mood.IDLE
+        if (p == place) return
+        place = p
         go()
     }
 
     // glad: they just touched the screen, which is most often the step done.
     fun home(glad: Boolean = false) {
+        mitten.removeCallbacks(leave)
         if (place == null) return
         place = null
         if (glad) mitten.mood = PebbleView.Mood.HAPPY
         go()
     }
 
-    // Returns once nothing of him is over the screen. He flies home first, except on the main thread, which can't wait for that.
-    fun end(glad: Boolean = false) {
-        if (Looper.myLooper() == Looper.getMainLooper()) return off()
-        main.post {
-            ending = true
-            home(glad)
-            if (!out) off()
-        }
-        if (gone.await(HOME_MS, TimeUnit.MILLISECONDS)) return
-        main.postAtFrontOfQueue(::off)
-        gone.await(WAIT_MS, TimeUnit.MILLISECONDS)
+    // Where he is, for a moment: the next place to point at is most likely on its way.
+    fun stay(glad: Boolean = false) {
+        if (glad) mitten.mood = PebbleView.Mood.HAPPY
+        mitten.removeCallbacks(leave)
+        mitten.postDelayed(leave, STAY_MS)
+    }
+
+    private val leave = Runnable { home() }
+
+    // At once: the screen turned or its text grew, so his way home isn't where it was.
+    fun vanish() {
+        place = null
+        out = false
+        now.landedAt = 0L
+        clock.cancel()
+        for (r in listOf(leave, sit)) mitten.removeCallbacks(r)
+        mitten.visibility = View.INVISIBLE
+        WorkingTab.lend(false)
+        if (ending) off()
+    }
+
+    // He nods now rather than at his next turn.
+    fun nod() {
+        if (now.landedAt == 0L) return
+        now.landedAt = AnimationUtils.currentAnimationTimeMillis() - Motion.loop
+        mitten.invalidate()
+    }
+
+    // Nothing points any more, so his window goes once he is home.
+    fun end() {
+        ending = true
+        if (!out) off()
     }
 
     private fun off() {
         over = true
-        out = false
-        clock.cancel()
-        mitten.removeCallbacks(sit)
-        WorkingTab.lend(false)
-        if (root.isAttachedToWindow || root.parent != null) runCatching { wm.removeViewImmediate(root) }
-        gone.countDown()
+        if (root.parent != null) runCatching { wm.removeViewImmediate(root) }
+        WorkingTab.point(null)
     }
 
     private fun go() {
