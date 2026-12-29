@@ -139,7 +139,7 @@ class Pointer private constructor(private val svc: MittenService) {
         out = false
         now.landedAt = 0L
         clock.cancel()
-        for (r in listOf(leave, sit)) mitten.removeCallbacks(r)
+        for (r in listOf(leave, sit, gone)) mitten.removeCallbacks(r)
         mitten.visibility = View.INVISIBLE
         WorkingTab.lend(false)
         if (ending) off()
@@ -160,6 +160,7 @@ class Pointer private constructor(private val svc: MittenService) {
 
     private fun off() {
         over = true
+        if (current === this) current = null
         if (root.parent != null) runCatching { wm.removeViewImmediate(root) }
         WorkingTab.point(null)
     }
@@ -174,7 +175,9 @@ class Pointer private constructor(private val svc: MittenService) {
         val p = place
         if (p == null && !out) return
         clock.cancel()
-        mitten.removeCallbacks(sit)
+        for (r in listOf(sit, gone)) mitten.removeCallbacks(r)
+        // The tab has its face back, so he leaves it anew.
+        if (p != null && !WorkingTab.lent) out = false
         clock.duration = if (p != null && now.landedAt == 0L) Motion.slow else Motion.base
         // A touch in the middle of a nod is likely, and he must not jump out of it.
         if (now.landedAt > 0) {
@@ -242,14 +245,16 @@ class Pointer private constructor(private val svc: MittenService) {
         if (place != null) now.landedAt = AnimationUtils.currentAnimationTimeMillis() else mitten.postDelayed(sit, SEEN_MS)
     }
 
+    // He goes once the tab's own face is on the display, or its bare × would show for a frame.
     private val sit = Runnable {
-        out = false
         WorkingTab.lend(false)
-        // The tab draws its face in this frame, so his goes in the next.
-        mitten.postOnAnimation {
-            if (!out) mitten.visibility = View.INVISIBLE
-            if (ending) off()
-        }
+        mitten.postDelayed(gone, SEEN_MS)
+    }
+
+    private val gone = Runnable {
+        out = false
+        mitten.visibility = View.INVISIBLE
+        if (ending) off()
     }
 
     // To the spot on the ring that his tip will rest before, so that he points at it all the way there.

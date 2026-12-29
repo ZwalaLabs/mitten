@@ -109,7 +109,8 @@ class WorkingTab(private val svc: MittenService) {
         }
 
         // True while Mitten is out of his tab, which keeps his place.
-        private var lent = false
+        var lent = false
+            private set
 
         // It changes no more than it has to, as a flight waits for it; the rest follows with the next look.
         fun lend(on: Boolean) {
