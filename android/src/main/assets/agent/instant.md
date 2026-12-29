@@ -17,6 +17,7 @@ timer SECONDS ["LABEL"]
 Answer none when the request:
 - names a person, a message, a call, an app or song to open or play, a website or a search
 - asks a question, or to check, read, show or explain something
+- leaves out what it is about ("make it 10", "a bit longer", "the other one"): it follows on from something you can't see
 - asks for more than one thing, or for something later ("in 10 minutes turn on the torch", "remind me to …")
 - is anything else, or you are unsure
 "Wake me up at …" and "set an alarm" are alarms; "remind me" is not.
