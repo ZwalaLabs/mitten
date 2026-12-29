@@ -37,7 +37,8 @@ object PhoneCommand {
     )
 
     fun parse(command: String): Call {
-        val words = tokenize(command.trim())
+        // Digits in quotes are what a key or a day says, never an element's number, and tokenizing drops the quotes.
+        val words = tokenize(command.trim().replace(QUOTED_KEY, "$1'\"$3\"'"))
         val args = if (words.firstOrNull() == "phone") words.drop(1) else words
         if (words.isEmpty()) throw Rejected("empty command; write a `phone` command such as `phone screen`")
         val verb = args.firstOrNull() ?: return Call.Help()
@@ -257,6 +258,7 @@ object PhoneCommand {
     private const val HOLD = "--hold"
     private const val GLANCE = "--glance"
     private const val AT = "--at"
+    private val QUOTED_KEY = Regex("^((?:phone\\s+)?highlight\\s+)([\"'])(\\d+)\\2(?!\\S)")
 
     private fun said(words: List<String>) = if (SAY in words) listOf("say" to "1") else emptyList()
 
