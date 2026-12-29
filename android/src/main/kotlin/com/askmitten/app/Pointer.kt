@@ -76,7 +76,7 @@ class Pointer(private val svc: MittenService) {
         addView(mitten, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.LEFT))
     }
     private val clock = ValueAnimator.ofFloat(0f, 1f).apply {
-        interpolator = Motion.ease()
+        interpolator = Motion.fly()
         addUpdateListener { step(it.animatedFraction) }
     }
 
