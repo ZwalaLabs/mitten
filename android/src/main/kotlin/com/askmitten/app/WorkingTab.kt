@@ -233,10 +233,11 @@ class WorkingTab(private val svc: MittenService) {
         val t = tab?.takeIf { it !== old } ?: return
         glanced = id
         state = State.GLANCE
-        endAt = SystemClock.uptimeMillis() + Motion.slow + linger(State.GLANCE)
+        endAt = Long.MAX_VALUE
         t.away(from)
-        // The face hops only once its view is attached.
+        // The face hops only once its view is attached, over a second late when the sheet's leaving turns the screen, and the words' time starts then.
         t.post {
+            endAt = SystemClock.uptimeMillis() + Motion.slow + linger(State.GLANCE)
             show()
             t.animate().translationX(0f).setDuration(Motion.slow).setInterpolator(Motion.ease())
             t.announceForAccessibility(words)
