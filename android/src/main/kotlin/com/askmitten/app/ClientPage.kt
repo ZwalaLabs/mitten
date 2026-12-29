@@ -48,7 +48,7 @@ object ClientPage {
             if (mask) " Numbers are hidden in a task nobody watches: say the page has them." else ""
         val found = if (who.isEmpty()) all else Clients.named(ctx, who)
         if (found.isEmpty()) return (if (who.isEmpty()) "no client has a page yet." else "no page for \"$who\", so nothing is known of them as a client.") +
-            " If the user asked about a client, that is the answer, with no chat opened: say so, and that you can make a page from their WhatsApp chat if the user says " +
+            " If the task is to set them up, go on with the export. If the user only asked about a client, that is the answer, with no chat opened: say so, and that you can make a page from their WhatsApp chat if the user says " +
             "\"set up ${who.ifEmpty { "Mei" }} as a client\"${if (who.isEmpty()) ", with the client's name" else ""}; don't start on it now. If they asked about a message, a chat or a contact, answer it the usual way."
         Agent.readPages(ctx, found.filter { who.isNotEmpty() || it.top != null || unseen(it, people) }.map { it.id })
         Agent.readThirdParty()
@@ -63,7 +63,7 @@ object ClientPage {
     private fun ask(found: List<Client>, name: (Client) -> String): String {
         val old = found.singleOrNull()?.takeIf { it.aged(System.currentTimeMillis()) }
         return if (found.any { it.sample }) " This page is Mitten's own sample, not a real person: say that first, and that \"set up Mei as a client\", with a real client's name, makes a real one."
-            else if (old != null) " The page is days old: you may end by saying that \"get the latest WhatsApp chat for my client ${name(old)}\" brings it up to date; don't start on it now." else ""
+            else if (old != null) " The page is days old. If the task is to bring it up to date, go on with the export; if the user only asked, you may end by saying that \"get the latest WhatsApp chat for my client ${name(old)}\" brings it up to date; don't start on it now." else ""
     }
 
     private fun unseen(p: Client, people: People) = p.unread || people.calls(p).any(CallNotes::waits)

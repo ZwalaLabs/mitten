@@ -143,8 +143,7 @@ object Clients {
         }.singleOrNull()
     }
 
-    // The pages a name or number the user gave may mean: one that is exactly it, and else any it is a whole word of. The sample too:
-    // someone trying it asks about it by name, and it goes with the first real client.
+    // The sample too: someone trying it asks about it by name.
     fun named(ctx: Context, who: String): List<Client> {
         val given = plain(who).trim()
         val all = list(ctx).map { it to plain(it.name).trim() }

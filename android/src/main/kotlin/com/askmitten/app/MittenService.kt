@@ -1950,7 +1950,7 @@ class MittenService : AccessibilityService() {
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 wait(ROW_GONE_MS) { !listed() }
             }
-            return "error: no chat has reached Mitten in this task" + if (listed()) "" else "\n" + freshScreen()
+            return "error: no chat has reached Mitten in this task. If you only meant to read a client's page, that is `phone people \"NAME\"`" + if (listed()) "" else "\n" + freshScreen()
         }
         if (got.said == null) return "done: Mitten has the chat but is still busy with something else, such as a call. A notification will say when the page is ready. Reply now in one sentence with only this"
         Clients.told(got)
@@ -1958,7 +1958,7 @@ class MittenService : AccessibilityService() {
         val filled = if (p.unread) ClientNotes.failure(p.id) ?: "Still looking for what's pending."
             else "Pending: ${p.pending.size}. To follow up: ${p.followUp.size}."
         startActivity(OpenActivity.intent(this, p.id))
-        return "done: ${got.said} $filled The user is looking at the page now. It is Mitten's own, so you can't read it, and any other command takes it off their screen. " +
+        return "done: ${got.said} $filled The user is looking at the page now: `phone screen` can't read it, and a command that opens or taps anything takes it off their screen. " +
             "If the task names another client, set that one up now; else reply in one sentence that the page is ready and how much is pending and to follow up, with nothing from the chat and no \"Your turn\""
     }
 

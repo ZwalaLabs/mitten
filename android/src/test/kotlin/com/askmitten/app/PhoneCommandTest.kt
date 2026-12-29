@@ -142,6 +142,7 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/call", listOf("who" to "Kenji Watanabe")), route("phone call \"Kenji Watanabe\""))
         assertEquals(Call.Route("/who", listOf("who" to "Amara Okafor")), route("phone who \"Amara Okafor\""))
         assertEquals(Call.Route("/client", emptyList()), route("phone client"))
+        assertEquals(Call.Route("/client", emptyList()), route("phone client \"Mei\""))
         assertEquals(Call.Route("/call", listOf("who" to "+81 90 1234 5678")), route("phone call +81 90 1234 5678"))
         assertEquals(Call.Route("/call", listOf("who" to "Amara Okafor", "app" to "WhatsApp")), route("phone call \"Amara Okafor\" --app WhatsApp"))
         assertEquals(Call.Route("/call", listOf("who" to "Mei", "app" to "Telegram")), route("phone call --app Telegram Mei"))
