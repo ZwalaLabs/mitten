@@ -73,8 +73,6 @@ fetch('/api/hn')
   .then((r) => r.json())
   .then((d) => {
     if (typeof d.left === 'number') setLeft(d.left);
-    // Shown unless we know the visitor is outside Play Protect's pilot countries.
-    if (d.pilot === false) document.querySelector<HTMLElement>('[data-pilot]')!.hidden = true;
   })
   .catch(() => {});
 if (new URLSearchParams(location.search).get('link') === 'expired') {
