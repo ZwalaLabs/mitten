@@ -1579,7 +1579,7 @@ object Agent {
                 }, LIVE_WAIT_MS - (SystemClock.elapsedRealtime() - tappedAt))
                 // Left with a step of their own, the user may be typing it; the answer waits in its notification.
                 turn != null && MittenService.keyboardShown() -> Log.i("mitten", "answer of run $run: no sheet, a keyboard is open at the step left for the user")
-                seen && turn == null -> Log.i("mitten", "answer of run $run: no sheet, the screen shows it")
+                seen && turn == null && !failed -> Log.i("mitten", "answer of run $run: no sheet, the screen shows it")
                 else -> {
                     Log.i("mitten", "answer of run $run: the sheet rises")
                     rise()

@@ -177,6 +177,7 @@ class MittenService : AccessibilityService() {
         private const val TYPED_MS = 4_000L
         // How often a highlight looks for its words while the page the last tap opened comes up.
         private const val LEAD_MS = 100L
+        private const val STILL_MS = 900L
         private const val MAX_PASSED = 80
         // How long an answer stays where it points, and about what fits beside it in two lines at the largest text size.
         private const val ANSWER_MS = 8_000
@@ -1169,20 +1170,25 @@ class MittenService : AccessibilityService() {
         val t = target(sel)
         val from = ledOn?.takeIf { t.num < 0 && SystemClock.uptimeMillis() - it.second < TARGET_WAIT_MS }
         ledOn = null
+        val start = from?.second ?: SystemClock.uptimeMillis()
         var i = locate(t, exactOnly = false)
-        while (from != null && !Agent.halted()) {
-            val since = SystemClock.uptimeMillis() - from.second
-            if (if (i is Int) nodes[i] != from.first || since > SETTLE_MS else since > TARGET_WAIT_MS) break
+        var before = ""
+        // Words may be looked for while their page still draws, so a miss counts once the screen stands still.
+        while (t.num < 0 && !Agent.halted()) {
+            val since = SystemClock.uptimeMillis() - start
+            if (i is Int && (nodes[i] != from?.first || since > SETTLE_MS)) break
+            if (i !is Int && (since > TARGET_WAIT_MS || since > STILL_MS && shown == before || from == null && nodes.any { it.isScrollable })) break
+            before = shown
             Thread.sleep(LEAD_MS)
             i = locate(t, exactOnly = false)
         }
         // At a large text size most of a page is further down, so words not on the screen are scrolled to: up again when the last
-        // look passed them. A miss names what it passed, as the label may be worded another way on this phone.
+        // look passed them. Not right after a tap: a guess that isn't there would hold the user up for the whole page. A miss names what it passed, as the label may be worded another way on this phone.
         val dir = if (passed.any { it.contains(t.text, ignoreCase = true) }) "down" else "up"
         val saw = LinkedHashSet<String>()
-        while ("$i".startsWith(Labels.NO_MATCH) && saw.size < MAX_PASSED && nodes.any { it.isScrollable } && !Agent.halted()) {
+        while (from == null && "$i".startsWith(Labels.NO_MATCH) && saw.size < MAX_PASSED && nodes.any { it.isScrollable } && !Agent.halted()) {
             saw += texts.filter { it.isNotEmpty() }.map { clip(it, MAX_CALLEE) }
-            val before = shown
+            before = shown
             if (acted { swipe(dir) }.startsWith("error")) break
             settle()
             i = locate(t, exactOnly = false)
