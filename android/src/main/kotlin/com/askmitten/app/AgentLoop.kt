@@ -742,7 +742,7 @@ object AgentLoop {
             "/tap" -> listOf("tapped" + (shown(p["sel"]) ?: " an item"))
             "/longpress" -> listOf("long-pressed" + (shown(p["sel"]) ?: " an item"))
             "/type" -> listOf("typed" + (p["text"]?.trim()?.takeIf { it.isNotEmpty() }?.let { " \u201c${it.take(40)}\u201d" } ?: ""))
-            "/swipe" -> listOf("scrolled")
+            "/swipe", "/scroll" -> listOf("scrolled")
             "/key" -> listOf(if (p["k"] == "back") "went back" else "pressed ${p["k"]}")
             "/open" -> listOf("opened ${p["app"]}")
             "/do" -> c.pairs.flatMap { (_, step) -> (runCatching { PhoneCommand.parse("phone $step") }.getOrNull() as? PhoneCommand.Call.Route)?.let(::tried).orEmpty() }
@@ -1004,7 +1004,7 @@ object AgentLoop {
     }
 
     private fun run(r: Run, c: PhoneCommand.Call): String = when (c) {
-        is PhoneCommand.Call.Route -> if (guides(c)) guide(r, c) else timed(r, c.path, if (c.path == "/turn" || c.path == "/call") 330 else if (c.path == "/client") 450 else if (c.path == "/when") 400 else if (c.path in SLOW) 200 else if (c.path == "/do") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
+        is PhoneCommand.Call.Route -> if (guides(c)) guide(r, c) else timed(r, c.path, if (c.path == "/turn" || c.path == "/call") 330 else if (c.path == "/client") 450 else if (c.path == "/when") 400 else if (c.path in SLOW) 200 else if (c.path == "/do" || c.path == "/scroll") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
         is PhoneCommand.Call.Help -> PhoneCommand.help(c.topic)
         is PhoneCommand.Call.Plan -> {
             r.plan = c.items
