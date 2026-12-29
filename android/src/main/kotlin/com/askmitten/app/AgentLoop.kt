@@ -938,8 +938,9 @@ object AgentLoop {
             cards.joinToString("") { "Mitten already ran `phone skill ${it.name}` for you:\n\n${it.card()}\n\n---\n\n" } +
             (reply?.let { "$it\n\n" } ?: "") +
             (screen?.let { "The screen the user asked from, under the sheet, as phone screen prints it (its numbers work):\n\n$it\n\n---\n\n" } ?: "") +
-            (if (!byUser) "" else "If the task asks you to do something and it now shows or plays on the phone, end with the command phone done --glance \"…\" (two to four words, " +
-                "such as \"timer, 5 minutes\"). A question, an alarm, a message you sent (say to whom, and its words) or anything else gets a plain reply. ") +
+            (if (!byUser) "" else "If the task is a question, end with a plain reply that answers it, even when the screen you opened shows it. If it asks you to do something " +
+                "and that now shows or plays on the phone, end with the command phone done --glance \"…\" (two to four words, such as \"timer, 5 minutes\"). " +
+                "An alarm, a message you sent (say to whom, and its words) or anything else gets a plain reply. ") +
             "If you can't do the task, end with phone fail \"…\" instead of a plain reply." +
             (if (!Features.SPEECH) "" else if (spoken) " If the user's own task asks you to read something to them, what someone wrote, or to say the answer aloud, end with phone done --say \"…\" and the words themselves."
             // --say speaks even with spoken answers off, so then only words that ask to hear it earn it.
