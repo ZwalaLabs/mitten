@@ -72,7 +72,9 @@ class Pointer(private val svc: MittenService) {
     private val from = Pose()
     private val mitten = PebbleView(svc, now).apply {
         entrances = false
-        visibility = View.INVISIBLE
+        // Drawn once unseen as the window opens, as his first drawing takes 30 ms more, for the shaders.
+        alpha = 0.004f
+        now.size = 1f
     }
     private val root = FrameLayout(svc).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -183,6 +185,7 @@ class Pointer(private val svc: MittenService) {
         if (out) return clock.start()
         out = true
         step(0f)
+        mitten.alpha = 1f
         mitten.visibility = View.VISIBLE
         // Two windows can't change in one frame: he is drawn over the tab's face, then the tab without it, and only then he moves.
         mitten.viewTreeObserver.registerFrameCommitCallback {
