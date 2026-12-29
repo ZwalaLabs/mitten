@@ -125,7 +125,11 @@ object ClientNotes {
     fun why(ctx: Context, e: Throwable) = when {
         e is Endpoint.Http && Endpoint.limited(e) -> {
             val at = e.resetsAt?.let { Wording.at(ctx, it.toEpochMilli()) } ?: "midnight UTC"
-            (if (e.kind == "global_limit") "my free AI has reached today's limit for everyone" else "you've used today's free allowance") + ", so i couldn't look for what's pending. it's back $at."
+            (when (e.kind) {
+                "global_limit" -> "my free AI has reached today's limit for everyone"
+                "network_limit" -> "the free allowance for your internet connection, which many people can share, is used up for today"
+                else -> "you've used today's free allowance"
+            }) + ", so i couldn't look for what's pending. it's back $at."
         }
         Endpoint.offline(ctx) -> "i'm offline, so i couldn't look for what's pending. check Wi-Fi or mobile data, then try again."
         else -> "i got no usable answer from the AI model, so i couldn't look for what's pending. try again in a minute."

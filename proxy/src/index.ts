@@ -12,9 +12,9 @@ import {
 	widened,
 	type MaxPrice,
 } from "./chat.ts";
-import { DurableObjectMeter, type Hold, type Meter } from "./meter.ts";
+import { DurableObjectMeter, today, type Hold, type Meter } from "./meter.ts";
 import { oggSeconds } from "./ogg.ts";
-import { idHash, mint, verify } from "./token.ts";
+import { idHash, mint, networkHash, verify } from "./token.ts";
 import {
 	exportRun,
 	exportTurn,
@@ -35,8 +35,10 @@ export { TraceLog } from "./trace.ts";
 // character; a 1 MB body holds about $0.35 at the default prices, which settles or expires like any other hold.
 export const MAX_BODY = 1024 * 1024;
 const GLOBAL = "global";
-// A task admitted under the daily cap may finish past it, but not past this multiple of the cap.
-const SESSION_HARD_CAP = 2;
+// The meter key for what everyone's calls cost, held apart so that calls can't use up the day for tasks.
+const CALLS = "calls";
+// A task that started under the install's daily cap may finish past it, but not past this multiple of the cap.
+const INSTALL_ROOM = 2;
 
 // The app sends a spare or a retry as `SESSION~N` so OpenRouter may pick another host; it is still the same run.
 const runSession = (sid: unknown) => (typeof sid === "string" ? sid.replace(ROUTE, "") : undefined);
@@ -80,9 +82,12 @@ export function clientKey(ip: string | null): string {
 	);
 }
 
+const network = (req: Request, env: Cloudflare.Env) =>
+	networkHash(env.TOKEN_SECRET, clientKey(req.headers.get("CF-Connecting-IP")), today());
+
 async function install(req: Request, env: Cloudflare.Env): Promise<Response> {
 	const { success } = await env.MINT_LIMIT.limit({
-		key: clientKey(req.headers.get("CF-Connecting-IP")),
+		key: await network(req, env),
 	});
 	if (!success) {
 		log({ at: "install", status: 429 });
@@ -99,15 +104,97 @@ async function install(req: Request, env: Cloudflare.Env): Promise<Response> {
 	return Response.json({ token }, { status: 201, headers: { "Cache-Control": "no-store" } });
 }
 
+// Each limit's code and message. The code is one of the three that apps from before `limit` know.
 const LIMITS = {
-	daily_limit: "You've used today's free allowance. New tasks can start again at 00:00 UTC.",
-	global_limit: "Mitten's free AI has reached its limit for today. It's back at 00:00 UTC.",
-	calls_limit: "Mitten has written out all the calls it can today. It can again at 00:00 UTC.",
-};
+	daily_limit: [
+		"daily_limit",
+		"You've used today's free allowance. New tasks can start again at 00:00 UTC.",
+	],
+	network_limit: [
+		"global_limit",
+		"This internet connection has used its free allowance for today. It's back at 00:00 UTC.",
+	],
+	global_limit: [
+		"global_limit",
+		"Mitten's free AI has reached its limit for today. It's back at 00:00 UTC.",
+	],
+	your_calls_limit: [
+		"daily_limit",
+		"Mitten has written out all the calls it can for you today. It can again at 00:00 UTC.",
+	],
+	network_calls_limit: [
+		"calls_limit",
+		"Mitten has written out all the calls it can for this internet connection today. It can again at 00:00 UTC.",
+	],
+	calls_limit: [
+		"calls_limit",
+		"Mitten has written out all the calls it can today. It can again at 00:00 UTC.",
+	],
+} as const;
 
-function limit(code: keyof typeof LIMITS, resetsAt: string): Response {
+function limited(limit: keyof typeof LIMITS, resetsAt: string): Response {
 	const retry = Math.max(1, Math.ceil((Date.parse(resetsAt) - Date.now()) / 1000));
-	return fail(429, code, LIMITS[code], { resets_at: resetsAt }, { "Retry-After": String(retry) });
+	const [code, message] = LIMITS[limit];
+	return fail(429, code, message, { limit, resets_at: resetsAt }, { "Retry-After": String(retry) });
+}
+
+// Over in seconds or minutes, so it names no reset: the phone picks up no calls until the reset of a limit.
+const busy = () =>
+	fail(
+		429,
+		"busy",
+		"Too much is going on right now; try again in a minute.",
+		{},
+		{ "Retry-After": "60" },
+	);
+
+// Holds `amount` against every limit that covers a request, adding each hold to `holds`, or answers with the refusal. The
+// narrowest limit goes first, so a capped install or network never touches the objects everyone shares.
+async function admit(
+	req: Request,
+	env: Cloudflare.Env,
+	meter: Meter,
+	id: string,
+	amount: number,
+	holds: [string, Hold][],
+	kind: { run?: string } | "call",
+): Promise<Response | undefined> {
+	const net = await network(req, env);
+	const mine = num(env.DAILY_CAP_USD, 1);
+	const all = num(env.GLOBAL_DAILY_USD, 20);
+	const calls = num(env.CALLS_DAILY_USD, 5);
+	const share = req.headers.get("CF-Connecting-IP")?.includes(":")
+		? num(env.NETWORK_SHARE_V6, 0.1)
+		: num(env.NETWORK_SHARE, 0.4);
+	const room = num(env.FINISH_ROOM, 1.1);
+	const rows: [string, number, number, keyof typeof LIMITS][] = [
+		[id, mine, mine * INSTALL_ROOM, "daily_limit"],
+		[`net:${net}`, all * share, all * share * room, "network_limit"],
+		[GLOBAL, all, all * room, "global_limit"],
+	];
+	if (kind === "call")
+		rows.splice(
+			2,
+			0,
+			[`calls:${id}`, num(env.CALLS_CAP_USD, 0.5), 0, "your_calls_limit"],
+			[`calls:${net}`, calls * share, 0, "network_calls_limit"],
+			[CALLS, calls, 0, "calls_limit"],
+		);
+	let started: boolean | undefined;
+	for (const [key, cap, top, limit] of rows) {
+		const v = await meter.allow(
+			key,
+			cap,
+			amount,
+			kind === "call" ? undefined : { id: kind.run, top, started },
+		);
+		if (!v.ok) {
+			log({ at: "limit", install: await idHash(id), limit, busy: v.busy, spent: v.spent });
+			return v.busy ? busy() : limited(limit, v.resetsAt);
+		}
+		holds.push([key, v.hold]);
+		started ??= v.started;
+	}
 }
 
 // The body up to `max` bytes, counted as they arrive, or null once it is longer.
@@ -234,24 +321,12 @@ export async function chat(
 				num(env.UPSTREAM_DEADLINE_MS, 240_000),
 			);
 			try {
-				// The install first: a capped install never touches the global object.
-				const cap = num(env.DAILY_CAP_USD, 0.5);
-				const sid = runSession(shaped.body.session_id);
-				const session = sid ? { id: sid, hardCap: cap * SESSION_HARD_CAP } : undefined;
-				const mine = await meter.allow(id, cap, amount, session);
-				if (!mine.ok) {
-					status = 429;
-					code = "daily_limit";
-					return respond(limit("daily_limit", mine.resetsAt));
+				const run = runSession(shaped.body.session_id);
+				const no = await admit(req, env, meter, id, amount, holds, { run });
+				if (no) {
+					status = no.status;
+					return respond(no);
 				}
-				holds.push([id, mine.hold]);
-				const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
-				if (!all.ok) {
-					status = 429;
-					code = "global_limit";
-					return respond(limit("global_limit", all.resetsAt));
-				}
-				holds.push([GLOBAL, all.hold]);
 
 				attempted = true;
 				const post = (b: Uint8Array) =>
@@ -472,13 +547,11 @@ export async function search(
 		let cost = 0;
 		let status = 0;
 		try {
-			const cap = num(env.DAILY_CAP_USD, 0.5);
-			const mine = await meter.allow(id, cap, amount);
-			if (!mine.ok) return limit("daily_limit", mine.resetsAt);
-			holds.push([id, mine.hold]);
-			const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
-			if (!all.ok) return limit("global_limit", all.resetsAt);
-			holds.push([GLOBAL, all.hold]);
+			const no = await admit(req, env, meter, id, amount, holds, {});
+			if (no) {
+				status = no.status;
+				return no;
+			}
 			const deadline = AbortSignal.timeout(SEARCH_DEADLINE_MS);
 			let up: Response;
 			try {
@@ -677,13 +750,11 @@ export async function look(
 		let status = 0;
 		let provider: string | undefined;
 		try {
-			const cap = num(env.DAILY_CAP_USD, 0.5);
-			const mine = await meter.allow(id, cap, amount);
-			if (!mine.ok) return limit("daily_limit", mine.resetsAt);
-			holds.push([id, mine.hold]);
-			const all = await meter.allow(GLOBAL, num(env.GLOBAL_DAILY_USD, 20), amount);
-			if (!all.ok) return limit("global_limit", all.resetsAt);
-			holds.push([GLOBAL, all.hold]);
+			const no = await admit(req, env, meter, id, amount, holds, {});
+			if (no) {
+				status = no.status;
+				return no;
+			}
 			const deadline = AbortSignal.timeout(LOOK_DEADLINE_MS);
 			let up: Response;
 			try {
@@ -785,22 +856,10 @@ const MAX_CALL_SECONDS = 605;
 const TRANSCRIBE_DEADLINE_MS = 75_000;
 // Just above the service's price with terms (December 2026). It bills by length alone.
 export const TRANSCRIBE_PER_SECOND = 0.00007;
-// The meter key for what everyone's calls cost, held apart so that calls can't use up the day for tasks.
-const CALLS = "calls";
 const MAX_TERMS = 100;
 
 // Counted for this isolate alone, since its memory is what runs out.
 let waiting = 0;
-
-// Over in seconds or minutes, so it names no reset: the phone picks up no calls until the reset of a limit.
-const busy = () =>
-	fail(
-		429,
-		"busy",
-		"Too much is going on right now; try again in a minute.",
-		{},
-		{ "Retry-After": "60" },
-	);
 
 type Heard = {
 	text?: string;
@@ -939,18 +998,10 @@ export async function transcribe(
 		let status = 0;
 		let seconds: number | undefined;
 		try {
-			for (const [key, cap, code] of [
-				[id, num(env.DAILY_CAP_USD, 0.5), "daily_limit"],
-				[CALLS, num(env.CALLS_DAILY_USD, 5), "calls_limit"],
-				[GLOBAL, num(env.GLOBAL_DAILY_USD, 20), "global_limit"],
-			] as const) {
-				const room = await meter.allow(key, cap, amount);
-				if (!room.ok) {
-					status = 429;
-					// Under the cap, only money held for requests still running is in the way.
-					return room.spent < cap ? busy() : limit(code, room.resetsAt);
-				}
-				holds.push([key, room.hold]);
+			const no = await admit(req, env, meter, id, amount, holds, "call");
+			if (no) {
+				status = no.status;
+				return no;
 			}
 			const deadline = AbortSignal.timeout(TRANSCRIBE_DEADLINE_MS);
 			let heard: Heard;

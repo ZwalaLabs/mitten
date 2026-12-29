@@ -523,6 +523,8 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
                 "in the EU and deleted within 90 days. before storing it we hide one-time codes, passwords, card numbers and any number of 4 or " +
                 "more digits. that catches the usual forms, not every one, and everything else stays as i saw it. the AI model still sees the " +
                 "real text, so it can do the task.",
+            if (!records) null else "to share the free AI fairly, Mitten's server also counts how much each internet connection uses, under a scrambled form of the IP " +
+                "address that changes every day, and deletes that count within two days. it never stores the address itself.",
             counts?.let { if (records) "$it, and they're filed under the same random id as your task records." else "during the alpha $it." },
             if (!records || !Analytics.shared) null else "turn off “share usage stats” in settings and from then on we keep no task records: Mitten's server still " +
                 "passes your words to the AI model and counts how much you use, but stores none of what you asked or what i read. task records " +
