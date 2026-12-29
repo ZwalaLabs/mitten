@@ -1488,7 +1488,6 @@ object Agent {
         val alone = unattended() && !watched
         val answered = !stopped && alone
         val asked = Features.SPEECH && (aloud || (watched && (Prefs.speakAnswers(ctx) || (say && interactive))))
-        running = false
         resultOk = !stopped && !failed && !text.startsWith("Timed out")
         // Saved tasks keep "Didn't finish" as the outcome's name; people read "Couldn't do it".
         val title = if (stopped) "Stopped" else if (resultOk) "Done" else "Didn't finish"
@@ -1504,9 +1503,14 @@ object Agent {
         // Only the model can say a result is plain to see. Code only takes that back: when something is left to read, when what was done
         // can't be undone, so the user needs its receipt, or when nobody would see the words.
         val plain = glance && resultOk && !say && watched && source == RunSource.USER && said.length <= MAX_GLANCE && text == said &&
-            lastDraft == null && memos.isEmpty() && sends == 0 && approved.isEmpty() && !callOn && tappedAt == 0L && WorkingTab.seen()
+            lastDraft == null && memos.isEmpty() && proposals.isEmpty() && sends == 0 && approved.isEmpty() && !callOn && tappedAt == 0L && WorkingTab.seen()
         end = if (turn != null) End.TURN else if (plain) End.GLANCE else End.ANSWER
         Log.i("mitten", "run $runId ends as ${end.name.lowercase()}" + if (glance && !plain) ", though the model called it a glance" else "")
+        // The sheet shows the words itself when the user is writing their next task in it. Otherwise it goes before the run reads as over,
+        // or a redraw already on its way would show them there first.
+        val pill = end == End.GLANCE && !AskActivity.writing()
+        if (pill) AskActivity.leave()
+        running = false
         val heading = if (turn != null) TURN else if (title == "Didn't finish") "Couldn't do it" else title
         val retry = !stopped && !resultOk
         val outcome = if (stopped) RunOutcome.STOPPED else if (resultOk) RunOutcome.DONE else RunOutcome.DIDNT_FINISH
@@ -1525,11 +1529,7 @@ object Agent {
         result = RunLog.plain(text).ifBlank { "(no answer)" }
         logId?.let { Runs.close(ctx, it, outcome, result) }
         step = ""
-        // The sheet shows the words itself when the user is writing their next task in it.
-        if (end == End.GLANCE && !AskActivity.writing()) {
-            AskActivity.leave()
-            WorkingTab.glance(logId, result)
-        }
+        if (pill) WorkingTab.glance(logId, result)
         onChange?.invoke()
         manager(ctx).cancel(ID_RUN)
         manager(ctx).cancel(ID_ASK)

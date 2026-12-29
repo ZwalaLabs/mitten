@@ -153,6 +153,8 @@ class AskActivity : Activity() {
     private var submitted = false
     @Volatile
     private var resumed = false
+    @Volatile
+    private var left = false
     private var trouble: Trouble? = null
     private var troubleLine = ""
     private var troubleFix: (() -> Unit)? = null
@@ -701,7 +703,7 @@ class AskActivity : Activity() {
     }
 
     private fun render() {
-        if (isFinishing) return
+        if (isFinishing || left) return
         if (wasRunning && !Agent.running) {
             showResult = true
             justEnded = true
@@ -1908,12 +1910,15 @@ class AskActivity : Activity() {
             private set
 
         // On screen and staying: a sheet finishing or being rebuilt can't show what comes next, so a new one must open.
-        fun open() = showing && sheets.any { it.resumed && !it.isFinishing && !it.isChangingConfigurations }
+        fun open() = showing && sheets.any { it.resumed && !it.isFinishing && !it.left && !it.isChangingConfigurations }
 
         // Whether the user is saying or typing something in the open sheet.
         fun writing() = open() && (sheets.any { it.listening || it.field.text.isNotEmpty() } || MittenService.keyboardShown())
 
-        fun leave() = sheets.forEach { it.runOnUiThread { it.finish() } }
+        fun leave() = sheets.forEach {
+            it.left = true
+            it.runOnUiThread { it.finish() }
+        }
 
         @Volatile
         var resumedAt = 0L
