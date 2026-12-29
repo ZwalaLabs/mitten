@@ -57,8 +57,9 @@ class Pose {
 // aim and home are for the main thread, and each starts from wherever he is.
 class Pointer(private val svc: MittenService) {
     private companion object {
+        const val FRAME_MS = 17L
         // The flight home, and a frame each to start it, end it, show the tab's face and take the window away.
-        const val HOME_MS = Motion.base + 4 * 17L
+        const val HOME_MS = Motion.base + 4 * FRAME_MS
         const val WAIT_MS = 300L
     }
 
@@ -73,7 +74,9 @@ class Pointer(private val svc: MittenService) {
     }
     private val root = FrameLayout(svc).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        addView(mitten, FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.LEFT))
+        // Room for him at the height of any row, as laying him out again would cost his first frame.
+        val side = Look.dp(svc, Space.s128)
+        addView(mitten, FrameLayout.LayoutParams(side, side, Gravity.TOP or Gravity.LEFT))
     }
     private val clock = ValueAnimator.ofFloat(0f, 1f).apply {
         interpolator = Motion.fly()
@@ -170,14 +173,20 @@ class Pointer(private val svc: MittenService) {
         }
         val side = 2 * (ceil(Outline.TIP * maxOf(from.size, to.size) + dp(Border.strong)).toInt() + 1)
         if (mitten.layoutParams.width < side) mitten.layoutParams = FrameLayout.LayoutParams(side, side, Gravity.TOP or Gravity.LEFT)
-        if (!out) {
-            out = true
-            mitten.visibility = View.VISIBLE
-            // Two windows can't change in one frame, so the tab keeps its face until he is drawn over it.
-            mitten.viewTreeObserver.registerFrameCommitCallback { if (out) WorkingTab.lend(true) }
-        }
         WorkingTab.rest(clock.duration)
-        clock.start()
+        // A frame in, as he is drawn where the flight begins before it does.
+        clock.currentPlayTime = FRAME_MS
+        if (out) return clock.start()
+        out = true
+        step(0f)
+        mitten.visibility = View.VISIBLE
+        // Two windows can't change in one frame: he is drawn over the tab's face, then the tab without it, and only then he moves.
+        mitten.viewTreeObserver.registerFrameCommitCallback {
+            if (out) {
+                WorkingTab.lend(true)
+                if (!clock.isStarted) clock.start()
+            }
+        }
     }
 
     private fun step(f: Float) {
