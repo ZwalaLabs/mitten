@@ -1452,7 +1452,8 @@ object Agent {
     @Synchronized
     // say: the agent ended with `phone done --say`. It counts only in a task the user started, since a rule's run reads
     // other people's words; a rule or schedule speaks only if it was saved to.
-    fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false) {
+    // seen: the screen already shows the user how it ended (an answer pointed at, their own last tap), so no sheet covers it.
+    fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, seen: Boolean = false) {
         if (!running || id != runId) return
         // Replies stay in Activity and show as notifications, so a code read this run never comes back in one.
         val kept = heldSends.takeIf { it.isNotEmpty() }?.let { "\n" + Wording.heldBack(it) }.orEmpty()
@@ -1578,6 +1579,7 @@ object Agent {
                 }, LIVE_WAIT_MS - (SystemClock.elapsedRealtime() - tappedAt))
                 // Left with a step of their own, the user may be typing it; the answer waits in its notification.
                 turn != null && MittenService.keyboardShown() -> Log.i("mitten", "answer of run $run: no sheet, a keyboard is open at the step left for the user")
+                seen && turn == null -> Log.i("mitten", "answer of run $run: no sheet, the screen shows it")
                 else -> {
                     Log.i("mitten", "answer of run $run: the sheet rises")
                     rise()
@@ -1807,7 +1809,7 @@ object Agent {
     }
 
     @Synchronized
-    fun stop(ctx: Context, said: String? = null) {
+    fun stop(ctx: Context, said: String? = null, seen: Boolean = false) {
         if (!running || stopped) return
         // A stop that lands just after a send must not read as if it stopped it.
         val gone = if (sends == 1) "1 message had already been sent" else "$sends messages had already been sent"
@@ -1827,7 +1829,7 @@ object Agent {
         val app = ctx.applicationContext
         val id = runId
         // Waiting for the agent's next phone command could take a whole model turn; ending the run kills it now.
-        done(app, text, id)
+        done(app, text, id, seen = seen)
         forget(app, null)
         // The first kill misses an agent whose pid file is not written yet; repeating it is harmless.
         KILL_RETRIES_MS.forEach { main.postDelayed({ kill(app, id) }, it) }
@@ -2093,9 +2095,10 @@ object Agent {
         Speaker.say(ctx, line)
     }
 
-    // From the sheet's Continue and the notification's; only a tap well clear of the agent's own input counts.
+    // From the sheet's Continue and the notification's; only a tap well clear of the agent's own input counts. A step a highlight
+    // heard counts at once: the agent touches nothing while it waits.
     fun carryOn(how: String = CONTINUE) {
-        if (tooSoon()) return
+        if (how == CONTINUE && tooSoon()) return
         turnWait?.slot?.offer(how)
     }
 

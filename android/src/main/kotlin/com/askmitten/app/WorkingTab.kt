@@ -30,7 +30,7 @@ import kotlin.math.hypot
 
 // Mitten's face on the screen's edge while he works in other apps: one window per run, hidden by making it invisible and untouchable.
 class WorkingTab(private val svc: MittenService) {
-    private enum class State { WORKING, ASKING, SENDING, DONE, SORRY, STOPPED }
+    private enum class State { WORKING, POINTING, ASKING, SENDING, DONE, SORRY, STOPPED }
 
     companion object {
         private const val TICK_MS = 250L
@@ -87,14 +87,18 @@ class WorkingTab(private val svc: MittenService) {
         }
 
         @Volatile
-        private var pointed = emptyList<Rect>()
+        private var pointed: List<Rect>? = null
 
-        // A highlight's target and words, which the tab would cover and whose taps it would take.
-        fun clearOf(rs: List<Rect>) {
+        // A highlight's target and words, which the tab would cover and whose taps it would take: none while they hide, null once
+        // it is gone. Mitten looks at the target meanwhile.
+        fun point(rs: List<Rect>?) {
             if (rs == pointed) return
             pointed = rs
-            current?.let { it.main.post { it.show() } }
+            poke()
         }
+
+        // The middle of Mitten's face on the screen; for the main thread.
+        fun face(): Pair<Float, Float>? = current?.run { tab?.let { t -> lp?.let { it.x + t.w / 2f to it.y + t.h / 2f } } }
 
         // The tab is drawn into a screenshot like any window, so it is hidden, and the frame without it shown, before one is taken.
         fun <T> unseen(shot: () -> T): T {
@@ -165,11 +169,12 @@ class WorkingTab(private val svc: MittenService) {
             val next = when {
                 Agent.sending != null -> State.SENDING
                 Agent.waiting -> State.ASKING
+                pointed != null -> State.POINTING
                 else -> State.WORKING
             }
             if (next == State.SENDING && state != State.SENDING) sendingFrom = now
             state = next
-            if (tab == null && (now - startedAt >= QUIET_MS || touchedAt >= startedAt)) open()
+            if (tab == null && (now - startedAt >= QUIET_MS || touchedAt >= startedAt || pointed != null)) open()
         } else {
             if (run == null) return
             if (tab == null) {
@@ -344,7 +349,16 @@ class WorkingTab(private val svc: MittenService) {
         t.right = prefs().getString(SIDE, "right") == "right"
         val y = (prefs().getFloat(HEIGHT, DEFAULT_HEIGHT) * s.heightPixels - t.h / 2f).toInt()
         val r = room(s, t, keys = true)
-        return (if (t.right) r.right else r.left) to y.coerceIn(r.top, r.bottom)
+        val x = if (t.right) r.right else r.left
+        return x to aside(t, x, y.coerceIn(r.top, r.bottom), r)
+    }
+
+    // Up or down the edge past what a highlight points at and says, by the shorter way: a tap on the tab is how the user stops it.
+    private fun aside(t: Tab, x: Int, y: Int, room: Rect): Int {
+        val rs = pointed.orEmpty()
+        fun free(at: Int) = rs.none { it.intersects(x, at, x + t.w, at + t.h) }
+        if (free(y)) return y
+        return rs.flatMap { listOf(it.top - t.h, it.bottom) }.filter { it in room.top..room.bottom && free(it) }.minByOrNull { kotlin.math.abs(it - y) } ?: y
     }
 
     private fun place(t: Tab, p: WindowManager.LayoutParams) {
@@ -387,10 +401,11 @@ class WorkingTab(private val svc: MittenService) {
         val right = t.right
         // While off it keeps its place, so no window list is read.
         val (x, y) = if (t.dragging || off) p.x to p.y else spot(t)
-        val hidden = off || !t.dragging && pointed.any { it.intersects(x, y, x + t.w, y + t.h) }
+        val hidden = off || !t.dragging && pointed.orEmpty().any { it.intersects(x, y, x + t.w, y + t.h) }
         val take = !hidden && inFlight.get() == 0 && state != State.STOPPED
         val dark = Look.wanted(svc)
         t.render(state, dark, sendingFrom)
+        t.pebble.gaze = pointed?.firstOrNull()?.let { it.exactCenterX() - x - t.w / 2f to it.exactCenterY() - y - t.h / 2f } ?: t.pebble.gaze.takeIf { state == State.POINTING }
         t.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
         val flags = if (take) p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv() else p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         if (p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0 && !take) untouchableAt = SystemClock.uptimeMillis()
@@ -415,6 +430,8 @@ class WorkingTab(private val svc: MittenService) {
 
     private fun tapped(shown: State) {
         if (shown == State.STOPPED) return
+        // The step itself is on the screen, so the sheet would only cover it: one tap here is the way out.
+        if (shown == State.POINTING) return Agent.stop(svc, seen = true)
         runCatching { svc.startActivity(Intent(svc, AskActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 
@@ -469,7 +486,7 @@ class WorkingTab(private val svc: MittenService) {
             this.dark = dark
             this.from = from
             pebble.mood = when (state) {
-                State.WORKING -> PebbleView.Mood.WORKING
+                State.WORKING, State.POINTING -> PebbleView.Mood.WORKING
                 State.ASKING -> PebbleView.Mood.ASKING
                 State.DONE -> PebbleView.Mood.HAPPY
                 State.SORRY -> PebbleView.Mood.SORRY
@@ -479,6 +496,7 @@ class WorkingTab(private val svc: MittenService) {
             contentDescription = when (state) {
                 State.WORKING -> "mitten, on it."
                 State.ASKING -> "mitten needs you."
+                State.POINTING -> "mitten is showing you where to tap."
                 State.SENDING -> "sending to ${Agent.sending?.first.orEmpty()}."
                 State.DONE -> "mitten, done."
                 State.SORRY -> "mitten couldn't do it."
@@ -491,7 +509,7 @@ class WorkingTab(private val svc: MittenService) {
 
         override fun onDraw(c: Canvas) {
             val r = s / 2f
-            val asking = shown == State.ASKING
+            val asking = shown == State.ASKING || shown == State.POINTING
             // Flat against the screen's edge: the shape runs past the window on that side.
             if (right) shape.set(m.toFloat(), m.toFloat(), (m + s + s).toFloat(), (m + s).toFloat())
             else shape.set(-s.toFloat(), m.toFloat(), s.toFloat(), (m + s).toFloat())
@@ -570,7 +588,7 @@ class WorkingTab(private val svc: MittenService) {
                 info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
                 return
             }
-            info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "open"))
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, if (shown == State.POINTING) "stop" else "open"))
         }
     }
 }
