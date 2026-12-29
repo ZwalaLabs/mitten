@@ -57,7 +57,7 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
             minimumHeight = c.dp(Size.touch + Space.s8)
             (getChildAt(0) as LinearLayout).let { words ->
                 for (i in 0 until words.childCount) (words.getChildAt(i) as TextView).apply {
-                    maxLines = 2
+                    maxLines = 3
                     ellipsize = TextUtils.TruncateAt.END
                     // An Arabic name would otherwise sit against the day, away from the other names.
                     gravity = Gravity.LEFT
