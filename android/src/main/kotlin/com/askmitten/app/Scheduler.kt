@@ -212,7 +212,7 @@ object Scheduler {
 
     // Needs no screen, unlock or network, and is still worth reading late.
     private fun tellPending(ctx: Context, id: String) {
-        val note = People(Clients.list(ctx)).note()
+        val note = People(Clients.real(ctx)).note()
         Agent.pendingNotice(ctx, note)
         Schedules.finished(ctx, id, if (note == null) Wording.NOTHING else "Done", "")
     }

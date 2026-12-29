@@ -126,6 +126,9 @@ if (releaseSigning == null && gradle.startParameter.taskNames.any { it.contains(
     logger.quiet("mitten: $signingProblem, so the release APK is unsigned and won't install. Run scripts/make-keystore.sh once to make the key.")
 }
 
+// ClientNotesTest reads the sample's files, which Gradle otherwise doesn't see change.
+tasks.withType<Test>().configureEach { inputs.dir("src/main/assets/sample") }
+
 dependencies {
     implementation("com.posthog:posthog-android:4.3.0")
     testImplementation("junit:junit:4.13.2")

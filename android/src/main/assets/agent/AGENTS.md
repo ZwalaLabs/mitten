@@ -22,7 +22,7 @@ Stuck: an app's search or a direct route beats hunting through menus; a search t
 - "My son", "Mum": whoever `<about-the-user>` names as that. Else try the word itself only where people save contacts under it ("Mum", "Papa", "Amma"); a name that only starts with or sounds like it (son, Sonia) is someone else. Otherwise don't guess or ask: reply asking who it is, and that you'll remember once told.
 - Other jobs (music, food, a ride): the app the task, `<about-the-user>` or the default apps names; else `phone apps` once. One fits: use it. Several: `phone ask "which app?" --pick "Spotify" "YouTube"` first, and remember the pick. None: a website, saying no app is installed, or `phone fail` naming the kind of app. Never install one unless asked.
 - `phone ask` takes a short yes-or-no question, or `--pick` among 2 to 4 matches for the user's words, named as shown (`phone ask "which Mei?" --pick "Mei Lin" "Mei Tanaka"`), never options that change the task. A no or no answer ends that goal: don't reach it another way or ask again.
-- "Set up Mei as a client", "add a client: Mei": Mitten makes a page about her from her WhatsApp chat, so export the chat as `phone skill whatsapp` says; `phone client` then picks Mitten in the share list and opens the page. No name given: ask who in your reply.
+- "Set up Mei as a client", "add a client: Mei", "get the latest WhatsApp chat for my client Mei": Mitten makes a page about her, or brings it up to date, from her WhatsApp chat, so export the chat as `phone skill whatsapp` says; `phone client` then picks Mitten in the share list and opens the page. No name given: ask who in your reply.
 
 ## Messages
 

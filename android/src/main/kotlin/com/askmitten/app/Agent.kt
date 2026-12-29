@@ -44,6 +44,7 @@ object Agent {
     private const val ACTION_HUSH = "com.askmitten.app.HUSH"
     private const val ACTION_DONT_READ = "com.askmitten.app.DONT_READ"
     private const val EXTRA_CALL = "com.askmitten.app.CALL"
+    private const val EXTRA_CLIENTS = "com.askmitten.app.CLIENTS"
     private const val ID_CALL_OFFER_BASE = 9100
     private const val ID_MEMORY_BASE = 6000
     private const val ID_HELD_BASE = 9200
@@ -1111,6 +1112,11 @@ object Agent {
     var logId: String? = null
         private set
 
+    // The clients whose pages this run made or read: its answer names them, so it goes when one of them is deleted.
+    private val about = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun about(clients: Collection<String>) = about.addAll(clients)
+
     @Volatile
     var askedAt = 0L
         private set
@@ -1348,6 +1354,7 @@ object Agent {
         app = ctx
         val now = System.currentTimeMillis()
         logId = "$id-$now"
+        about.clear()
         val source = from ?: when {
             interactive -> RunSource.USER
             origin?.startsWith(Scheduler.ORIGIN) == true ->
@@ -1515,6 +1522,7 @@ object Agent {
         else post(
             ctx, ID_RESULT, CHANNEL_RUN, heading, result, ongoing = false,
             actions = retryAction(ctx, if (retry) again else null, ID_RESULT) + listOfNotNull(back) + hush, tap = back?.second, autoCancel = true,
+            clients = about.toSet(),
         )
         if (keep) origin?.let { o ->
             val now = SystemClock.elapsedRealtime()
@@ -1701,6 +1709,7 @@ object Agent {
             PendingIntent.getActivity(ctx, nid, MittenActivity.openRun(ctx, it), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
         val text = result
+        val clients = about.toSet()
         // A run about to start, or another rule's question, would take the sheet over; an open sheet shows the answer itself
         // and keeps what the user is typing.
         val why = when {
@@ -1709,7 +1718,7 @@ object Agent {
             else -> busy(ctx)
         }
         Log.i("mitten", "answer of run $id: " + (why ?: "sheet rises"))
-        post(ctx, nid, if (why == null || why == "in the open sheet") CHANNEL_RUN else CHANNEL_ANSWER, title, text, ongoing = false, actions = actions, tap = tap, autoCancel = true)
+        post(ctx, nid, if (why == null || why == "in the open sheet") CHANNEL_RUN else CHANNEL_ANSWER, title, text, ongoing = false, actions = actions, tap = tap, autoCancel = true, clients = clients)
         answerIds.remove(nid)
         answerIds.addLast(nid)
         while (answerIds.size > MAX_ANSWERS) manager(ctx).cancel(answerIds.removeFirst())
@@ -1728,7 +1737,7 @@ object Agent {
                 Log.i("mitten", "answer of run $id: the sheet didn't open, heads-up instead")
                 // Speech that ended meanwhile took its Stop with it, and an answer no longer kept its "Don't read it aloud".
                 val now = actions.filter { (it.first != HUSH || Speaker.speaking) && (it.first != DONT_READ || heldAloud.any { k -> k.nid == nid }) }
-                post(ctx, nid, CHANNEL_ANSWER, title, text, ongoing = false, actions = now, tap = tap, autoCancel = true)
+                post(ctx, nid, CHANNEL_ANSWER, title, text, ongoing = false, actions = now, tap = tap, autoCancel = true, clients = clients)
             }
         }, RISE_CHECK_MS)
     }
@@ -2130,13 +2139,13 @@ object Agent {
     }
 
     // shown is what a lock screen that hides sensitive content may show instead: the title, unless it quotes the task.
-    fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title, tap: PendingIntent? = null) =
-        post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown, tap = tap)
+    fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title, tap: PendingIntent? = null, client: String? = null) =
+        post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown, tap = tap, clients = setOfNotNull(client))
 
     // How a shared chat went: a tap opens the client's page, or the people list when there is none. The lock screen leaves the client's name out.
     fun pageNotice(ctx: Context, client: String?, title: String, text: String) {
         val nid = ID_PAGE_BASE + (client?.let { 1 + (it.hashCode() and 63) } ?: 0)
-        post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, nid, OpenActivity.intent(ctx, client)), shown = if (client == null) title else "A client's page is ready")
+        post(ctx, nid, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, nid, OpenActivity.intent(ctx, client)), shown = if (client == null) title else "A client's page is ready", clients = setOfNotNull(client))
     }
 
     // False while the user has notifications off, so the version is told once they are on.
@@ -2166,9 +2175,17 @@ object Agent {
     }
 
     // With nothing to say, an older note still in the shade goes too. The lock screen leaves the names out.
-    fun pendingNotice(ctx: Context, note: Pair<String, String>?) {
+    fun pendingNotice(ctx: Context, note: Pair<String, String>?, quiet: Boolean = false) {
         val (title, text) = note ?: return cancel(ctx, ID_PENDING)
-        post(ctx, ID_PENDING, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_PENDING, OpenActivity.intent(ctx)), shown = "Here's what's pending")
+        post(ctx, ID_PENDING, CHANNEL_RUN, title, text, ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_PENDING, OpenActivity.intent(ctx)), shown = "Here's what's pending", quiet = quiet)
+    }
+
+    // Their page was deleted: what names them leaves the shade. note: the morning's, without them.
+    fun dropClient(ctx: Context, client: String, note: Pair<String, String>?) {
+        val there = manager(ctx).activeNotifications
+        there.filter { it.notification.extras.getStringArray(EXTRA_CLIENTS)?.contains(client) == true }.forEach { cancel(ctx, it.id) }
+        val old = there.firstOrNull { it.id == ID_PENDING }?.notification?.extras ?: return
+        if (listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT).map { old.getCharSequence(it)?.toString() } != listOf(note?.first, note?.second)) pendingNotice(ctx, note, quiet = true)
     }
 
     fun cancel(ctx: Context, id: Int) = manager(ctx).cancel(id)
@@ -2300,7 +2317,7 @@ object Agent {
     private fun post(
         ctx: Context, id: Int, channel: String, title: String, text: String,
         ongoing: Boolean, actions: List<Pair<String, PendingIntent>>, onSwipe: PendingIntent? = null, quiet: Boolean = false,
-        tap: PendingIntent? = null, shown: String = title, autoCancel: Boolean = false,
+        tap: PendingIntent? = null, shown: String = title, autoCancel: Boolean = false, clients: Set<String> = emptySet(),
     ) {
         // Tasks, answers and the notifications a rule read can be private; with "hide sensitive content" on, the lock screen shows only
         // this, with the same buttons a lock screen showing everything would show.
@@ -2330,6 +2347,7 @@ object Agent {
                 ),
             )
         onSwipe?.let { b.setDeleteIntent(it) }
+        if (clients.isNotEmpty()) b.addExtras(android.os.Bundle().apply { putStringArray(EXTRA_CLIENTS, clients.toTypedArray()) })
         for ((label, pi) in actions) b.addAction(Notification.Action.Builder(null, label, pi).build())
         manager(ctx).notify(id, b.build())
     }

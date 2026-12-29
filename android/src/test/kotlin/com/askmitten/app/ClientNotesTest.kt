@@ -1,6 +1,8 @@
 package com.askmitten.app
 
+import java.io.File
 import java.time.ZoneId
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -16,6 +18,14 @@ class ClientNotesTest {
 
     private fun read(said: String) = ClientNotes.read(said.trimIndent(), lines)
     private fun kept(said: String) = read(said)?.map { "${it.kind} ${it.line.at / 60_000 + 1}" }
+
+    @Test
+    fun theSampleFillsItsPageWithoutTheModel() {
+        val chat = File("src/main/assets/sample").listFiles()!!.single { it.name.startsWith("WhatsApp") }
+        val lines = (ChatExport.read(chat.readText(), listOf(chat.name), null, Locale.ROOT) as ChatExport.Read.Chat).lines
+        val notes = ClientNotes.read(File("src/main/assets/sample/notes.txt").readText(), lines)!!
+        assertEquals(listOf("OWE", "WAIT", "OWE", "OWE", "WANTS", "BUDGET", "PRICE"), notes.map { it.kind.name })
+    }
 
     @Test
     fun aLineStaysOnlyWithItsQuoteInItsMessage() {
