@@ -1880,6 +1880,16 @@ class MittenService : AccessibilityService() {
     private fun shareList(pkg: String?) = pkg != null && (pkg in SHARE_LISTS ||
         pkg == runCatching { packageManager.resolveActivity(Intent(Intent.ACTION_CHOOSER), 0)?.activityInfo?.packageName }.getOrNull())
 
+    // A row says no more than a name, so with another app called the same nothing on the list tells which one is Mitten's.
+    private fun namesake(): Boolean {
+        val me = Skills.label(this, packageName)
+        return listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE).any { a ->
+            packageManager.queryIntentActivities(Intent(a).setType("*/*"), PackageManager.MATCH_ALL).any {
+                it.activityInfo.packageName != packageName && (Gate.ownRow(listOf("${it.loadLabel(packageManager)}"), me) || Gate.ownRow(listOf(Skills.label(this, it.activityInfo.packageName)), me))
+            }
+        }
+    }
+
     private fun shareRow(): AccessibilityNodeInfo? {
         if (Build.VERSION.SDK_INT >= 33) clearCache()
         val root = topApp()?.takeIf { shareList(it.packageName?.toString()) } ?: return null
@@ -1919,16 +1929,18 @@ class MittenService : AccessibilityService() {
         if (!moveSheet()) return TYPING
         wait(SHARE_LIST_MS) { shared() != null || listed() }
         if (shared() == null && listed()) {
-            val tapped = tapShareRow()
-            Log.i("mitten", "share list: ${if (tapped) "tapped Mitten's row" else "Mitten's row not found"}")
+            val twin = namesake()
+            val tapped = !twin && tapShareRow()
+            Log.i("mitten", "share list: ${if (tapped) "tapped Mitten's row" else if (twin) "another app has Mitten's name" else "Mitten's row not found"}")
             if (tapped) wait(ROW_GONE_MS) { shared() != null || !listed() }
             if (Agent.halted()) return STOPPED
             if (shared() == null && listed()) {
                 val me = Skills.label(this, packageName)
-                val row = shareRow()
+                val row = if (twin) null else shareRow()
                 var picked = false
                 // Not on the screen, so there is nothing to point at; it is looked for again as they scroll, and picked once it shows.
-                val turn = if (row != null) yourTurn("tap $me", run, on = row) { shared() != null }
+                val turn = if (twin) yourTurn("tap $me, the one with my face. Another app has the same name", run) { shared() != null }
+                    else if (row != null) yourTurn("tap $me", run, on = row) { shared() != null }
                     else yourTurn("scroll to find $me. It gets picked for you. Not there? Tap Stop", run, late = "tap $me in the share list") {
                         if (!picked) picked = pickShareRow()
                         picked || shared() != null
@@ -1936,7 +1948,7 @@ class MittenService : AccessibilityService() {
                 if (!turn.startsWith("continue:")) return turn
                 // With Do Not Disturb on, Mitten's sheet covers the list until Continue, so nothing was picked before it.
                 if (!picked) wait(ROW_GONE_MS) { shared() != null || listed() }
-                if (!picked && shared() == null && listed()) tapShareRow()
+                if (!twin && !picked && shared() == null && listed()) tapShareRow()
                 wait(ROW_GONE_MS) { shared() != null || !listed() }
             }
             wait(SHARED_MS) { shared() != null }
@@ -4111,7 +4123,11 @@ class MittenService : AccessibilityService() {
 
     private fun ownRow(n: AccessibilityNodeInfo): Boolean {
         val (row, own) = tapLabels(n)
-        return Gate.ownRow(own.toMutableList().also { collect(row, it, 0) }, Skills.label(this, packageName))
+        // The share list's own word for a pinned row, in the phone's language.
+        val pinned = row.packageName?.toString()?.let { pkg ->
+            runCatching { packageManager.getResourcesForApplication(pkg).let { it.getString(it.getIdentifier("pinned", "string", pkg)) } }.getOrNull()
+        }
+        return Gate.ownRow(own.toMutableList().also { collect(row, it, 0) }, Skills.label(this, packageName), pinned)
     }
 
     private fun sendControl(n: AccessibilityNodeInfo): Boolean {
