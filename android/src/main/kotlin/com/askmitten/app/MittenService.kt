@@ -2947,7 +2947,7 @@ class MittenService : AccessibilityService() {
         bare = lines.isEmpty()
         // A row's title comes before the toggle named after it, so it drops out only once the whole screen is read.
         val sided = if (chatScreen && pkg != null) sides(root, lines, pkg) else emptyMap()
-        for (l in lines) if (!l.plain || l.n !in said) emit(l.n, l.text, sb, sided[l])
+        for (l in lines) if (!l.plain || l.n !in said) emit(l.n, l.text, sb, sided[l] ?: nodes.lastIndexOf(l.inside).takeIf { it >= 0 }?.let { "in [${it + 1}]" })
         if (nodes.isEmpty()) sb.append(if (lines.isEmpty() && Gate.moneyApp(pkg)) NOTHING_READABLE else "(no readable elements)")
         if (!Gate.moneyApp(pkg) && thin(dm) && Endpoint.canLook(this)) sb.append('\n').append(LOOK_HINT)
         if (emptySince?.pkg != pkg) emptySince = null
@@ -3115,14 +3115,15 @@ class MittenService : AccessibilityService() {
         return all.firstOrNull { n -> val r = box(n); n.isClickable && !n.isEditable && r.bottom <= bar && r.width() < w.width() / 4 && !inList(n) }?.let { onRight(box(it)) }
     }
 
-    private class Printed(val n: AccessibilityNodeInfo, val text: String, val plain: Boolean = false, val sided: Sided? = null)
+    private class Printed(val n: AccessibilityNodeInfo, val text: String, val plain: Boolean = false, val sided: Sided? = null, val inside: AccessibilityNodeInfo? = null)
 
-    // within: 1 in a chat's row with words of its own, 2 in a box to tap inside that, such as the message a reply quotes, whose words
-    // may be anyone's, so they get no mark.
-    private fun walk(n: AccessibilityNodeInfo?, absorbed: Boolean, out: MutableList<Printed>, path: ArrayList<AccessibilityNodeInfo>, depth: Int, within: Int = 0) {
+    // row: the chat's row n is in, once one with words of its own is met. quoted: n is in a box to tap inside that, such as the message
+    // a reply quotes, whose words may be anyone's; it is printed as part of its row rather than with a side.
+    private fun walk(n: AccessibilityNodeInfo?, absorbed: Boolean, out: MutableList<Printed>, path: ArrayList<AccessibilityNodeInfo>, depth: Int, row: AccessibilityNodeInfo? = null, quoted: Boolean = false) {
         if (n == null || depth > 60) return
         var childAbsorbed = absorbed
-        var childWithin = within
+        var childRow = row
+        var childQuoted = quoted
         if (n.isVisibleToUser) {
             // Quick settings are the phone's own; a notification row under them is someone else's words.
             if (inShade && n.viewIdResourceName?.let { NOTIFICATION_ROW.containsMatchIn(it) } == true) effect { Agent.readThirdParty() }
@@ -3148,17 +3149,17 @@ class MittenService : AccessibilityService() {
                     }
                 }
                 val sided = if (n.isEditable || n.isCheckable || slider || text.isEmpty() && pieces.isEmpty()) null else side(n, path)
-                if (within == 1 && n.text.isNullOrBlank() && hasText(n, 0)) childWithin = 2 else if (within == 0 && sided != null) childWithin = 1
-                out.add(Printed(n, text, sided = sided.takeIf { childWithin < 2 && text.isNotEmpty() }))
+                if (row == null) childRow = n.takeIf { sided != null } else if (n.text.isNullOrBlank() && hasText(n, 0)) childQuoted = true
+                out.add(if (childQuoted) Printed(n, text, inside = row) else Printed(n, text, sided = sided.takeIf { text.isNotEmpty() }))
             } else if (n.isScrollable) {
                 out.add(Printed(n, own))
                 childAbsorbed = false
             } else if (own.isNotEmpty() && !absorbed) {
-                out.add(Printed(n, label(n, MAX_TEXT, described = true), plain = true, sided = if (within == 2) null else side(n, path)))
+                out.add(Printed(n, label(n, MAX_TEXT, described = true), plain = true, sided = if (quoted) null else side(n, path), inside = row.takeIf { quoted }))
             }
         }
         path.add(n)
-        for (i in 0 until n.childCount) walk(n.getChild(i), childAbsorbed, out, path, depth + 1, childWithin)
+        for (i in 0 until n.childCount) walk(n.getChild(i), childAbsorbed, out, path, depth + 1, childRow, childQuoted)
         path.removeAt(path.lastIndex)
     }
 
