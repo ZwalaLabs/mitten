@@ -1007,6 +1007,8 @@ class AskActivity : Activity() {
         slide.visibility = if (approveVisible && picks.isEmpty() && slid) View.VISIBLE else View.GONE
         yes.visibility = if (approveVisible && picks.isEmpty() && !slid) View.VISIBLE else View.GONE
         deny.visibility = askCard.visibility
+        // Empty, its margin would still push everything under it down.
+        answers.visibility = askCard.visibility
         resultBox.visibility = if (resultVisible) View.VISIBLE else View.GONE
         fix.visibility = if (fixVisible) View.VISIBLE else View.GONE
         // Mid-question the only useful controls are yes and no. Mid-run only stop shows, unless steps are shown: then the field

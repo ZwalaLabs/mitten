@@ -65,7 +65,8 @@ class Confirm(private val app: MittenActivity) : MittenActivity.Dismissable {
     private fun edges() {
         // The words need his room more than he does.
         head.eye.visibility = if (c.large() || c.low()) View.GONE else View.VISIBLE
-        view.setPadding(0, app.barTop, 0, 0)
+        // A margin, not the view's padding: the scrim still reaches under the status bar.
+        sheet.layoutParams = (sheet.layoutParams as FrameLayout.LayoutParams).apply { topMargin = app.barTop }
         sheet.setPadding(c.dp(Space.s24), 0, c.dp(Space.s24), c.dp(Space.s24) + app.barBottom)
     }
 
