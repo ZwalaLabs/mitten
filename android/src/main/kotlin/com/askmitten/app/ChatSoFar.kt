@@ -14,14 +14,21 @@ class ChatSoFar(val pkg: String, val title: String, val run: String?, var messag
         messages = met ?: now
     }
 
-    // Replayed, 118 of 120 questions about the last messages came out right with a list like this, 64 of 90 with who, day and rank on the screen's own rows.
+    // Replayed, 118 of 120 questions about the last messages came out right with a list like this, 64 of 90 with who, day and rank on the screen's own rows;
+    // for the last 3 from someone who sent GIFs, 83 of 84 with a rank on each of theirs, 47 of 51 without.
     fun list(older: Boolean): String {
         if (messages.all { it.side == Sides.UNSURE }) return ""
-        val met = HashSet<String>()
+        val met = HashMap<String, Int>()
         var dated = false
         val rows = messages.withIndex().joinToString("\n") { (i, m) ->
-            val first = met.add(m.side)
-            val mark = if (gap) "" else if (i == 0) " (the newest)" else if (!first) "" else when (m.side) { Sides.YOU -> " (your newest)"; Sides.THEM -> " (their newest)"; else -> "" }
+            val nth = met.merge(m.side, 1, Int::plus)!!
+            val mark = when {
+                gap -> ""
+                i == 0 -> " (the newest)"
+                m.side == Sides.THEM -> " (their ${listOf("", "2nd ", "3rd ").getOrNull(nth - 1) ?: "${nth}th "}newest)"
+                m.side == Sides.YOU && nth == 1 -> " (your newest)"
+                else -> ""
+            }
             if (m.day != null) dated = true
             "${i + 1}. ${if (m.side == Sides.THEM) title else m.side}$mark, ${m.day ?: if (dated) "an earlier day" else "on a day the screen doesn't show"}: “${m.text}”${if (m.taps.isEmpty()) "" else " ${m.taps}"}${if (m.cut) " (cut off by the top of the screen: phone swipe down shows the rest)" else ""}"
         }

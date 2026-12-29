@@ -56,7 +56,7 @@ class ChatSoFarTest {
             |1. you (the newest), Today: “Yes · 午後2:14” [12]
             |2. who?, Today: “14:10”
             |3. Mei Lin (their newest), an earlier day: “Is it ready? · 14:02”
-            |4. Mei Lin, an earlier day: “Photo · 13:59”
+            |4. Mei Lin (their 2nd newest), an earlier day: “Photo · 13:59”
             |From Mei Lin, newest first: 3, 4.""".trimMargin()))
     }
 
