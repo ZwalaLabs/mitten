@@ -49,6 +49,14 @@ class ChatSoFarTest {
         assertNull(joined(listOf(you("ok · 09:03 · Delivered")), listOf(you("yes · 09:03 · Read"))))
     }
 
+    // As the Oppo printed it: the GIF stopped between the two screens, and the second cut its time off.
+    @Test
+    fun aGifThatStopsWhileTheEdgeHidesItsTimeIsTheSameGif() {
+        val known = listOf(them("21:40 · View GIF Pizza"), them("21:29 · View GIF Wow"), them("hi · 21:29"))
+        val now = listOf(them("Play GIF Wow · View GIF Wow"), them("hi · 21:29"), them("hi · 18:29"))
+        assertEquals(listOf("21:40 · View GIF Pizza", "21:29 · View GIF Wow", "hi · 21:29", "hi · 18:29"), ChatSoFar.joined(known, now)!!.map { it.text })
+    }
+
     @Test
     fun photosOfOneMinuteFromTwoPeopleStayApart() {
         val mine = you("19:47 · Read · Photo")

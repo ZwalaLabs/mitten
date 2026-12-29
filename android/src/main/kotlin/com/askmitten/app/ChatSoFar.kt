@@ -55,15 +55,16 @@ class ChatSoFar(val pkg: String, val title: String, val run: String?, var messag
         }
 
         // The screen's edge can cut a message down to some of its pieces, such as a photo's time without the photo.
+        // Times and words count apart: on the Oppo a GIF cut off from its time had stopped, and so gained a "Play GIF".
         private fun same(a: Message, b: Message) = (a.side == b.side || Sides.UNSURE in listOf(a.side, b.side)) && listOf(true, false).any { ticks ->
             val (one, other) = pieces(a, ticks) to pieces(b, ticks)
-            one.containsAll(other) || other.containsAll(one)
+            one.any { it in other } && (one + other).partition { CLOCK.containsMatchIn(it) }.toList().all { one.containsAll(it) || other.containsAll(it) }
         }
 
         private fun fuller(a: Message?, b: Message?): Message {
             if (b == null) return Message(a!!.side, a.day, a.text, a.cut)
             if (a == null) return b
-            val text = listOf(b.text, a.text).maxBy { t -> t.count { it == '·' } }
+            val text = listOf(b.text, a.text).maxWith(compareBy({ CLOCK.containsMatchIn(it) }, { t -> t.count { it == '·' } }))
             return Message(if (a.side == Sides.UNSURE) b.side else a.side, a.day ?: b.day, text, a.cut && b.cut, b.taps)
         }
     }
