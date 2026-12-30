@@ -2842,15 +2842,14 @@ class MittenService : AccessibilityService() {
         // Android connects the listener a moment after the switch is turned on, and after Mitten itself starts.
         val until = SystemClock.elapsedRealtime() + LISTENER_MS
         while (!NotifReader.connected && !Agent.halted() && SystemClock.elapsedRealtime() < until) Thread.sleep(POLL_MS)
-        return if (NotifReader.connected) null else "error: notification access is on, but Android hasn't handed over the notifications yet; run `phone wait 5`, then try again"
+        return if (NotifReader.connected) null else "error: notification access is on, but Android hasn't handed over the notifications yet; run `phone wait 5`, then try once more. If that fails too, say that you couldn't look yet, and to ask again in a minute"
     }
 
     private fun notifs(n: Int, run: Int): String {
-        val off = !readsNotifications()
         notifsOff("to see what came in", run)?.let { return it }
         Agent.readThirdParty()
         val list = NotifReader.list(n, mask = Agent.running && !Agent.interactive, reveal = Agent.running && Agent.interactive && Memory.keyword(Agent.task))
-        return if (off) "$list\n$JUST_ON" else list
+        return if (run >= 0 && notifAccessAsked == Agent.logId) "$list\n$JUST_ON" else list
     }
 
     // The rule stays saved whatever the user does with the switch.
