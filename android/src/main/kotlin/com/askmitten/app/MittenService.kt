@@ -2097,7 +2097,7 @@ class MittenService : AccessibilityService() {
     }
 
     private fun calendar(from: String, to: String): String = when (Permissions.get(this, Agenda.PERMISSION, "to see what you have on, i need your calendar.")) {
-        Permissions.Answer.YES -> {
+        Permissions.Answer.YES -> if (from == "ask") "ok: you may read their calendar; nothing was read now" else {
             Agent.note("looking at your calendar")
             Agent.readThirdParty()
             Agenda.answer(this, from, to, mask = !Agent.interactive)
