@@ -818,7 +818,8 @@ class Case:
         self.wait_bound()
 
     def wait_bound(self):
-        # Revoking a granted permission kills the app, and Android rebinds its accessibility service about 20 s later.
+        # Revoking a granted permission kills the app, which shows as unbound a moment later; Android rebinds its accessibility service about 20 s after that.
+        time.sleep(1)
         if not self.rebind():
             raise EnvError("Mitten's accessibility service didn't come back after its permissions were revoked")
 
@@ -829,9 +830,9 @@ class Case:
             end = time.time() + s
             while True:
                 now = d.sh("dumpsys accessibility")
-                if BOUND.search(now) and not CRASHED.search(now):
-                    return True
-                if CRASHED.search(now) or time.time() > end:
+                if BOUND.search(now):
+                    return not CRASHED.search(now)
+                if time.time() > end:
                     return False
                 time.sleep(2)
         if bound_within(wait):
@@ -843,11 +844,14 @@ class Case:
         if f"{PKG}/" not in on:
             return False
         rest = ":".join(x for x in on.split(":") if not x.startswith(f"{PKG}/")) or "null"
-        self.say("Mitten's accessibility service is unbound or half bound; turning it off and on")
-        d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(rest)}")
-        time.sleep(2)
-        d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(on)}")
-        return bound_within(wait)
+        for _ in range(2):
+            self.say("Mitten's accessibility service is unbound or half bound; turning it off and on")
+            d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(rest)}")
+            time.sleep(2)
+            d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(on)}")
+            if bound_within(wait):
+                return True
+        return False
 
     def set_ask_first(self, on):
         """Turns "ask before acting" on or off in Mitten's prefs."""
