@@ -117,9 +117,9 @@ fun View.lift(s: Shadow) {
     }
 }
 
-// Three durations, an ease and a spring. Enter with the spring or the ease, leave with the ease at the next shorter
-// duration. With Android's "Remove animations" (animator duration scale 0) every animator ends at once, so nothing moves.
-// The window animations in res/anim use the same values from res/values/motion.xml.
+// Three durations, an ease, a spring and the curve Mitten flies on. Enter with the spring or the ease, leave with the ease at
+// the next shorter duration. With Android's "Remove animations" (animator duration scale 0) every animator ends at once, so
+// nothing moves. The window animations in res/anim use the same values from res/values/motion.xml.
 object Motion {
     const val fast = 150L
     const val base = 250L
@@ -141,6 +141,11 @@ object Motion {
     private val EASE = PathInterpolator(0.16f, 1f, 0.3f, 1f)
 
     fun ease(): TimeInterpolator = EASE
+
+    // Gentle at both ends: the ease covers a fifth of the way in its first frame, which over a whole screen is a jump.
+    private val FLY = PathInterpolator(0.3f, 0.05f, 0.4f, 0.93f)
+
+    fun fly(): TimeInterpolator = FLY
 
     fun spring(): TimeInterpolator = Spring
 }
