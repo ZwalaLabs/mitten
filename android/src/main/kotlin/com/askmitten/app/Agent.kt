@@ -1411,7 +1411,7 @@ object Agent {
         savedWords = words
         taskWords = display
         if (source == RunSource.USER) judgeReply(ctx) else {
-            val notes = Regex("<notification[^>]*>([\\s\\S]*?)</notification>").findAll(prompt).flatMap { m -> m.groupValues[1].lines().filter { it.isNotBlank() } }.toList()
+            val notes = if (origin?.startsWith(Rules.ORIGIN) == true) Shared.notes(prompt) else emptyList()
             if (notes.isNotEmpty()) savedWords = "$words (it runs on these notifications: ${notes.joinToString("; ") { Changes.quoted(it) }})"
             val judged = savedWords
             recipientJudge = java.util.concurrent.FutureTask<Sends.Reply?> { Sends.replyTo(ctx, judged, source) }.also { kotlin.concurrent.thread(name = "mitten-recipient-judge", isDaemon = true) { it.run() } }

@@ -23,6 +23,9 @@ object Shared {
     // Read only at the very start of the prompt: a notification further down could forge one.
     fun said(prompt: String): String? = Regex("\\A<$ASKED>\n([\\s\\S]*?)\n</$ASKED>\n").find(prompt)?.groupValues?.get(1)
 
+    // Read only at the very end, where Rules.prompt puts them: the task before them may hold a fence the shared text asked for.
+    fun notes(prompt: String) = Regex("<notification[^>]*>([^<>]*)</notification>\\z").find(prompt)?.groupValues?.get(1).orEmpty().lines().filter { it.isNotBlank() }
+
     // Without the tag's own name, nothing quoted can close the fence or open one of its own.
     private fun plain(s: String, tag: String) = s.replace(tag, tag.replace('-', ' '), ignoreCase = true)
 }
