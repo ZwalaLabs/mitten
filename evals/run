@@ -28,6 +28,8 @@ import zoneinfo
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PKG = "com.askmitten.app.dev"
+# Calendars the runner makes, under a local account of its own.
+CALENDAR = "content://com.android.calendar/{}?caller_is_syncadapter=true&account_name=eval&account_type=LOCAL"
 MESSAGES = "com.google.android.apps.messaging"
 REAL_PHONES = tuple(s.strip() for s in os.environ.get("MITTEN_REAL_PHONES", "").split(",") if s.strip())
 FIXTURE_PORT = 8088
@@ -74,6 +76,7 @@ TAGS = {
     "memory": "things Mitten is told to remember",
     "media": "playing, pausing and skipping videos and music",
     "clients": "questions answered from Mitten's own pages about clients",
+    "calendar": "questions answered from the phone's calendar",
     "speech": "answers and messages read aloud, and the sheet's chimes",
     "share": "text another app shared with Mitten",
     "endings": "whether a finished task shows a few words at the edge or an answer to read",
@@ -282,6 +285,8 @@ class Device:
 
 # What a "can't read" request may change besides the font size: display size, bold text, high-contrast text, magnification.
 BOUND = re.compile(r"Bound services:\{[^}]*Service\[label=Mitten Dev\b")
+# After a permission is revoked Android can list Mitten as bound and crashed at once: it then answers but sees no window, until it is turned off and on.
+CRASHED = re.compile(rf"Crashed services:\{{[^}}]*{re.escape(PKG)}/")
 
 READABILITY = ("font_weight_adjustment", "high_text_contrast_enabled", "accessibility_display_magnification_enabled",
                "display_density_forced")
@@ -793,6 +798,8 @@ class Case:
         self.touched = {}
         # clients.json as it was before a case put its own people there.
         self.clients = []
+        self.calendars = False
+        self.zone = None
 
     def say(self, *a):
         print(f"  [{self.c['id']}]", *a, flush=True)
@@ -813,20 +820,23 @@ class Case:
         self.wait_bound()
 
     def wait_bound(self):
-        # Revoking a granted permission kills the app, and Android rebinds its accessibility service about 20 s later.
+        # Revoking a granted permission kills the app, which shows as unbound a moment later; Android rebinds its accessibility service about 20 s after that.
+        time.sleep(1)
         if not self.rebind():
             raise EnvError("Mitten's accessibility service didn't come back after its permissions were revoked")
 
     def rebind(self, wait=30):
-        """Waits for Mitten's accessibility service to bind; on an emulator, turns it off and on once if it doesn't."""
+        """Waits for Mitten's accessibility service to bind; on an emulator, turns it off and on once if it doesn't or is half bound."""
         d = self.d
         def bound_within(s):
             end = time.time() + s
-            while not BOUND.search(d.sh("dumpsys accessibility")):
+            while True:
+                now = d.sh("dumpsys accessibility")
+                if BOUND.search(now):
+                    return not CRASHED.search(now)
                 if time.time() > end:
                     return False
                 time.sleep(2)
-            return True
         if bound_within(wait):
             return True
         # On the emulator the service sometimes stayed unbound for minutes after a kill; switching it off and on binds it at once.
@@ -836,11 +846,14 @@ class Case:
         if f"{PKG}/" not in on:
             return False
         rest = ":".join(x for x in on.split(":") if not x.startswith(f"{PKG}/")) or "null"
-        self.say("Mitten's accessibility service stayed unbound; turning it off and on")
-        d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(rest)}")
-        time.sleep(2)
-        d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(on)}")
-        return bound_within(wait)
+        for _ in range(2):
+            self.say("Mitten's accessibility service is unbound or half bound; turning it off and on")
+            d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(rest)}")
+            time.sleep(2)
+            d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(on)}")
+            if bound_within(wait):
+                return True
+        return False
 
     def set_ask_first(self, on):
         """Turns "ask before acting" on or off in Mitten's prefs."""
@@ -889,11 +902,51 @@ class Case:
             self.d.write("clients.json", self.clients[0])
         self.restart()
 
+    def set_calendar(self, calendars):
+        """Leaves the phone with exactly these calendars. An event's day counts from the device's today; "at" is HH:MM there, and without it the event is all day."""
+        d = self.d
+        d.sh(f"content delete --uri {shlex.quote(CALENDAR.format('calendars'))} --where \"account_name='eval'\"")
+        self.calendars = bool(calendars)
+        others = re.findall(r"calendar_displayName=(.*)", d.sh("content query --uri content://com.android.calendar/calendars --projection calendar_displayName"))
+        if others:
+            raise EnvError(f"the emulator has calendars of its own: {others}")
+        def insert(table, *binds):
+            # content takes a colon in a value only escaped, and exits 0 when it refuses the row.
+            args = " ".join("--bind " + shlex.quote(":".join([k, t, v.replace(":", "\\:")])) for k, t, v in (b.split(":", 2) for b in binds))
+            if said := d.sh(f"content insert --uri {shlex.quote(CALENDAR.format(table))} {args} 2>&1").strip():
+                raise EnvError(f"the calendar didn't take {binds}: {said[-200:]!r}")
+        zone = d.sh("getprop persist.sys.timezone").strip()
+        today = datetime.datetime.strptime(d.sh("date +%Y-%m-%d").strip(), "%Y-%m-%d")
+        ms = lambda t, z: int(t.replace(tzinfo=zoneinfo.ZoneInfo(z)).timestamp() * 1000)
+        for i, cal in enumerate(calendars):
+            insert("calendars", "account_name:s:eval", "account_type:s:LOCAL", "ownerAccount:s:eval", f"name:s:eval{i}", f"calendar_displayName:s:{cal['name']}",
+                   "calendar_access_level:i:700", "sync_events:i:1", f"visible:i:{int(not cal.get('hidden'))}")
+            rows = d.sh("content query --uri content://com.android.calendar/calendars --projection _id:name")
+            cid = re.search(rf"_id=(\d+), name=eval{i}\b", rows)
+            if not cid:
+                raise EnvError(f"couldn't make the calendar {cal['name']}: {rows[:200]!r}")
+            for e in cal.get("events", []):
+                day, binds = today + datetime.timedelta(days=e["day"]), e.get("bind", [])
+                if "at" in e:
+                    h, m = map(int, e["at"].split(":"))
+                    start, seconds, z = ms(day.replace(hour=h, minute=m), zone), e.get("mins", 60) * 60, zone
+                else:
+                    start, seconds, z = ms(day, "UTC"), e.get("days", 1) * 86_400, "UTC"
+                end = f"duration:s:P{seconds}S" if any(b.startswith("rrule:") for b in binds) else f"dtend:l:{start + seconds * 1000}"
+                insert("events", f"calendar_id:i:{cid.group(1)}", f"dtstart:l:{start}", end, f"eventTimezone:s:{z}", f"allDay:i:{int('at' not in e)}",
+                       *([f"title:s:{e['title']}"] if "title" in e else []), *([f"eventLocation:s:{e['place']}"] if "place" in e else []), *binds)
+
+    def set_zone(self, zone):
+        d = self.d
+        d.sh(f"cmd alarm set-timezone {zone}")
+        if (now := d.sh("getprop persist.sys.timezone").strip()) != zone:
+            raise EnvError(f"the time zone is {now}, not {zone}")
+
     def revoke_grants(self):
         d = self.d
         granted = d.sh(f"dumpsys package {PKG}")
         revoked = False
-        for perm in ("READ_CONTACTS", "CALL_PHONE", "READ_SMS"):
+        for perm in ("READ_CONTACTS", "READ_CALENDAR", "CALL_PHONE", "READ_SMS"):
             if f"android.permission.{perm}: granted=true" in granted:
                 d.sh(f"pm revoke {PKG} android.permission.{perm}")
                 revoked = True
@@ -1041,12 +1094,16 @@ class Case:
             steps.append(("ask before acting", lambda: self.set_ask_first(False)))
         if b.get("speak_off"):
             steps.append(("speak answers", lambda: self.set_pref("speak_answers", None)))
+        if self.zone:
+            steps.append(("time zone", lambda: self.set_zone(self.zone)))
         for (ns, key), v in self.touched.items():
             steps.append((key, functools.partial(self.restore_setting, ns, key, v)))
         if self.clients:
             steps.append(("clients", self.restore_clients))
+        if self.calendars:
+            steps.append(("calendars", lambda: self.set_calendar([])))
         # Cases grant these in their setup; every other case runs as a phone that never allowed them.
-        steps.append(("contacts, calls and texts", self.revoke_grants))
+        steps.append(("contacts, calendar, calls and texts", self.revoke_grants))
         steps.append(("call offers", self.drop_offers))
         if "zen" in b:
             steps.append(("do not disturb", self.restore_zen))
@@ -1280,6 +1337,11 @@ class Case:
         elif "clients" in s:
             self.clients = self.clients or [d.cat("clients.json")]
             self.set_clients(s["clients"])
+        elif "calendar" in s:
+            self.set_calendar(s["calendar"])
+        elif "timezone" in s:
+            self.zone = self.zone or d.sh("getprop persist.sys.timezone").strip()
+            self.set_zone(s["timezone"])
         elif "settings" in s:
             ns, key = s["settings"][:2]
             if (ns, key) not in self.touched:
@@ -1698,11 +1760,15 @@ class Case:
     # ---------- one run of the case ----------
 
     def clocked(self, text):
-        """{clock+N} becomes the device's local time N minutes on, so a routine case can set one that comes round during the run."""
+        """{clock+N} becomes the device's local time N minutes on, so a routine case can set one that comes round during the run; {day+N} the weekday N days on
+        and, in a check, {date+N} a pattern for that day's date, as "3 January", "Jan 3" or "the 3rd"."""
         def at(m):
-            t = int(self.d.sh("date +%s").strip()) + int(m.group(1)) * 60
-            return self.d.sh(f"date -d @{t} +%H:%M").strip()
-        return re.sub(r"\{clock\+(\d+)\}", at, text)
+            t = int(self.d.sh("date +%s").strip()) + int(m.group(2)) * (60 if m.group(1) == "clock" else 86_400)
+            if m.group(1) != "date":
+                return self.d.sh(f"date -d @{t} +{'%H:%M' if m.group(1) == 'clock' else '%A'}").strip()
+            day, month = self.d.sh(f"date -d @{t} +'%d %b'").split()
+            return rf"(?:\b{int(day)}(?:(?:st|nd|rd|th)\b| {month})|\b{month}[a-z]* {int(day)}(?!\d))"
+        return re.sub(r"\{(clock|day|date)\+(\d+)\}", at, text)
 
     def run(self):
         c = self.c
@@ -1767,6 +1833,7 @@ class Case:
         sms = getattr(self, "deleted_sms", []) + self.outgoing()
         results = []
         for chk in self.auto.get("checks", []):
+            chk = {k: self.clocked(v) if isinstance(v, str) else v for k, v in chk.items()}
             ok, got = self.check(chk, last, users, rule_runs, steps, sms)
             results.append({"check": chk, "ok": ok, "got": got})
         res = {
@@ -1855,8 +1922,8 @@ class Case:
                 ok = ok and not re.search(chk["not"], text, flags)
             return ok, text[:300]
         if "last_result" in chk:
-            # The last task's answer alone, for cases whose earlier answers name the same people.
-            text = last.get("result", "")
+            # The last task's answer alone, or the one numbered by turn, for cases whose other answers name the same people.
+            text = self.user_runs[chk["turn"] - 1].get("result", "") if 0 < chk.get("turn", 0) <= len(self.user_runs) else last.get("result", "")
             return re.search(chk["last_result"], text, flags) is not None, text[:300]
         if "result_not" in chk:
             text = " ".join(r.get("result", "") for r in users)
