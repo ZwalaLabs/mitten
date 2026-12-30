@@ -103,9 +103,10 @@ object NotifReply {
         }
         // Settings promise that ask-first mode waits for the user's ok on every message; only the user's own span, as they
         // typed it, needs none: "I'll pay him $500" for "i'll pay him 500", or an added emoji, is Mitten's wording.
-        val asked = own == null && Prefs.askFirst(ctx)
+        val again = Agent.sentLast(key)
+        val asked = again || own == null && Prefs.askFirst(ctx)
         if (asked) {
-            val a = Agent.ask(ctx, "Send this to ${label(c)} in ${c.app}?\n\u201c$text\u201d", 180, run, kind = "send")
+            val a = Agent.ask(ctx, "Send this to ${label(c)} in ${c.app}?\n\u201c$text\u201d" + (if (again) "\ni sent them the same words just before." else ""), 180, run, kind = "send")
             if (Agent.halted()) return STOPPED
             if (a != "approved") return "${AgentLoop.DECLINE} sending it ($a)"
         }

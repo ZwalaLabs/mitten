@@ -3746,9 +3746,17 @@ class MittenService : AccessibilityService() {
 
     // The same text to the same chat went out moments ago from this same saved task (Gate.repeatOf): a rule or routine firing twice.
     private fun repeatCheck(key: String, text: String, root: AccessibilityNodeInfo, pkg: String?): String? {
-        val ago = Agent.repeatAgo(key) ?: return null
+        val again = Agent.sentLast(key)
+        val ago = if (again) 0L else Agent.repeatAgo(key) ?: return null
         val shown = clip(text.replace(Regex("\\s+"), " ").trim(), 60)
         val who = clip(sendTo(root, pkg).joinToString(", ").replace(Regex("\\s+"), " ").trim(), MAX_CALLEE)
+        if (again) {
+            Log.i("mitten", "held a send the last task already made")
+            heldTo = HeldTo(Agent.logId, Gate.chatKey(chatOf(root, pkg)), "", who.ifEmpty { "this chat" }, text, Gate.repeatKey(key))
+            refusedIn = root.windowId
+            return "error: not sent yet: \u201c$shown\u201d already went to ${who.ifEmpty { "this chat" }} in the last task. If the user asks for it again, run `phone ask send` now, which asks them, and " +
+                "tap send again only if it prints approved. Otherwise clear the message box and do only what this task asks"
+        }
         Log.i("mitten", "held back a send that repeats this saved task's own ${ago / 1000} s ago")
         return "error: not sent: \u201c$shown\u201d already went to ${who.ifEmpty { "this chat" }} ${Gate.ago(ago)}, from this same saved task, and sending it " +
             "again would text them twice. Don't send it: clear the message box and say in your answer that it went earlier"
@@ -3762,11 +3770,11 @@ class MittenService : AccessibilityService() {
             val now = windows.firstOrNull { it.id == refusedIn }?.root?.let { r -> Gate.chatKey(chatOf(r, r.packageName?.toString())) }
             if (now != h.chat) return "error: nothing to ask about: you left the chat where the send was held; type the message again in the right chat"
             val t = clip(h.text.replace(Regex("\\s+"), " ").trim(), MAX_SEND_SHOWN)
-            val a = Agent.ask(this, "Send this to ${h.shown}?" + (if (t.isEmpty()) "" else "\n\u201c$t\u201d") + (if (h.who.isEmpty()) "" else "\nyou asked for a message to ${h.who}."), 180, run, kind = "send")
+            val a = Agent.ask(this, "Send this to ${h.shown}?" + (if (t.isEmpty()) "" else "\n\u201c$t\u201d") + (if (h.who.isEmpty()) "" else "\nyou asked for a message to ${h.who}.") + (if (h.again == null) "" else "\ni sent them the same words just before."), 180, run, kind = "send")
             if (Agent.halted()) return STOPPED
             // Words left in the box would meet the next task as text it didn't type.
             if (a != "approved") return "${AgentLoop.DECLINE} sending it in this chat ($a)" + if (clearHeldTo(h)) "; Mitten cleared it from the message box" else ""
-            Agent.passRecipient(h.chat, h.who)
+            if (h.again == null) Agent.passRecipient(h.chat, h.who) else Agent.passRecipient(h.again, "")
             return a
         }
         return "error: no send was held; phone ask send is only for a send that says to run it"
@@ -3946,7 +3954,8 @@ class MittenService : AccessibilityService() {
         }
     }.getOrDefault(false).also { Log.i("mitten", "held send cleared after no ok: $it") }
 
-    private class HeldTo(val log: String?, val chat: String, val who: String, val shown: String, val text: String)
+    // again: the send's Gate.repeatKey, when the last task made it already.
+    private class HeldTo(val log: String?, val chat: String, val who: String, val shown: String, val text: String, val again: String? = null)
 
     @Volatile
     private var heldTo: HeldTo? = null

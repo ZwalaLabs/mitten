@@ -788,6 +788,9 @@ object Agent {
 
     fun sentBefore(key: String) = running && key in sent
 
+    // The last task sent these words to this chat, and a follow-up read as that task said again would text them twice.
+    fun sentLast(key: String) = Gate.repeatKey(key)?.let { it in last?.sends.orEmpty() && !recipientPassed(it, "") } == true
+
     // A message a task the user started left typed and unsent, so the next task they start can answer it. In memory, the last one only.
     // forWho: who the user's words asked the message for, as the reply judge read them, so a yes can't send it into someone else's chat.
     class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null, val untraced: Boolean = AgentLoop.untraced())
@@ -806,7 +809,7 @@ object Agent {
         private set
 
     // The last task the user started, so the next can leave out what it said ("send that to Mei too"). In memory, for as long as a draft.
-    class Last(val task: String, val answer: String, val ended: String, val clients: Set<String>, val untraced: Boolean, val at: Long = SystemClock.elapsedRealtime())
+    class Last(val task: String, val answer: String, val ended: String, val clients: Set<String>, val untraced: Boolean, val sends: Set<String>, val at: Long = SystemClock.elapsedRealtime())
 
     @Volatile
     private var lastTask: Last? = null
@@ -1530,7 +1533,7 @@ object Agent {
         handedBack = turn
         lastTask = if (source != RunSource.USER || !inApp || lastDraft != null) null else Last(
             userWords, RunLog.plain(text), if (stopped) "the user stopped it" else if (turn != null) "it left a step to the user" else if (resultOk) "done" else "not done",
-            about.toSet(), AgentLoop.untraced(),
+            about.toSet(), AgentLoop.untraced(), sent.mapNotNull(Gate::repeatKey).toSet(),
         )
         val lit = ctx.getSystemService(android.os.PowerManager::class.java).isInteractive
         val hold = turn != null || MittenService.answering()
