@@ -876,8 +876,8 @@ class AskActivity : Activity() {
                 state = "running"
                 trouble = null
                 head.eye.mood = PebbleView.Mood.WORKING
-                val sending = Agent.sending?.takeIf { !Agent.stopped && !busy }
-                head.title.say(if (Agent.stopped) "stopping…" else if (busy) "still on this one." else if (sending != null) "sending to ${sending.first} in ${NotifReply.CANCEL_MS / 1000} seconds." else "on it.")
+                val sending = Agent.sending?.takeIf { !Agent.stopped }
+                head.title.say(if (Agent.stopped) "stopping…" else if (sending != null) "sending to ${sending.first} in ${NotifReply.CANCEL_MS / 1000} seconds." else if (busy) "still on this one." else "on it.")
                 stopBtn.relabel(if (sending != null) "don't send" else "stop")
                 head.line.text = when {
                     sending != null -> "“${sending.second}”"
