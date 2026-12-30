@@ -476,7 +476,7 @@ class MittenService : AccessibilityService() {
     private fun takeUnder(): String? {
         val u = under ?: return null
         under = null
-        if (!Agent.running || SystemClock.elapsedRealtime() - u.at > UNDER_MS) return null
+        if (!Agent.running || Agent.shared || SystemClock.elapsedRealtime() - u.at > UNDER_MS) return null
         u.effects.forEach { it() }
         Agent.sawCodes(u.text, notifs = false)
         return u.text

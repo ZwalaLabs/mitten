@@ -278,7 +278,7 @@ object AgentLoop {
         val defaults = runCatching { defaultsLater.get(1, TimeUnit.SECONDS) }.getOrDefault("")
         val defaultsMs = SystemClock.elapsedRealtime() - td
         val tu = SystemClock.elapsedRealtime()
-        val under = if (r.source == RunSource.USER && !Agent.shared) MittenService.under() else null
+        val under = if (r.source == RunSource.USER) MittenService.under() else null
         val mode = ctx.getSystemService(android.media.AudioManager::class.java).mode
         val callOn = NotifReader.talking() || mode == android.media.AudioManager.MODE_IN_CALL || mode == android.media.AudioManager.MODE_IN_COMMUNICATION
         val messages = JSONArray().put(system).put(Chat.user(opening(r.task, cards, note, replyHint, Prefs.speakAnswers(ctx), defaults, under, callOn, r.source == RunSource.USER)))
