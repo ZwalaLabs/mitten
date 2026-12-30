@@ -6,6 +6,7 @@ import android.app.Application
 class MittenApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        Gate.privateApps = Prefs.privateApps(this)
         Analytics.start(this)
         registerActivityLifecycleCallbacks(WorkingTab.screens)
     }

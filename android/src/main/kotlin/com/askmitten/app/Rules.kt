@@ -110,6 +110,7 @@ object Rules {
     fun invalid(ctx: Context, app: String, match: String, task: String, from: String): String? {
         if (app.isBlank() || task.isBlank()) return "error: a rule needs an app (or \"any\") and a task"
         val pkg = resolve(ctx, app.trim())?.second ?: return "error: no single app matches \"$app\"; run `phone apps`"
+        if (Gate.isPrivate(pkg)) return Gate.PRIVATE
         if (pkg == "*" && match.isBlank() && from.isBlank()) return "error: a rule for any app needs words or --from to match"
         if (from.isNotBlank() && Names.tokens(from).isEmpty()) return "error: --from needs a name, such as --from \"Dave\""
         return null
@@ -219,7 +220,9 @@ object Rules {
 
     private fun pausedId(r: Rule) = ID_PAUSED + (origin(r).hashCode() and 0x3F)
 
-    fun lines(ctx: Context) = load(ctx).map { r -> "r${r.id}. ${describe(r)}: ${r.task}" + (if (r.paused) " (paused)" else "") + Wording.aloud(r.say) }
+    fun lines(ctx: Context) = load(ctx).map { r -> "r${r.id}. ${if (Gate.isPrivate(r.pkg)) RESTING else describe(r)}: ${r.task}" + (if (r.paused) " (paused)" else "") + Wording.aloud(r.say) }
+
+    private const val RESTING = "resting, as its app is on the user's own list of apps you stay out of"
 
     fun describe(r: Rule) = "when ${r.app}" + (if (r.from.isNotEmpty()) " from \"${r.from}\"" else "") +
         (if (r.match.isNotEmpty()) " says \"${r.match}\"" else "") + (if (r.cond.isNotEmpty()) ", if \"${r.cond}\"" else "")
@@ -423,6 +426,8 @@ object Rules {
     )
 
     private fun matched(ctx: Context, r: Rule, name: String, title: String, line: String, raw: String, by: String) {
+        // The app can be made private while the condition is being checked.
+        if (Gate.isPrivate(r.pkg)) return
         val now = System.currentTimeMillis()
         val pkg = r.pkg
         val o = origin(r)
@@ -660,6 +665,22 @@ object Rules {
         val old = pending.filterValues { it.state == State.UNLOCK && now - it.since > UNLOCK_WAIT_MS }.keys
         if (old.isEmpty()) return
         old.toList().forEach { skip(it, "the phone stayed locked", now); drop(ctx, it) }
+    }
+
+    // An app was just made private: a match of its own rules that waits to run goes, and one of an any-app rule that quotes it.
+    @Synchronized
+    fun forget(ctx: Context, pkg: String) {
+        val name = clean(Skills.label(ctx, pkg))
+        answers.clear()
+        for (r in load(ctx)) {
+            val o = origin(r)
+            val quoted = r.pkg == "*" && (seen[o]?.first == name || burst[o]?.lines.orEmpty().any { it.startsWith("$name · ") })
+            if (r.pkg != pkg && !quoted) continue
+            seen.remove(o)
+            held -= o
+            Agent.unqueue(ctx, o)
+            drop(ctx, o)
+        }
     }
 
     private fun drop(ctx: Context, o: String) {

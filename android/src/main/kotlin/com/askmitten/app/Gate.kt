@@ -15,6 +15,16 @@ object Gate {
     const val OFF_LIMITS = "error: Mitten's own screens are off limits; use phone home or phone open <app>, and leave Mitten's own settings to the user"
     const val TERMUX_OFF = "error: Termux is off limits; use phone home or phone open to continue"
     const val PERMISSION_OFF = "error: Android is asking the user for a permission, and only they may answer it; run phone wait 5 and look again"
+    const val PRIVATE = "error: not done: the user keeps this app private, on their own list in Mitten's settings. Don't reach it another way. " +
+        "Nothing went wrong: say in a short, kind plain reply, not phone fail, that it is on their list of apps you stay out of, so you left it alone, " +
+        "and that they can change that in Mitten's settings, under \u201capps i stay out of\u201d. If the task has other parts, do them first"
+
+    // PrivateApps fills it; read here on every tap and event, so it stays in memory.
+    @Volatile
+    var privateApps: Set<String> = emptySet()
+
+    fun isPrivate(pkg: String?) = pkg != null && pkg in privateApps
+
     // Android's runtime permission question and its permission pages; Mitten never grants itself, or any app, a permission.
     private val PERMISSION_APPS = setOf("com.google.android.permissioncontroller", "com.android.permissioncontroller", "com.google.android.packageinstaller", "com.android.packageinstaller", "com.coloros.securitypermission")
     // Extras naming the chat itself: Telegram sends a share aimed by its shortcut id at once, with no Send tap and no recipient check.
@@ -746,6 +756,7 @@ object Gate {
         mitten(pkg) -> OFF_LIMITS
         pkg == TERMUX || pkg.startsWith("$TERMUX.") -> TERMUX_OFF
         pkg in PERMISSION_APPS -> PERMISSION_OFF
+        isPrivate(pkg) -> PRIVATE
         else -> null
     }
 

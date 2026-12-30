@@ -140,8 +140,9 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         }
         if (states != reportFor) report = null
         val defaults = Defaults.summary(c)
+        val apart = PrivateApps.count(c)
         val newer = NewVersion.available(c)
-        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|${Setup.unlockAt(c)}|" + problems.joinToString { it.id.name } + "|$fixable|$report" + "|$defaults|$newer"
+        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|${Setup.unlockAt(c)}|" + problems.joinToString { it.id.name } + "|$fixable|$report" + "|$defaults|$apart|$newer"
         if (key == drawn) return
         drawn = key
 
@@ -171,6 +172,10 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             },
             c.groupRow(null, "music, rides and more", "tell me once, like “i use Spotify for music”, and i'll remember it.", trailing = c.chevron()).apply {
                 setOnClickListener { app.push(MittenActivity.Page.MEMORY) }
+                pressable()
+            },
+            c.groupRow(null, "apps i stay out of", if (apart == 0) "none. tap to choose." else if (apart == 1) "1 app." else "$apart apps.", trailing = c.chevron()).apply {
+                setOnClickListener { app.push(MittenActivity.Page.PRIVATE_APPS) }
                 pressable()
             },
         )))
@@ -538,6 +543,8 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
         listOf(
             "when you ask" to "$route while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
             "what we keep during the alpha" to kept,
+            "apps i stay out of" to "you can pick apps in settings that i don't open, look at or read notifications from, even in the middle of a task. the list stays on this phone; only a name you say yourself goes along with your words. " +
+                "i may still read what those apps show in other places, like the home screen, the notification shade or a widget. if your phone app is on the list, i still notice that a call is on, so i don't talk over it.",
             "your contacts" to "if you let me, i look up the person you name, like “text Kenji”, in the contacts on this phone. only the names and numbers that match go to the model with that task. i never send your whole list, and i don't change it.",
             "your calendar" to "if you let me, i read the calendars on this phone when a task needs them, like “am i free Friday?”. the names, times and places of the events on the days i look at, and your calendars' names (often your email address), go to the model with that task. i don't read who else is invited or an event's notes, and reading changes nothing.",
             "chats you give me" to "you can share a chat with me, or ask me to set someone up as a client; then i export their WhatsApp chat for you. i keep the whole chat on this phone, without its photos and files, even if you later clear it in WhatsApp. it isn't backed up or copied to a new phone. to find what's pending, its latest messages, up to ${ClientNotes.RECENT}, go " +

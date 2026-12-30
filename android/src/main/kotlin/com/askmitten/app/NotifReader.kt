@@ -91,7 +91,7 @@ class NotifReader : NotificationListenerService() {
                 callAt = if (callOn) minOf(callAt, at) else at
                 callOn = true
                 // Google's Phone app titles a call it is still placing with its own name.
-                words(n).first.takeIf { it.isNotEmpty() && it != reader?.appLabel(sbn.packageName) }?.let { callWith += it }
+                words(n).first.takeIf { !Gate.isPrivate(sbn.packageName) && it.isNotEmpty() && it != reader?.appLabel(sbn.packageName) }?.let { callWith += it }
             } else calls.remove(sbn.key)
             settle()
         }
@@ -151,14 +151,16 @@ class NotifReader : NotificationListenerService() {
         // reveal: the user's own task asks for a code, so a line Android hid comes whole.
         fun list(limit: Int, mask: Boolean = false, reveal: Boolean = false): String = synchronized(recent) {
             if (!connected) return "error: notification access is off for Mitten; tell the user to turn it on in Mitten's settings, then phone fail"
-            if (recent.isEmpty()) return "(no notifications yet)"
+            val left = if (Gate.privateApps.isEmpty()) "" else "\n(apps on the user's own list of apps you stay out of are left out: if they ask about an app that isn't above, " +
+                "say it may be on that list, in Mitten's settings under \u201capps i stay out of\u201d, never that it sent nothing)"
+            if (recent.isEmpty()) return "(no notifications yet)$left"
             // By when the news happened, not arrival: Messages re-posts every conversation, so arrival order puts an old text first.
             recent.values.reversed().sortedByDescending { it.at }.take(limit).joinToString("\n") {
                 // Android's own hint sends the reader to the shade, which such a run must not open for a code.
                 if (!mask) (if (reveal) it.line else it.plain ?: if (it.line.endsWith(HIDDEN)) it.line.removeSuffix(HIDDEN) + UNASKED else it.line)
                 else if (it.line.endsWith(HIDDEN) || it.keyed) it.line.substringBefore(" | ") + " | $MASKED"
                 else Memory.hideLinks(it.masked)
-            }
+            } + left
         }
 
         private const val MASKED = "(hidden in a task the user isn't watching: it looks like a one-time code or password)"
@@ -180,7 +182,7 @@ class NotifReader : NotificationListenerService() {
         private fun shownKey(pkg: String, n: Notification) = "$pkg|${n.`when`}"
 
         fun shown(pkg: String, n: Notification) {
-            if (n.`when` <= 0) return
+            if (n.`when` <= 0 || Gate.isPrivate(pkg)) return
             val (title, text) = words(n)
             if (text.isEmpty()) return
             val k = shownKey(pkg, n)
@@ -231,7 +233,7 @@ class NotifReader : NotificationListenerService() {
 
         private fun chat(r: NotifReader, sbn: StatusBarNotification): Chat? {
             val n = sbn.notification
-            if (Gate.mitten(sbn.packageName) || sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+            if (Gate.mitten(sbn.packageName) || Gate.isPrivate(sbn.packageName) || sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
             val msgs = messages(n) ?: return null
             val replies = n.actions.orEmpty().filter { a -> a.actionIntent != null && a.remoteInputs?.any { it.allowFreeFormInput } == true }
             val action = replies.firstOrNull { Build.VERSION.SDK_INT >= 28 && it.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY }
@@ -290,6 +292,25 @@ class NotifReader : NotificationListenerService() {
         @Volatile
         var gap = 0L
         private const val NOTIFIED = "notified_chats"
+
+        // An app was just made private: all that is held of its notifications goes, but not that a call is on.
+        fun forget(ctx: android.content.Context, pkg: String) {
+            fun its(key: String) = key.split('|').getOrNull(1) == pkg
+            synchronized(recent) { recent.keys.removeAll(::its) }
+            listOf(shown, waiting).forEach { m -> m.keys.removeAll { it.startsWith("$pkg|") } }
+            listOf(kept, handed).forEach { m -> m.keys.removeAll(::its) }
+            synchronized(heard) { heard.removeAll { it.pkg == pkg } }
+            synchronized(calls) { if (calls.values.any { it.packageName == pkg }) callWith.clear() }
+            ctx.getSharedPreferences("mitten", android.content.Context.MODE_PRIVATE).edit()
+                .putStringSet(NOTIFIED, notified(ctx).filterNot { it.startsWith("$pkg|") }.toSet()).apply()
+        }
+
+        // An app is no longer private: what it shows now can be read again, and what it said meanwhile is a gap.
+        fun recall(pkg: String) {
+            gap = System.currentTimeMillis()
+            val r = reader ?: return
+            runCatching { r.activeNotifications }.getOrNull()?.filter { it.packageName == pkg }?.sortedBy { it.postTime }?.forEach { r.remember(it) }
+        }
 
         fun heard(pkgs: Set<String>): Pair<List<Heard>, Map<String, Long>> = synchronized(heard) { heard.filter { it.pkg in pkgs } to HashMap(read) }
 
@@ -363,7 +384,7 @@ class NotifReader : NotificationListenerService() {
 
     private fun remember(sbn: StatusBarNotification, fire: Boolean = false, late: Boolean = false) {
         val n = sbn.notification
-        if (Gate.mitten(sbn.packageName) || sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        if (Gate.mitten(sbn.packageName) || Gate.isPrivate(sbn.packageName) || sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         var (title, text) = words(n)
         if (title.isEmpty() && text.isEmpty()) return
         // A future `when` (an event's start) is not news yet, so the post time caps it.

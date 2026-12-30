@@ -1287,6 +1287,13 @@ object Agent {
         if (run) runOrQueue(ctx, p.prompt, p.display, p.origin, watched = true)
     }
 
+    // Drops what a rule has waiting here: its open question and its queued run.
+    @Synchronized
+    fun unqueue(ctx: Context, origin: String) {
+        queue.removeAll { it.origin == origin }
+        proposals.entries.firstOrNull { it.value.origin == origin }?.let { decide(ctx, it.key, false) }
+    }
+
     private fun ruleIntent(ctx: Context, id: Int, run: Boolean): PendingIntent =
         PendingIntent.getBroadcast(
             ctx, 1000 + id * 2 + (if (run) 0 else 1),
@@ -1387,7 +1394,7 @@ object Agent {
         this.source = source
         draftKept = false
         typedDraft = null
-        draft = lastDraft?.takeIf { loop && source == RunSource.USER && SystemClock.elapsedRealtime() - it.at < DRAFT_MS }
+        draft = lastDraft?.takeIf { loop && source == RunSource.USER && !Gate.isPrivate(it.pkg) && SystemClock.elapsedRealtime() - it.at < DRAFT_MS }
         draft?.let { Log.i("mitten", "carried a draft from the last task") }
         // Every send is checked against who the task names, so the judge starts with the run.
         recipientJudge = null
