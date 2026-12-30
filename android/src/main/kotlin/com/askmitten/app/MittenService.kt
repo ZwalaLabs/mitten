@@ -2587,7 +2587,9 @@ class MittenService : AccessibilityService() {
 
     // Saved, a message goes out to whoever the task names, so a follow-up that names no one itself is asked about first, as its own send is.
     private fun messagesUnnamed(task: String) = Agent.last != null && Agent.recipient(this) == Agent.Recipient.Unknown &&
-        Sends.replyTo(this, task, RunSource.USER).let { it == null || it.to != null && !it.self }
+        Sends.replyTo(this, task, RunSource.USER).let { r ->
+            r == null || r.vague || !r.self && r.to?.split(", ")?.any { !Contacts.named(it, listOf(Agent.userWords)) } == true
+        }
 
     private fun addSchedule(p: Map<String, String>, run: Int, once: Boolean): String {
         val task = p["task"].orEmpty().trim()
