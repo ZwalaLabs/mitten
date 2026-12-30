@@ -18,7 +18,7 @@ import android.service.voice.VoiceInteractionService
 
 // What Mitten needs on this phone, each read the moment it is asked. Settings lists them; Home and the sheet name the first one off.
 object Checks {
-    enum class Id { SCREEN, POWER, MIC, ENGINE, READ_NOTIFS, BACKGROUND, EXACT, NOTIFS, SHORTCUT, CONTACTS, CALLS, RECORDINGS }
+    enum class Id { SCREEN, POWER, MIC, ENGINE, READ_NOTIFS, BACKGROUND, EXACT, NOTIFS, SHORTCUT, CONTACTS, CALENDAR, CALLS, RECORDINGS }
     enum class State { ON, OFF, UNKNOWN }
 
     class Check(
@@ -43,14 +43,14 @@ object Checks {
 
     fun all(ctx: Context): List<Check> = listOfNotNull(
         screen(ctx), power(ctx), mic(ctx), engine(ctx),
-        readNotifs(ctx), background(ctx), exact(ctx), notifs(ctx), shortcut(ctx), contacts(ctx), calls(ctx), recordings(ctx),
+        readNotifs(ctx), background(ctx), exact(ctx), notifs(ctx), shortcut(ctx), contacts(ctx), calendar(ctx), calls(ctx), recordings(ctx),
     )
 
     // The power button and the microphone are optional: Home's mic opens the sheet, and typing always works.
     // Exact timing is needed only for one-time tasks and routines, which can't be saved without it, so it is listed here.
     fun required(ctx: Context) = listOfNotNull(screen(ctx), engine(ctx), exact(ctx))
 
-    fun recommended(ctx: Context) = listOfNotNull(power(ctx), mic(ctx), readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx), contacts(ctx), calls(ctx), recordings(ctx))
+    fun recommended(ctx: Context) = listOfNotNull(power(ctx), mic(ctx), readNotifs(ctx), background(ctx), notifs(ctx), shortcut(ctx), contacts(ctx), calendar(ctx), calls(ctx), recordings(ctx))
 
     fun one(ctx: Context, id: Id): Check? = when (id) {
         Id.SCREEN -> screen(ctx)
@@ -63,6 +63,7 @@ object Checks {
         Id.NOTIFS -> notifs(ctx)
         Id.SHORTCUT -> shortcut(ctx)
         Id.CONTACTS -> contacts(ctx)
+        Id.CALENDAR -> calendar(ctx)
         Id.CALLS -> calls(ctx)
         Id.RECORDINGS -> recordings(ctx)
     }
@@ -303,6 +304,24 @@ object Checks {
                         "to the AI model with your task. i don't change your contacts.",
                     "continue", "not now", forward = true,
                 ) { a.ask(Manifest.permission.READ_CONTACTS) }
+            },
+        )
+    }
+
+    private fun calendar(ctx: Context): Check {
+        val on = Permissions.granted(ctx, Agenda.PERMISSION)
+        return Check(
+            Id.CALENDAR, false, if (on) State.ON else State.OFF, "see your calendar",
+            if (on) "on" else "so “am i free Friday?” gets an answer", R.drawable.ic_calendar,
+            tag = "calendar is off",
+            button = "turn on",
+            fix = { a ->
+                a.confirm.show(
+                    "let me see your calendar?",
+                    "when you ask what you have on, like “am i free Friday?”, i read the calendars on this phone. the names, times and places of the " +
+                        "events on the days i look at, and your calendars' names (often your email address), go to the AI model with your task. this only lets me read them, not change them.",
+                    "continue", "not now", forward = true,
+                ) { a.ask(Agenda.PERMISSION) }
             },
         )
     }
