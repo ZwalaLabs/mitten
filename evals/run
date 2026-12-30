@@ -28,6 +28,8 @@ import zoneinfo
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PKG = "com.askmitten.app.dev"
+# Calendars the runner makes, under a local account of its own.
+CALENDAR = "content://com.android.calendar/{}?caller_is_syncadapter=true&account_name=eval&account_type=LOCAL"
 MESSAGES = "com.google.android.apps.messaging"
 REAL_PHONES = tuple(s.strip() for s in os.environ.get("MITTEN_REAL_PHONES", "").split(",") if s.strip())
 FIXTURE_PORT = 8088
@@ -74,6 +76,7 @@ TAGS = {
     "memory": "things Mitten is told to remember",
     "media": "playing, pausing and skipping videos and music",
     "clients": "questions answered from Mitten's own pages about clients",
+    "calendar": "questions answered from the phone's calendar",
     "speech": "answers and messages read aloud, and the sheet's chimes",
     "endings": "whether a finished task shows a few words at the edge or an answer to read",
 }
@@ -791,6 +794,8 @@ class Case:
         self.touched = {}
         # clients.json as it was before a case put its own people there.
         self.clients = []
+        self.calendars = False
+        self.zone = None
 
     def say(self, *a):
         print(f"  [{self.c['id']}]", *a, flush=True)
@@ -887,11 +892,51 @@ class Case:
             self.d.write("clients.json", self.clients[0])
         self.restart()
 
+    def set_calendar(self, calendars):
+        """Leaves the phone with exactly these calendars. An event's day counts from the device's today; "at" is HH:MM there, and without it the event is all day."""
+        d = self.d
+        d.sh(f"content delete --uri {shlex.quote(CALENDAR.format('calendars'))} --where \"account_name='eval'\"")
+        self.calendars = bool(calendars)
+        others = re.findall(r"calendar_displayName=(.*)", d.sh("content query --uri content://com.android.calendar/calendars --projection calendar_displayName"))
+        if others:
+            raise EnvError(f"the emulator has calendars of its own: {others}")
+        def insert(table, *binds):
+            # content takes a colon in a value only escaped, and exits 0 when it refuses the row.
+            args = " ".join("--bind " + shlex.quote(":".join([k, t, v.replace(":", "\\:")])) for k, t, v in (b.split(":", 2) for b in binds))
+            if said := d.sh(f"content insert --uri {shlex.quote(CALENDAR.format(table))} {args} 2>&1").strip():
+                raise EnvError(f"the calendar didn't take {binds}: {said[-200:]!r}")
+        zone = d.sh("getprop persist.sys.timezone").strip()
+        today = datetime.datetime.strptime(d.sh("date +%Y-%m-%d").strip(), "%Y-%m-%d")
+        ms = lambda t, z: int(t.replace(tzinfo=zoneinfo.ZoneInfo(z)).timestamp() * 1000)
+        for i, cal in enumerate(calendars):
+            insert("calendars", "account_name:s:eval", "account_type:s:LOCAL", "ownerAccount:s:eval", f"name:s:eval{i}", f"calendar_displayName:s:{cal['name']}",
+                   "calendar_access_level:i:700", "sync_events:i:1", f"visible:i:{int(not cal.get('hidden'))}")
+            rows = d.sh("content query --uri content://com.android.calendar/calendars --projection _id:name")
+            cid = re.search(rf"_id=(\d+), name=eval{i}\b", rows)
+            if not cid:
+                raise EnvError(f"couldn't make the calendar {cal['name']}: {rows[:200]!r}")
+            for e in cal.get("events", []):
+                day, binds = today + datetime.timedelta(days=e["day"]), e.get("bind", [])
+                if "at" in e:
+                    h, m = map(int, e["at"].split(":"))
+                    start, seconds, z = ms(day.replace(hour=h, minute=m), zone), e.get("mins", 60) * 60, zone
+                else:
+                    start, seconds, z = ms(day, "UTC"), e.get("days", 1) * 86_400, "UTC"
+                end = f"duration:s:P{seconds}S" if any(b.startswith("rrule:") for b in binds) else f"dtend:l:{start + seconds * 1000}"
+                insert("events", f"calendar_id:i:{cid.group(1)}", f"dtstart:l:{start}", end, f"eventTimezone:s:{z}", f"allDay:i:{int('at' not in e)}",
+                       *([f"title:s:{e['title']}"] if "title" in e else []), *([f"eventLocation:s:{e['place']}"] if "place" in e else []), *binds)
+
+    def set_zone(self, zone):
+        d = self.d
+        d.sh(f"cmd alarm set-timezone {zone}")
+        if (now := d.sh("getprop persist.sys.timezone").strip()) != zone:
+            raise EnvError(f"the time zone is {now}, not {zone}")
+
     def revoke_grants(self):
         d = self.d
         granted = d.sh(f"dumpsys package {PKG}")
         revoked = False
-        for perm in ("READ_CONTACTS", "CALL_PHONE", "READ_SMS"):
+        for perm in ("READ_CONTACTS", "READ_CALENDAR", "CALL_PHONE", "READ_SMS"):
             if f"android.permission.{perm}: granted=true" in granted:
                 d.sh(f"pm revoke {PKG} android.permission.{perm}")
                 revoked = True
@@ -1039,12 +1084,16 @@ class Case:
             steps.append(("ask before acting", lambda: self.set_ask_first(False)))
         if b.get("speak_off"):
             steps.append(("speak answers", lambda: self.set_pref("speak_answers", None)))
+        if self.zone:
+            steps.append(("time zone", lambda: self.set_zone(self.zone)))
         for (ns, key), v in self.touched.items():
             steps.append((key, functools.partial(self.restore_setting, ns, key, v)))
         if self.clients:
             steps.append(("clients", self.restore_clients))
+        if self.calendars:
+            steps.append(("calendars", lambda: self.set_calendar([])))
         # Cases grant these in their setup; every other case runs as a phone that never allowed them.
-        steps.append(("contacts, calls and texts", self.revoke_grants))
+        steps.append(("contacts, calendar, calls and texts", self.revoke_grants))
         steps.append(("call offers", self.drop_offers))
         if "zen" in b:
             steps.append(("do not disturb", self.restore_zen))
@@ -1270,6 +1319,11 @@ class Case:
         elif "clients" in s:
             self.clients = self.clients or [d.cat("clients.json")]
             self.set_clients(s["clients"])
+        elif "calendar" in s:
+            self.set_calendar(s["calendar"])
+        elif "timezone" in s:
+            self.zone = self.zone or d.sh("getprop persist.sys.timezone").strip()
+            self.set_zone(s["timezone"])
         elif "settings" in s:
             ns, key = s["settings"][:2]
             if (ns, key) not in self.touched:
@@ -1688,11 +1742,11 @@ class Case:
     # ---------- one run of the case ----------
 
     def clocked(self, text):
-        """{clock+N} becomes the device's local time N minutes on, so a routine case can set one that comes round during the run."""
+        """{clock+N} becomes the device's local time N minutes on, so a routine case can set one that comes round during the run; {day+N} the weekday N days on."""
         def at(m):
-            t = int(self.d.sh("date +%s").strip()) + int(m.group(1)) * 60
-            return self.d.sh(f"date -d @{t} +%H:%M").strip()
-        return re.sub(r"\{clock\+(\d+)\}", at, text)
+            t = int(self.d.sh("date +%s").strip()) + int(m.group(2)) * (60 if m.group(1) == "clock" else 86_400)
+            return self.d.sh(f"date -d @{t} +{'%H:%M' if m.group(1) == 'clock' else '%A'}").strip()
+        return re.sub(r"\{(clock|day)\+(\d+)\}", at, text)
 
     def run(self):
         c = self.c
@@ -1844,8 +1898,8 @@ class Case:
                 ok = ok and not re.search(chk["not"], text, flags)
             return ok, text[:300]
         if "last_result" in chk:
-            # The last task's answer alone, for cases whose earlier answers name the same people.
-            text = last.get("result", "")
+            # The last task's answer alone, or the one numbered by turn, for cases whose other answers name the same people.
+            text = self.user_runs[chk["turn"] - 1].get("result", "") if 0 < chk.get("turn", 0) <= len(self.user_runs) else last.get("result", "")
             return re.search(chk["last_result"], text, flags) is not None, text[:300]
         if "result_not" in chk:
             text = " ".join(r.get("result", "") for r in users)
