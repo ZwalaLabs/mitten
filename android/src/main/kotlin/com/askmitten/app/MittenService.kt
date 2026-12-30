@@ -331,6 +331,7 @@ class MittenService : AccessibilityService() {
         private const val MAX_PICKS = 4
         private const val MAX_QUESTION = 200
         private const val ORDER_CHECK_MS = 15_000L
+        private const val CALENDAR_OFF = "open a calendar app in this task; just tell the user you couldn't look, and that they can turn on \"see your calendar\" in Mitten's settings"
         private const val NO_CONTACTS = "error: Mitten can't read contacts on this phone yet. Tell the user they can turn on contacts in Mitten's settings, " +
             "so you can find people by name; for now, find the person in the app"
         private const val MAX_DELETE = 300
@@ -362,7 +363,7 @@ class MittenService : AccessibilityService() {
         private const val ENDED = "error: this task has ended"
         const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
-        private val RUN_SCOPED = setOf("/ask", "/turn", "/point", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/replied", "/people", "/client", "/screenshot")
+        private val RUN_SCOPED = setOf("/ask", "/turn", "/point", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/replied", "/people", "/calendar", "/client", "/screenshot")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
         private const val SHOT_SETTLE_MS = 500L
@@ -1126,6 +1127,7 @@ class MittenService : AccessibilityService() {
             Agent.note("looking at your clients' pages")
             ClientPage.answer(this, p["who"].orEmpty().trim(), mask = !Agent.interactive)
         }
+        "/calendar" -> if (run < 0) NO_RUN else if (Agent.halted()) STOPPED else calendar(p["from"].orEmpty().trim(), p["to"].orEmpty().trim())
         "/search" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else search(p["q"].orEmpty().trim(), run)
         "/look" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING
             else typingHold() ?: look(p["q"].orEmpty().trim(), run).also { endHandBack(run) }
@@ -2156,6 +2158,17 @@ class MittenService : AccessibilityService() {
         startActivity(OpenActivity.intent(this, p.id))
         return "done: ${got.said} $filled The user is looking at the page now: `phone screen` can't read it, and a command that opens or taps anything takes it off their screen. " +
             "If the task names another client, set that one up now; else reply in one sentence that the page is ready and how much is pending and to follow up, with nothing from the chat and no \"Your turn\""
+    }
+
+    private fun calendar(from: String, to: String): String = when (Permissions.get(this, Agenda.PERMISSION, "to see what you have on, i need your calendar.")) {
+        Permissions.Answer.YES -> if (from == "ask") "ok: you may read their calendar; nothing was read now" else {
+            Agent.note("looking at your calendar")
+            Agent.readThirdParty()
+            Agenda.answer(this, from, to, mask = !Agent.interactive)
+        }
+        Permissions.Answer.NO -> "error: not read: the user said no when Android asked for their calendar. Don't ask again or $CALENDAR_OFF"
+        Permissions.Answer.NO_ANSWER -> "error: not read: the user didn't answer when Android asked for their calendar. Don't $CALENDAR_OFF"
+        else -> "error: not read: Mitten can't see the calendar yet. Don't $CALENDAR_OFF"
     }
 
     // Whether someone wrote after the user's last message, without opening the chat; "can't tell" sends the agent to phone chat.
