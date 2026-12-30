@@ -284,6 +284,8 @@ class Device:
 
 # What a "can't read" request may change besides the font size: display size, bold text, high-contrast text, magnification.
 BOUND = re.compile(r"Bound services:\{[^}]*Service\[label=Mitten Dev\b")
+# After a permission is revoked Android can list Mitten as bound and crashed at once: it then answers but sees no window, until it is turned off and on.
+CRASHED = re.compile(rf"Crashed services:\{{[^}}]*{re.escape(PKG)}/")
 
 READABILITY = ("font_weight_adjustment", "high_text_contrast_enabled", "accessibility_display_magnification_enabled",
                "display_density_forced")
@@ -821,15 +823,17 @@ class Case:
             raise EnvError("Mitten's accessibility service didn't come back after its permissions were revoked")
 
     def rebind(self, wait=30):
-        """Waits for Mitten's accessibility service to bind; on an emulator, turns it off and on once if it doesn't."""
+        """Waits for Mitten's accessibility service to bind; on an emulator, turns it off and on once if it doesn't or is half bound."""
         d = self.d
         def bound_within(s):
             end = time.time() + s
-            while not BOUND.search(d.sh("dumpsys accessibility")):
-                if time.time() > end:
+            while True:
+                now = d.sh("dumpsys accessibility")
+                if BOUND.search(now) and not CRASHED.search(now):
+                    return True
+                if CRASHED.search(now) or time.time() > end:
                     return False
                 time.sleep(2)
-            return True
         if bound_within(wait):
             return True
         # On the emulator the service sometimes stayed unbound for minutes after a kill; switching it off and on binds it at once.
@@ -839,7 +843,7 @@ class Case:
         if f"{PKG}/" not in on:
             return False
         rest = ":".join(x for x in on.split(":") if not x.startswith(f"{PKG}/")) or "null"
-        self.say("Mitten's accessibility service stayed unbound; turning it off and on")
+        self.say("Mitten's accessibility service is unbound or half bound; turning it off and on")
         d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(rest)}")
         time.sleep(2)
         d.sh(f"settings put secure enabled_accessibility_services {shlex.quote(on)}")
