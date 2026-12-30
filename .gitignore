@@ -17,3 +17,6 @@ __pycache__/
 
 # Telegram test-bot tokens for evals; each developer fills in their own
 evals/tg-bots.local
+
+# Extra worktrees, see AGENTS.md
+.worktrees/
