@@ -2856,7 +2856,7 @@ class MittenService : AccessibilityService() {
     private fun wakeRule(saved: String, asleep: String, run: Int): String {
         val a = notifAccess("to start your rule when a notification comes", run) ?: return saved
         return when {
-            readsNotifications() -> saved.replace(asleep, "") + "notification access is on now, so the rule starts on its own. Go home with phone home and finish.\n"
+            readsNotifications() -> saved.substringBefore(asleep) + SavedTasks.list(this) + "\nnotification access is on now, so the rule starts on its own. Go home with phone home and finish.\n"
             a == Agent.CONTINUE -> saved.replace(asleep, "") + "notification access is still off, so the rule is asleep; your reply must say: your rule is saved and starts once notification access is on.\n"
             a.startsWith("no answer") -> {
                 Agent.handBack(this, "your rule is saved and starts once notification access is on.", run, null)
