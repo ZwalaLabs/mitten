@@ -2655,7 +2655,7 @@ class MittenService : AccessibilityService() {
     private val conditionTold = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     // From shared text, the task to save may be its writer's idea, so the user's own words are saved with it.
-    private fun saidWords() = Agent.userWords.takeIf { Agent.shared }
+    private fun saidWords() = Agent.userWords.takeIf { Agent.fromShared() }
 
     private fun addSchedule(p: Map<String, String>, run: Int, once: Boolean): String {
         val task = p["task"].orEmpty().trim()
@@ -3760,7 +3760,7 @@ class MittenService : AccessibilityService() {
     // model looked again, once tapping WhatsApp's "Forward image"; send-once is about words, so it isn't checked.
     private fun wordless(n: AccessibilityNodeInfo, root: AccessibilityNodeInfo?, pkg: String?): String? {
         if (root == null || !n.isEnabled || !Gate.sendButton(sendLabels(n), n.viewIdResourceName)) return null
-        if (Agent.shared && Agent.recipient(this) == Agent.Recipient.Unknown) recipientCheck("", root, pkg)?.let { return it }
+        if (Agent.fromShared() && Agent.recipient(this) !is Agent.Recipient.Named) recipientCheck("", root, pkg)?.let { return it }
         sendChat = sendTo(root, pkg).joinToString(", ")
         return Gate.sendKey(pkg, chatOf(root, pkg), "")
     }
@@ -3903,12 +3903,12 @@ class MittenService : AccessibilityService() {
         // a reading that failed holds the send, so it never goes out unchecked.
         val who = when (val r = Agent.recipient(this)) {
             is Agent.Recipient.Named -> r.who
-            Agent.Recipient.Nobody -> if (stranger || near) "" else return null
+            Agent.Recipient.Nobody -> if (stranger || near || Agent.fromShared(text)) "" else return null
             Agent.Recipient.Unknown -> ""
         }
         if (Agent.halted()) return STOPPED
         // With shared text, words that name no one are asked about in a chat with no name too.
-        if (titles.isEmpty() && (who.isNotEmpty() || !Agent.shared)) {
+        if (titles.isEmpty() && (who.isNotEmpty() || !Agent.fromShared(text))) {
             if (Agent.watched || !Agent.unattended()) return null
             Log.i("mitten", "refused a send nobody watched in a chat with no name on screen")
             return "error: not sent: this screen shows no chat name, so I can't tell who it would go to, and nobody is here to ask. Open the person's own chat, " +

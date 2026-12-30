@@ -688,18 +688,21 @@ object Agent {
             val until = SystemClock.elapsedRealtime() + SENDS_WAIT_MS
             while (!halted() && !f.isDone && SystemClock.elapsedRealtime() < until) Thread.sleep(100)
             val v = if (f.isDone) runCatching { f.get() }.getOrNull() else null
-            return v?.to?.let { Recipient.Named(it) } ?: if (v == null || shared) Recipient.Unknown else Recipient.Nobody
+            return v?.to?.let { Recipient.Named(it) } ?: if (v == null) Recipient.Unknown else Recipient.Nobody
         }
         val v = replyVerdict(ctx)
         v?.to?.let { return Recipient.Named(it) }
         draft?.forWho?.let { return Recipient.Named(it) }
-        return if (v == null || shared) Recipient.Unknown else Recipient.Nobody
+        return if (v == null) Recipient.Unknown else Recipient.Nobody
     }
 
-    // This run, or the task saved in one, rests on text shared with Mitten, so a send its words name no one for is never unchecked.
     @Volatile
     var shared = false
         private set
+
+    // Text shared with Mitten is behind this run, behind the saved task or the draft it was handed, or behind the message itself:
+    // a send that the user's words name no one for then waits for their yes.
+    fun fromShared(text: String = "") = shared || draft?.shared == true || Gate.ownWords(text, wroteShared)
 
     // For a task Mitten started on its own, who its saved words (and a rule's notifications) say a message goes to.
     @Volatile
@@ -786,7 +789,7 @@ object Agent {
 
     // A message a task the user started left typed and unsent, so the next task they start can answer it. In memory, the last one only.
     // forWho: who the user's words asked the message for, as the reply judge read them, so a yes can't send it into someone else's chat.
-    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null, val untraced: Boolean = AgentLoop.untraced())
+    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null, val untraced: Boolean = AgentLoop.untraced(), val shared: Boolean = fromShared(text))
 
     private const val DRAFT_MS = 10 * 60_000L
 
@@ -814,8 +817,13 @@ object Agent {
     private val wrote: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     fun noteWrote(text: String) {
-        if (running && text.isNotBlank()) wrote.add(text)
+        if (!running || text.isBlank()) return
+        wrote.add(text)
+        if (fromShared()) wroteShared.add(text)
     }
+
+    // Kept past the run: its message can stand in a chat with no draft carried, and "send it" once sent one so, unasked.
+    private val wroteShared: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     fun wroteIt(text: String) = Gate.ownWords(text, wrote)
 
