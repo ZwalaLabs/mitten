@@ -807,8 +807,8 @@ object AgentLoop {
             "<last-task>\nThe user asked: ${cut(l.task, MAX_LAST_TASK)}\nYou answered: ${cut(l.answer, MAX_LAST_ANSWER)}\n</last-task>\n" +
             "If the task above doesn't say what it is about (\"send that to my boss too\", \"and tomorrow?\", \"a bit longer\"), it is about that last task: " +
             "take from these notes only what it leaves out. " +
-            "If you ended by asking the user something and the task above only answers it, such as with a name, that is their whole answer: do that task now with it, " +
-            "word for word, and don't ask again. Any other task, a thank-you included, has nothing to do with them. Repeat nothing that was done there unless the task above asks.\n\n"
+            "If it is only a name, a time or the like, it is the user's whole answer to what you asked there: do that last task now with it, word for word, and ask nothing more. " +
+            "Any other task, a thank-you included, has nothing to do with them. Repeat nothing that was done there unless the task above asks.\n\n"
     }
 
     // Never "send it now": a send Mitten can't see (another language's button, an app it doesn't know) would then go twice.
