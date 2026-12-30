@@ -1260,7 +1260,10 @@ class Case:
                     raise EnvError(f"nothing matching {s['playing']!r} played within {s.get('within', 40)} s; the case needs it playing")
                 time.sleep(2)
         elif "share" in s:
-            # As another app's share button does it; the next task is typed into the sheet this opens.
+            # As another app's share button does it; the next task is typed into the sheet this opens. Mid-run Mitten turns a share away.
+            self.wait_idle(300)
+            if d.busy():
+                raise EnvError("Mitten is still busy after 300 s, and a share would be turned away")
             subject = f" --es android.intent.extra.SUBJECT {shlex.quote(s['subject'])}" if "subject" in s else ""
             d.sh(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT {shlex.quote(s['share'])}{subject} -n {PKG}/com.askmitten.app.ShareActivity")
             self.shared = True
