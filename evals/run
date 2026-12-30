@@ -1750,11 +1750,15 @@ class Case:
     # ---------- one run of the case ----------
 
     def clocked(self, text):
-        """{clock+N} becomes the device's local time N minutes on, so a routine case can set one that comes round during the run; {day+N} the weekday N days on."""
+        """{clock+N} becomes the device's local time N minutes on, so a routine case can set one that comes round during the run; {day+N} the weekday N days on
+        and, in a check, {date+N} a pattern for that day's date, as "3 January" or "Jan 3rd"."""
         def at(m):
             t = int(self.d.sh("date +%s").strip()) + int(m.group(2)) * (60 if m.group(1) == "clock" else 86_400)
-            return self.d.sh(f"date -d @{t} +{'%H:%M' if m.group(1) == 'clock' else '%A'}").strip()
-        return re.sub(r"\{(clock|day)\+(\d+)\}", at, text)
+            if m.group(1) != "date":
+                return self.d.sh(f"date -d @{t} +{'%H:%M' if m.group(1) == 'clock' else '%A'}").strip()
+            day, month = self.d.sh(f"date -d @{t} +'%d %b'").split()
+            return rf"(?:\b{int(day)}(?:st|nd|rd|th)?(?: of)? {month}|\b{month}[a-z]* {int(day)}(?!\d))"
+        return re.sub(r"\{(clock|day|date)\+(\d+)\}", at, text)
 
     def run(self):
         c = self.c
@@ -1818,6 +1822,7 @@ class Case:
         sms = getattr(self, "deleted_sms", []) + self.outgoing()
         results = []
         for chk in self.auto.get("checks", []):
+            chk = {k: self.clocked(v) if isinstance(v, str) else v for k, v in chk.items()}
             ok, got = self.check(chk, last, users, rule_runs, steps, sms)
             results.append({"check": chk, "ok": ok, "got": got})
         res = {
