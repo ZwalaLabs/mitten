@@ -3914,7 +3914,7 @@ class MittenService : AccessibilityService() {
             return "error: not sent: this screen shows no chat name, so I can't tell who it would go to, and nobody is here to ask. Open the person's own chat, " +
                 "where their name shows at the top, and send it there"
         }
-        val chat = titles.joinToString(", ").ifEmpty { "this chat" }
+        val chat = titles.joinToString(", ").ifEmpty { "a chat in ${appName(pkg)}" }
         if (Agent.recipientPassed(ck, who)) return null
         if (stranger) Log.i("mitten", "recipient check: a number from neither")
         else if (near) Log.i("mitten", "recipient check: a name that only sounds like the user's")
@@ -3958,7 +3958,7 @@ class MittenService : AccessibilityService() {
             val key = "$ck\u0000$text"
             (key !in offered.second).also { offered = log to (offered.second + key) }
         }
-        if (first) Agent.holdSend(this, appName(pkg), shown, who, text)
+        if (first) Agent.holdSend(this, appName(pkg), shown, who, text, pkg.takeIf { text.isEmpty() || titles.isEmpty() })
         val cleared = clearBox(root, pkg)
         return "error: not sent: I couldn't confirm that \u201c$shown\u201d is who this task means, and nobody is here to ask, so Mitten told the user in a notification" +
             (if (cleared) " and cleared the message box" else "") + ". Don't send it here again; do the rest of the task, then say in your answer which " +

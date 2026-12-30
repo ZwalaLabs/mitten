@@ -2357,14 +2357,14 @@ object Agent {
     private var heldSends: List<String> = emptyList()
 
     // Only a notice: the words may be someone else's, so nothing here sends them. Its tap opens the sheet with a task to send
-    // them filled in, for the user to read and start themselves.
-    fun holdSend(ctx: Context, app: String, chat: String, who: String, text: String) {
+    // them filled in, for the user to read and start themselves; with no words or no name to fill in, it opens the app (open).
+    fun holdSend(ctx: Context, app: String, chat: String, who: String, text: String, open: String? = null) {
         heldSends = heldSends + chat
         val nid = ID_HELD_BASE + heldIds.incrementAndGet() % 100
         // Shown to the user and typed into their task as plain words; JSON escaping would put backslashes in both.
-        val t = if (text.isEmpty()) "it" else "\u201c$text\u201d"
-        val fill = "send $t to \u201c$chat\u201d in $app"
-        val tap = PendingIntent.getActivity(ctx, 70_000 + nid, AskActivity.open(ctx, AskActivity.OPEN_FILL, fill), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val t = "\u201c$text\u201d"
+        val to = if (open != null) chatIntent(ctx, open, null) ?: AskActivity.look(ctx) else AskActivity.open(ctx, AskActivity.OPEN_FILL, "send $t to \u201c$chat\u201d in $app")
+        val tap = PendingIntent.getActivity(ctx, 70_000 + nid, to, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val why = if (who.isEmpty()) "I couldn't confirm that's who this task means" else "I couldn't confirm that's who you meant by \u201c$who\u201d"
         post(ctx, nid, CHANNEL_ANSWER, "Didn't send to $chat", "$why.\n${if (text.isEmpty()) "" else "$t\n"}For: $taskWords\nTap to send it yourself.", ongoing = false, actions = emptyList(), tap = tap, autoCancel = true,
             shown = "A message wasn't sent")
