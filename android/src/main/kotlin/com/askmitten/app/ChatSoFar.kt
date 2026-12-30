@@ -10,21 +10,24 @@ class ChatSoFar(val pkg: String, val title: String, val run: String?, var messag
     fun add(now: List<Message>, newer: Boolean) {
         val met = joined(messages, now)
         gap = (met == null || gap) && newer
-        alike = met != null && (alike || places(messages, now).let { p -> p.first() + 1 in p || p.first() - 1 in p })
+        alike = met != null && (alike || met.zipWithNext().any { (a, b) -> same(a, b) } && places(messages, now).let { p -> p.first() + 1 in p || p.first() - 1 in p })
         messages = met ?: now
     }
 
-    // Replayed, 118 of 120 questions about the last messages came out right with a list like this, 64 of 90 with who, day and rank on the screen's own rows;
-    // for the last 3 from someone who sent GIFs, 83 of 84 with a rank on each of theirs, 47 of 51 without.
+    // Replayed, 118 of 120 questions about the last messages came out right with a list like this, 64 of 90 with who, day and rank on the screen's own rows.
     fun list(older: Boolean): String {
         if (messages.all { it.side == Sides.UNSURE }) return ""
         val met = HashMap<String, Int>()
         var dated = false
+        var counted = true
         val rows = messages.withIndex().joinToString("\n") { (i, m) ->
             val nth = met.merge(m.side, 1, Int::plus)!!
+            // Any of theirs missing here, or marked who?, would put the count of the older ones off.
+            if (m.side == Sides.UNSURE || alike && i > 0 && same(messages[i - 1], m)) counted = false
             val mark = when {
                 gap -> ""
                 i == 0 -> " (the newest)"
+                !counted -> ""
                 m.side == Sides.THEM -> " (their ${listOf("", "2nd ", "3rd ").getOrNull(nth - 1) ?: "${nth}th "}newest)"
                 m.side == Sides.YOU && nth == 1 -> " (your newest)"
                 else -> ""
@@ -60,11 +63,11 @@ class ChatSoFar(val pkg: String, val title: String, val run: String?, var messag
 
         // ticks: with what follows the time of a message that may be the user's own ("Read"), which changes while the chat is read.
         private fun pieces(m: Message, ticks: Boolean) = m.text.split(" · ").let { all ->
-            all.filterIndexed { i, piece -> ticks || m.side == Sides.THEM || i == 0 || !CLOCK.containsMatchIn(all[i - 1]) || CLOCK.containsMatchIn(piece) }.toSet()
+            all.filterIndexed { i, piece -> ticks || i == 0 || !CLOCK.containsMatchIn(all[i - 1]) || CLOCK.containsMatchIn(piece) }.toSet()
         }
 
         // Times and words count apart: on the Oppo a GIF that the screen's edge cut off from its time had stopped, and so gained a "Play GIF".
-        private fun same(a: Message, b: Message) = (a.side == b.side || Sides.UNSURE in listOf(a.side, b.side)) && listOf(true, false).any { ticks ->
+        private fun same(a: Message, b: Message) = (a.side == b.side || Sides.UNSURE in listOf(a.side, b.side)) && listOf(true, Sides.THEM in listOf(a.side, b.side)).any { ticks ->
             val (one, other) = pieces(a, ticks) to pieces(b, ticks)
             one.any { it in other } && (one + other).partition { CLOCK.containsMatchIn(it) }.toList().all { one.containsAll(it) || other.containsAll(it) }
         }
