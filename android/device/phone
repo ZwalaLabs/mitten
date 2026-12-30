@@ -34,6 +34,7 @@ case "${1:-}" in
   replied) a=(); k=; s=(); for x in "${@:2}"; do if [ "$k" = --since ]; then s=(--data-urlencode "since=$x"); k=; elif [ "$x" = --since ]; then k=$x; s=(--data-urlencode "since="); else a+=("$x"); fi; done
     WAIT=200 call replied --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[*]:1}" "${s[@]}" ;;
   people) call people --data-urlencode "who=${*:2}" ;;
+  calendar) WAIT=200 call calendar --data-urlencode "from=${2:-}" --data-urlencode "to=${3:-}" ;;
   notifs) call notifs --data-urlencode "n=${2:-15}" ;;
   ask) if [ $# -eq 2 ] && { [ "$2" = send ] || [ "$2" = change ] || [ "$2" = link ]; }; then WAIT=200 call ask --data-urlencode "kind=$2"; elif [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ] || [ "$2" = delete ] || [ "$2" = link ] || [ "$2" = send ] || [ "$2" = change ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else q=(); o=(); k=; for x in "${@:2}"; do if [ -n "$k" ]; then o+=(--data-urlencode "pick=$x"); elif [ "$x" = --pick ]; then k=1; else q+=("$x"); fi; done; if [ -n "$k" ] && [ ${#o[@]} -eq 0 ]; then o=(--data-urlencode "pick="); fi; WAIT=200 call ask --data-urlencode "q=${q[*]}" "${o[@]}"; fi ;;
   when) a=(); k=; f=; c=; s=; for x in "${@:2}"; do if [ "$k" = --from ]; then f=$x; k=; elif [ "$k" = --if ]; then c=$x; k=; elif [ "$x" = --from ] || [ "$x" = --if ]; then k=$x; elif [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done
@@ -118,6 +119,9 @@ phone replied sms|whatsapp "NAME" [--since HH:MM]   whether NAME wrote after the
 phone people ["NAME"]   reads you what Mitten's own page on a client says, and opens nothing: how recent it is, what is pending or to
                         follow up, with the words behind it, what they want, prices and calls; without NAME, everyone with something
                         pending, oldest first
+phone calendar          what is on the user's own calendars from now through the next 14 days, and the days with nothing on,
+                        without opening an app; you decide what counts as free
+phone calendar FROM [TO]   the same for other days, as YYYY-MM-DD
 phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; Mitten checks the
                         call or asks the user itself, so run no phone ask first
 phone who "NAME"        the contact a name the user gave matches, with their numbers and the chat apps they're on
@@ -178,6 +182,7 @@ without words relative to now: "tomorrow at 9, text Mei good luck" saves "text M
 tomorrow's flights" keeps "tomorrow's". With no time given, use 08:00 for morning, 14:00 afternoon, 19:00 evening, 21:00 night.
 Keep the user's own limits in it: "draft", "show me", "ask me first" or "don't send" stay in their words. A task that only drafts or shows
 a message never sends it; one that should send says so: "text Mei good luck", "reply that I'm driving".
+A task that needs their calendar: run phone calendar once before you save it, since only now can the user allow it.
 USAGE
   ;;
 esac

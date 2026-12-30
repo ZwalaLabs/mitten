@@ -31,7 +31,7 @@ object PhoneCommand {
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "client", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "replied", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
-        "remember", "search", "look", "people", "done", "fail", "wait", "highlight", "help", "plan",
+        "remember", "search", "look", "people", "calendar", "done", "fail", "wait", "highlight", "help", "plan",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
     )
@@ -165,6 +165,7 @@ object PhoneCommand {
                 else route("/remember", "text" to (args.subList(1, i) + args.drop(i + 2)).joinToString(" "), "replace" to args.getOrNull(i + 1).orEmpty())
             }
             "people" -> route("/people", "who" to rest(2))
+            "calendar" -> route("/calendar", "from" to arg(2), "to" to arg(3))
             "client" -> route("/client")
             "search" -> route("/search", "q" to rest(2))
             "look" -> route("/look", "q" to rest(2))
@@ -346,6 +347,9 @@ phone replied sms|whatsapp "NAME" [--since HH:MM]   whether NAME wrote after the
 phone people ["NAME"]   reads you what Mitten's own page on a client says, and opens nothing: how recent it is, what is pending or to
                         follow up, with the words behind it, what they want, prices and calls; without NAME, everyone with something
                         pending, oldest first
+phone calendar          what is on the user's own calendars from now through the next 14 days, and the days with nothing on,
+                        without opening an app; you decide what counts as free
+phone calendar FROM [TO]   the same for other days, as YYYY-MM-DD
 phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; the contact the user named
                         is called at once, and anyone else (a number from a screen, a name that only sounds like theirs) is checked
                         or asked about by Mitten itself, so run no phone ask first; if several contacts match, it lists them:
@@ -435,5 +439,6 @@ without words relative to now: "tomorrow at 9, text Mei good luck" saves "text M
 tomorrow's flights" keeps "tomorrow's". With no time given, use 08:00 for morning, 14:00 afternoon, 19:00 evening, 21:00 night.
 Keep the user's own limits in it: "draft", "show me", "ask me first" or "don't send" stay in their words. A task that only drafts or shows
 a message never sends it; one that should send says so: "text Mei good luck", "reply that I'm driving".
+A task that needs their calendar: run phone calendar once before you save it, since only now can the user allow it.
 Saving is all you do now: apart from a name or an app the save needs, check, read and draft nothing the task asks for; its run does that at its time."""
 }
