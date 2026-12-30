@@ -3202,7 +3202,7 @@ class MittenService : AccessibilityService() {
                 .sortedByDescending { it.second.bottom }.map { (r, at) ->
                     val day = dates.filter { it.first < at.bottom }.maxByOrNull { it.first }?.second ?: above
                     val own = found.filter { it.sided!!.row == r && it in out }
-                    ChatSoFar.Message(marks.getValue(r)!!, day, own.joinToString(" · ") { it.text }, cut = older && at.top <= lb.top, taps = own.map { lines.indexOf(it) + 1 })
+                    ChatSoFar.Message(marks.getValue(r)!!, day, own.joinToString(" · ") { it.text }, cut = older && at.top <= lb.top, taps = lines.indices.filter { lines[it].n == r || lines[it] in own }.map { it + 1 })
                 }.filter { it.text.isNotBlank() }
         }
         return out

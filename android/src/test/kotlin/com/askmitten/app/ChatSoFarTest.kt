@@ -36,6 +36,7 @@ class ChatSoFarTest {
         assertEquals(listOf("a", "ok · 18:18", "ok · 18:18", "b", "c"), ChatSoFar.joined(listOf(you("a"), ok, ok, you("b")), listOf(ok, ok, you("b"), you("c")))!!.map { it.text })
         assertEquals(listOf("a", "ok · 18:18", "ok · 18:18", "ok · 18:18", "c"), ChatSoFar.joined(listOf(you("a"), ok, ok, ok), listOf(ok, ok, you("c")))!!.map { it.text })
         assertNull(joined(listOf(them("21:40 · View GIF Pizza")), listOf(them("21:40 · View GIF Wow"))))
+        assertEquals(listOf("ok · 18:18", "hi", "ok · 18:18", "bye", "ok · 18:18"), ChatSoFar.joined(listOf(ok, you("hi"), ok), listOf(ok, you("bye"), ok))!!.map { it.text })
     }
 
     @Test
@@ -47,17 +48,30 @@ class ChatSoFarTest {
         val run = ChatSoFar("app", "Mei Lin", null, listOf(them("bye · 19:48"), photo, photo, them("19:47")))
         run.add(listOf(photo, photo, them("hi · 19:40")), newer = true)
         assertTrue("exactly alike" in run.list(older = true))
+        assertTrue(run.list(older = true), "\n2. Mei Lin (their 2nd newest), " in run.list(older = true) && "\n5. Mei Lin, " in run.list(older = true))
+        val gifs = ChatSoFar("app", "Mei Lin", null, listOf(you("See you · 21:45 · Read"), them("21:40 · View GIF Pizza"), them("21:40")))
+        gifs.add(listOf(them("21:40 · View GIF Pizza"), them("21:40 · View GIF Wow"), them("hey · 21:29")), newer = false)
+        assertFalse("exactly alike" in gifs.list(older = true))
+    }
+
+    @Test
+    fun aFirstScreenThatCantTellWhoWroteLosesNoMessage() {
+        fun unsure(text: String) = Message(Sides.UNSURE, null, text)
+        val now = listOf(them("21:40 · View GIF Wow"), them("21:40 · View GIF Hi"), them("hey · 21:29"))
+        assertEquals(listOf("ok · 21:41", "21:40 · View GIF Pizza", "21:40 · View GIF Wow", "21:40 · View GIF Hi", "hey · 21:29"),
+            ChatSoFar.joined(listOf(unsure("ok · 21:41"), unsure("21:40 · View GIF Pizza"), unsure("21:40 · View GIF Wow")), now)!!.map { it.text })
     }
 
     @Test
     fun theListNamesWhoWroteEachMessageItsDayAndWhereToTap() {
-        val list = ChatSoFar("app", "Mei Lin", null, listOf(Message(Sides.YOU, "Today", "Yes · 午後2:14", taps = listOf(12)), Message(Sides.UNSURE, "Today", "14:10"), them("Is it ready? · 14:02"), them("Photo · 13:59"))).list(older = false)
+        val list = ChatSoFar("app", "Mei Lin", null, listOf(Message(Sides.YOU, "Today", "Yes · 午後2:14", taps = listOf(12)), them("Is it ready? · 14:12", "Today"), them("Photo · 14:10"), Message(Sides.UNSURE, null, "14:02"), them("Hi · 13:59"))).list(older = false)
         assertTrue(list, list.endsWith("""
             |1. you (the newest), Today: “Yes · 午後2:14” [12]
-            |2. who?, Today: “14:10”
-            |3. Mei Lin (their newest), an earlier day: “Is it ready? · 14:02”
-            |4. Mei Lin (their 2nd newest), an earlier day: “Photo · 13:59”
-            |From Mei Lin, newest first: 3, 4.""".trimMargin()))
+            |2. Mei Lin (their newest), Today: “Is it ready? · 14:12”
+            |3. Mei Lin (their 2nd newest), an earlier day: “Photo · 14:10”
+            |4. who?, an earlier day: “14:02”
+            |5. Mei Lin, an earlier day: “Hi · 13:59”
+            |From Mei Lin, newest first: 2, 3, 5.""".trimMargin()))
     }
 
     @Test
