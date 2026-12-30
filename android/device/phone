@@ -168,7 +168,7 @@ phone remember "fact"   remember a lasting fact or preference the user tells you
 phone remember "fact" --replace "old fact"   the same, for a fact that changes one already remembered ("I moved to Pune" for
                         "I live in Mumbai"); the old fact exactly as remembered, so saving swaps it for the new one
 phone wait N            wait N seconds (up to 60), then print the screen
-phone highlight T --say "STEP"   phone wait for a step that is one tap on this screen: a box and STEP point at T (a target as in phone tap)
+phone highlight T --say "STEP"   phone wait for a step that is one tap on this screen: Mitten points at T (a target as in phone tap) and says STEP
                         on top of the app, to show someone where to tap; it goes on by itself once they tap it, and prints
                         continue with the new screen. STEP is a few words, what it looks like but never where it is: "tap the three dots"; T must be on the screen now;
                         a field to type in works too, and goes on once they pause; for a press and hold add --hold, and it goes on once they let go
