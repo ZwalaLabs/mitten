@@ -19,15 +19,11 @@ class ChatSoFar(val pkg: String, val title: String, val run: String?, var messag
         if (messages.all { it.side == Sides.UNSURE }) return ""
         val met = HashMap<String, Int>()
         var dated = false
-        var counted = true
         val rows = messages.withIndex().joinToString("\n") { (i, m) ->
             val nth = met.merge(m.side, 1, Int::plus)!!
-            // Any of theirs missing here, or marked who?, would put the count of the older ones off.
-            if (m.side == Sides.UNSURE || alike && i > 0 && same(messages[i - 1], m)) counted = false
             val mark = when {
                 gap -> ""
                 i == 0 -> " (the newest)"
-                !counted -> ""
                 m.side == Sides.THEM -> " (their ${listOf("", "2nd ", "3rd ").getOrNull(nth - 1) ?: "${nth}th "}newest)"
                 m.side == Sides.YOU && nth == 1 -> " (your newest)"
                 else -> ""
@@ -36,8 +32,11 @@ class ChatSoFar(val pkg: String, val title: String, val run: String?, var messag
             "${i + 1}. ${if (m.side == Sides.THEM) title else m.side}$mark, ${m.day ?: if (dated) "an earlier day" else "on a day the screen doesn't show"}: “${m.text}”${if (m.taps.isEmpty()) "" else " ${m.taps}"}${if (m.cut) " (cut off by the top of the screen: phone swipe down shows the rest)" else ""}"
         }
         val theirs = messages.indices.filter { messages[it].side == Sides.THEM }.joinToString(", ") { "${it + 1}" }.ifEmpty { if (older) "none so far" else "none" }
+        // Replayed, 25 of 40 answers passed this on, 6 of 80 said it without; with no ranks below such a row 8 of 40 gave the right three, 37 of 80 with them.
+        val maybe = messages.indices.filter { messages[it].side == Sides.UNSURE && it < messages.indexOfLast { m -> m.side == Sides.THEM } }.joinToString(", ") { "${it + 1}" }
         return (if (gap) "\nThe list below started again after a gap: messages between it and the one before were not read, so don't put the two together. For the last messages, run phone chat again: it starts from the newest." else "") +
             "\nThe messages read so far, newest first, with who wrote each, its day and, if it is on the screen, the [number] to tap:\n$rows\nFrom $title, newest first: $theirs." +
+            (if (maybe.isEmpty()) "" else " $maybe may be theirs too, as the screen doesn't show who wrote it: say so if you list or count theirs.") +
             (if (alike) "\nSome of these look exactly alike, so there may be more of them than are listed: say so if you list or count them." else "") +
             if (older) "\nOlder messages may be above. If the task needs more than these, from $title or in all, phone swipe down adds them to this list." else ""
     }

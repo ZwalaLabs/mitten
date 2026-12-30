@@ -48,7 +48,6 @@ class ChatSoFarTest {
         val run = ChatSoFar("app", "Mei Lin", null, listOf(them("bye · 19:48"), photo, photo, them("19:47")))
         run.add(listOf(photo, photo, them("hi · 19:40")), newer = true)
         assertTrue("exactly alike" in run.list(older = true))
-        assertTrue(run.list(older = true), "\n2. Mei Lin (their 2nd newest), " in run.list(older = true) && "\n5. Mei Lin, " in run.list(older = true))
         val gifs = ChatSoFar("app", "Mei Lin", null, listOf(you("See you · 21:45 · Read"), them("21:40 · View GIF Pizza"), them("21:40")))
         gifs.add(listOf(them("21:40 · View GIF Pizza"), them("21:40 · View GIF Wow"), them("hey · 21:29")), newer = false)
         assertFalse("exactly alike" in gifs.list(older = true))
@@ -70,8 +69,8 @@ class ChatSoFarTest {
             |2. Mei Lin (their newest), Today: “Is it ready? · 14:12”
             |3. Mei Lin (their 2nd newest), an earlier day: “Photo · 14:10”
             |4. who?, an earlier day: “14:02”
-            |5. Mei Lin, an earlier day: “Hi · 13:59”
-            |From Mei Lin, newest first: 2, 3, 5.""".trimMargin()))
+            |5. Mei Lin (their 3rd newest), an earlier day: “Hi · 13:59”
+            |From Mei Lin, newest first: 2, 3, 5. 4 may be theirs too, as the screen doesn't show who wrote it: say so if you list or count theirs.""".trimMargin()))
     }
 
     @Test
