@@ -2200,8 +2200,8 @@ class MittenService : AccessibilityService() {
         // The same account `phone chat` would open, so a reply in the other one never answers for it.
         val pkg = (if (business) listOf(Gate.WHATSAPP_BUSINESS, Gate.WHATSAPP) else listOf(Gate.WHATSAPP, Gate.WHATSAPP_BUSINESS))
             .firstOrNull { packageManager.getLaunchIntentForPackage(it) != null } ?: return "error: WhatsApp isn't installed on this phone"
-        // A run on its own reads the chat instead, so a saved "tell me if she hasn't replied" works without the access.
-        if (Agent.interactive) notifsOff("to see whether ${c.name.ifBlank { who }} replied", run)?.let { return it }
+        // Without the access Replied.notified sends the run to the one chat the task names; a run on its own goes there unasked.
+        if (Agent.interactive) notifsOff("to see whether ${c.name.ifBlank { who }} replied", run)?.takeIf { it != NOTIFS_OFF }?.let { return it }
         val svc = instance ?: this
         // Nothing seen in front yet counts as WhatsApp open: no window change since Mitten started says otherwise.
         val front = if ((svc.lastApp == null || svc.lastApp == pkg) && getSystemService(android.os.PowerManager::class.java).isInteractive) System.currentTimeMillis()
