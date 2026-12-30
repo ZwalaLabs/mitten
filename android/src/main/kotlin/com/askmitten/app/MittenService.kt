@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Path
+import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
@@ -1430,7 +1431,7 @@ class MittenService : AccessibilityService() {
             state = s
             if (!hold && touchedAt > 0 && turnedAt - touchedAt in 0..LEFT_MAX_MS) done("changed after a touch", Agent.TAPPED)
             val seen = nowAt(n) ?: return null.also { gone = true }
-            val r = Rect(seen).apply { offset(-slid(), 0) }
+            val r = Rect(seen).apply { slid().let { offset(-it.x, -it.y) } }
             // Not every list says it scrolled (a ListView only does when a row comes or goes).
             if (spot?.let { it.left != r.left || it.top != r.top } == true) moved()
             spot = r
@@ -1456,24 +1457,30 @@ class MittenService : AccessibilityService() {
             return read().also { forget() }
         }
 
-        // How far from its place Android says a page is that slides in. Newer ones go on saying so once it has stopped, so what it holds
-        // is pointed at where it comes to rest.
-        private fun slid() = windowRoot(n)?.let { w -> Rect().also { w.getBoundsInScreen(it) } }?.takeIf { it.width() == realMetrics().widthPixels }?.left ?: 0
+        // How far over the screen's edge Android says a page is that slides in or rises. Newer ones go on saying so once it has stopped, of
+        // its window too, so what it holds is pointed at where it comes to rest.
+        private fun slid(): Point {
+            val r = windowRoot(n)?.let { w -> Rect().also { w.getBoundsInScreen(it) } } ?: return Point()
+            val dm = realMetrics()
+            fun over(from: Int, to: Int) = listOf(from, to, 0).sorted()[1]
+            // Never up: an app that makes room for a keyboard by moving up stays there.
+            return Point(over(r.left, r.right - dm.widthPixels), over(r.top, r.bottom - dm.heightPixels).coerceAtLeast(0))
+        }
 
         private fun box(r: Rect) = Keys.Box(r.left, r.top, r.right, r.bottom)
 
         // From bounds alone: the target's own parts, and whatever has words or is a switch in its window or in one of an app's over that.
         private fun around(): Highlight.Around {
-            fun parts(root: AccessibilityNodeInfo?, slid: Int, inked: Boolean = false) = root?.let(::flatten).orEmpty().filter { it.isVisibleToUser }.map { p ->
-                Stand.Part(box(((if (inked) ink(p) else null) ?: Rect().also { p.getBoundsInScreen(it) }).apply { offset(-slid, 0) }), !p.text.isNullOrBlank() || !p.contentDescription.isNullOrBlank(), p.childCount == 0, p.isCheckable)
+            fun parts(root: AccessibilityNodeInfo?, slid: Point, inked: Boolean = false) = root?.let(::flatten).orEmpty().filter { it.isVisibleToUser }.map { p ->
+                Stand.Part(box(((if (inked) ink(p) else null) ?: Rect().also { p.getBoundsInScreen(it) }).apply { offset(-slid.x, -slid.y) }), !p.text.isNullOrBlank() || !p.contentDescription.isNullOrBlank(), p.childCount == 0, p.isCheckable)
             }
             val ws = windows
             val own = ws.firstOrNull { it.id == n.windowId }?.layer ?: Int.MAX_VALUE
             val over = ws.filter { it.layer > own && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.map { it.root }
             val slid = slid()
             val mine = parts(n, slid, inked = true)
-            val at = Rect().also { n.getBoundsInScreen(it) }.apply { offset(-slid, 0) }
-            val rest = (over.flatMap { parts(it, 0) } + parts(windowRoot(n), slid)).filterNot { p -> p.at.run { at.contains(left, top, right, bottom) } }
+            val at = Rect().also { n.getBoundsInScreen(it) }.apply { offset(-slid.x, -slid.y) }
+            val rest = (over.flatMap { parts(it, Point()) } + parts(windowRoot(n), slid)).filterNot { p -> p.at.run { at.contains(left, top, right, bottom) } }
             return Highlight.Around(mine, (mine + rest).filter { it.leaf && (it.words || it.turns) }.map { it.at })
         }
 
