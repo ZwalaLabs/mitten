@@ -5,11 +5,14 @@ import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 
 // Debug only. scripts/ask.sh writes the task to files/debug-task.txt and starts this, which fills the sheet with it and sends
-// it from the sheet's own field, only once that field has focus and holds exactly the task.
+// it from the sheet's own field, only once that field has focus and holds exactly the task. With --ez open true it types the
+// task into the sheet as it stands, which a task about shared text needs.
 class DebugTask : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -22,12 +25,17 @@ class DebugTask : Activity() {
             Log.i(TAG, "debug task $id: no task file; not sent")
             return finish()
         }
+        val open = intent.getBooleanExtra("open", false)
         val app = application
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(a: Activity) {
                 if (a !is AskActivity) return
                 app.unregisterActivityLifecycleCallbacks(this)
                 a.window.decorView.post {
+                    if (open) field(a.window.decorView)?.run {
+                        requestFocus()
+                        setText(task)
+                    }
                     val field = a.currentFocus as? EditText
                     if (field?.text?.toString() == task) {
                         Log.i(TAG, "debug task $id sent")
@@ -42,9 +50,11 @@ class DebugTask : Activity() {
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
             override fun onActivityDestroyed(a: Activity) {}
         })
-        startActivity(AskActivity.open(this, AskActivity.OPEN_FILL, task).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        startActivity((if (open) AskActivity.look(this) else AskActivity.open(this, AskActivity.OPEN_FILL, task)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         finish()
     }
+
+    private fun field(v: View): EditText? = v as? EditText ?: (v as? ViewGroup)?.run { (0 until childCount).firstNotNullOfOrNull { field(getChildAt(it)) } }
 
     private companion object {
         const val TAG = "mitten"
