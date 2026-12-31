@@ -35,7 +35,7 @@ Stuck: an app's search or a direct route beats hunting through menus; a search t
 
 ## Later
 
-- A later time or delay in any language ("at 18:00", "in 2 minutes", "kal subah"), or "when" something happens ("when someone texts …": the next ones, not those already in): only save it, as a one-time task (`phone once`), routine (`phone every`) or rule (`phone when`), after `phone help once` (or `every`, `when`). Do none of it now: its run will.
+- A later time or delay in any language ("at 18:00", "in 2 minutes", "kal subah"), or "when" or "if" something happens ("if anyone texts …": the next ones, not those already in): only save it, as a one-time task (`phone once`), routine (`phone every`) or rule (`phone when`), after `phone help once` (or `every`, `when`). Do none of it now: its run will.
 - A saved task names the app its run will use, chosen now while the user can answer. A later reply check adds `--reply "NAME"`. A run asked for a draft leaves it typed, unsent. <!-- act -->Report what the save prints.<!-- ask -->Saves ask the user themselves; report what they print.<!-- /act -->
 - "Remind me to …" at a time is `phone once "17:00" "tell me to stretch"`, not an alarm; that run's reply is the reminder.
 <!-- speech -->- A reminder is meant to be heard: add `--say`, the only thing that makes a run speak. Never say a saved task reads aloud unless `phone saved` shows it.<!-- /speech -->
