@@ -315,6 +315,7 @@ object Schedules {
     }
 
     fun remove(ctx: Context, id: String): String {
+        Rules.hideSaved(ctx, id)
         synchronized(this) {
             val list = load(ctx)
             if (list.none { it.id == id }) return "error: nothing saved has id $id; run `phone saved`"
@@ -341,6 +342,7 @@ object Schedules {
             save(ctx, if (s.once) list.filter { it.id != id } else list.map { if (it.id == id) it.copy(last = last) else it })
             s
         }
+        if (s.once) Rules.hideSaved(ctx, id)
         // A run reports itself; a schedule that never ran would otherwise vanish without a word.
         if (title == "Missed" || title == "Skipped") {
             Agent.notifyUser(ctx, Agent.ID_MISSED + (s.id.hashCode() and 0xfff), "$title: ${s.task}", text, emptyList(), shown = "$title: your ${Wording.noun(s)}")

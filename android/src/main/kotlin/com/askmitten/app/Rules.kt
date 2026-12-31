@@ -183,6 +183,7 @@ object Rules {
         if (i < 0) return "error: that rule is gone already\n" + SavedTasks.list(ctx)
         save(ctx, load(ctx).mapIndexed { j, it -> if (j == i) it.copy(task = task.trim(), paused = false, say = say, said = said) else it })
         if (r.paused) Agent.cancel(ctx, pausedId(r))
+        Agent.cancel(ctx, savedId(r))
         return "updated rule r${r.id}\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
     }
 
@@ -202,6 +203,7 @@ object Rules {
         save(ctx, load(ctx).filterIndexed { j, _ -> j != i })
         if (r.id > Prefs.lastRuleId(ctx)) Prefs.setLastRuleId(ctx, r.id)
         Prefs.markDeleted(ctx, "rule:${r.task}")
+        Agent.cancel(ctx, savedId(r))
         return "cancelled\n" + SavedTasks.list(ctx)
     }
 
@@ -701,14 +703,19 @@ object Rules {
 
     // A rule, one-time task or routine saved without the slide is shown here, so one the user didn't mean (or a page talked the agent into) is one tap from gone.
     fun savedRule(ctx: Context, r: Rule) = Agent.notifyUser(
-        ctx, ID_SAVED + (origin(r).hashCode() and 0x3F), "Rule saved", "${Wording.spoken(r)}: ${r.task}" + Wording.aloud(r.say),
+        ctx, savedId(r), "Rule saved", "${Wording.spoken(r)}: ${r.task}" + Wording.aloud(r.say),
         listOf("Undo" to broadcast(ctx, ACTION_UNDO_RULE, 100 + (origin(r).hashCode() and 0x3F), origin(r))),
     )
 
     fun savedSchedule(ctx: Context, s: Schedules.Schedule) = Agent.notifyUser(
-        ctx, ID_SAVED + 64 + (s.id.hashCode() and 0x3F), if (s.once) "One-time task saved" else "Routine saved", "${Wording.dated(ctx, s)}: ${s.task}" + Wording.aloud(s.say),
+        ctx, savedId(s.id), if (s.once) "One-time task saved" else "Routine saved", "${Wording.dated(ctx, s)}: ${s.task}" + Wording.aloud(s.say),
         listOf("Undo" to broadcast(ctx, ACTION_UNDO_SCHEDULE, 200 + (s.id.hashCode() and 0x3F), s.id)),
     )
+
+    private fun savedId(r: Rule) = ID_SAVED + (origin(r).hashCode() and 0x3F)
+    private fun savedId(schedule: String) = ID_SAVED + 64 + (schedule.hashCode() and 0x3F)
+
+    fun hideSaved(ctx: Context, schedule: String) = Agent.cancel(ctx, savedId(schedule))
 
     private fun broadcast(ctx: Context, action: String, code: Int, arg: String?): PendingIntent = PendingIntent.getBroadcast(
         ctx, 3000 + code, Intent(ctx, RuleReceiver::class.java).setAction(action).putExtra("arg", arg),
@@ -737,7 +744,6 @@ object Rules {
                 }
                 ACTION_UNDO_SCHEDULE -> {
                     if (arg != null) Schedules.remove(ctx, arg)
-                    Agent.cancel(ctx, ID_SAVED + 64 + ((arg ?: "").hashCode() and 0x3F))
                     Agent.onChange?.invoke()
                 }
             }
