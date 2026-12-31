@@ -2707,14 +2707,25 @@ class MittenService : AccessibilityService() {
         val n = Regex("r(\\d{1,6})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
         if (n != null) {
             val r = Rules.load(this).firstOrNull { it.id == n } ?: return missing
-            return cancelHold("rule", "${Wording.spoken(r)}: ${r.task}", run) ?: Rules.remove(this, r)
+            return cancelHold("rule", "${Wording.spoken(r)}: ${r.task}", run, ", runs when such a notification arrives, at no set time") ?: Rules.remove(this, r)
         }
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
-        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}", run, if (s.note) ", the note about the user's clients" else "") ?: Schedules.remove(this, id)
+        // Two parts of the day where people differ on the name.
+        val part = when (Schedules.parse(s.spec)?.time?.hour) {
+            null -> "at a set time"
+            4, 5 -> "at night or early in the morning"
+            in 6..11 -> "in the morning"
+            in 12..15 -> "in the afternoon"
+            16, 17 -> "in the afternoon or evening"
+            18, 19 -> "in the evening"
+            in 20..22 -> "in the evening or at night"
+            else -> "at night"
+        }
+        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}", run, (if (s.note) ", the note about the user's clients" else "") + ", runs $part") ?: Schedules.remove(this, id)
     }
 
     // Why this one stays, or null to cancel it. about: what its own words leave out, for the check alone.
-    private fun cancelHold(noun: String, what: String, run: Int, about: String = ""): String? {
+    private fun cancelHold(noun: String, what: String, run: Int, about: String): String? {
         if (Prefs.askFirst(this)) return Agent.ask(this, "Delete this $noun? $what", 180, run, kind = "delete").let { if (it == "approved") null else "${AgentLoop.DECLINE} deleting it ($it)" }
         if (Agent.cancelsAnother(this, "$noun, $what$about")) return "not cancelled: the user asked for a different one, and this is \"$what\". Unless another one in `phone saved` is it, say that there is none and name what is saved."
         return if (Agent.halted()) STOPPED else null
