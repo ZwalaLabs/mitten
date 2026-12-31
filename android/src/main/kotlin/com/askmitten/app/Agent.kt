@@ -641,17 +641,18 @@ object Agent {
     }
 
     // Asked to cancel a reminder that isn't saved, the agent cancelled the one that is in 4 of 23 runs, whatever the list told it.
-    // Asked this way round, the check held 96 of 96 such cancels and let 122 of 128 others through; asked whether the user meant a
-    // different one, 39 of 48 and 58 of 72. No answer in time lets the cancel through.
+    // Without the time, "cancel the evening routine" took the note at 8:30; without "clearly", a Hindi "kal", tomorrow or yesterday, was
+    // held every time. No answer in time lets the cancel through.
     fun cancelsAnother(ctx: Context, saved: String): Boolean {
         val words = userWords + picks
         return await(java.util.concurrent.FutureTask {
             Endpoint.yes(ctx, listOf(
                 "A user talks to a phone assistant about something it saved for them. You see their words and one saved item.\n" +
-                    "Could the item be the one they mean? Go by meaning: they may use other words or another language, and only the subject counts, " +
-                    "not what they want done with it (cancel, stop, move, change, or say it is done).\n" +
+                    "Could the item be the one they mean? Go by meaning: they may use other words or another language. What the item is about, " +
+                    "whom it is about and when it runs count. What they want done with it (cancel, stop, move, change, or say it is done) doesn't, nor does " +
+                    "a new time they want for it.\n" +
                     "Answer yes when it fits, or when they don't say which one (\"cancel that\", \"never mind\", \"all my reminders\").\n" +
-                    "Answer no when they name something this item isn't about.\n" +
+                    "Answer no only when they name a subject, person or time that clearly isn't this item's; a word that can be read either way fits.\n" +
                     "Answer with yes or no.",
                 "The user's words: ${Changes.quoted(words)}\nThe saved item: ${Changes.quoted(saved)}",
             ), source, "cancel check")

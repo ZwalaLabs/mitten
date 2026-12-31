@@ -2710,7 +2710,8 @@ class MittenService : AccessibilityService() {
             return cancelHold("rule", "${Wording.spoken(r)}: ${r.task}", run) ?: Rules.remove(this, r)
         }
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
-        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}", run, if (s.note) ", the note about the user's clients" else "") ?: Schedules.remove(this, id)
+        val part = when (Schedules.parse(s.spec)?.time?.hour) { null -> "at a set time"; in 5..11 -> "in the morning"; in 12..16 -> "in the afternoon"; in 17..20 -> "in the evening"; else -> "at night" }
+        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}", run, (if (s.note) ", the note about the user's clients" else "") + ", runs $part") ?: Schedules.remove(this, id)
     }
 
     // Why this one stays, or null to cancel it. about: what its own words leave out, for the check alone.
