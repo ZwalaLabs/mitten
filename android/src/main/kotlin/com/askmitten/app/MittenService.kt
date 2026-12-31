@@ -2705,12 +2705,17 @@ class MittenService : AccessibilityService() {
         val n = Regex("r(\\d{1,6})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
         if (n != null) {
             val r = Rules.load(this).firstOrNull { it.id == n } ?: return missing
-            if (Prefs.askFirst(this)) Agent.ask(this, "Delete this rule? ${Wording.spoken(r)}: ${r.task}", 180, run, kind = "delete").let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
-            return Rules.remove(this, r)
+            return cancelHold("rule", "${Wording.spoken(r)}: ${r.task}", run) ?: Rules.remove(this, r)
         }
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
-        if (Prefs.askFirst(this)) Agent.ask(this, "Delete this ${Wording.noun(s)}? ${Wording.spoken(this, s)}: ${s.task}", 180, run, kind = "delete").let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
-        return Schedules.remove(this, id)
+        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}", run) ?: Schedules.remove(this, id)
+    }
+
+    // Why this one stays, or null to cancel it.
+    private fun cancelHold(noun: String, what: String, run: Int): String? {
+        if (Prefs.askFirst(this)) return Agent.ask(this, "Delete this $noun? $what", 180, run, kind = "delete").let { if (it == "approved") null else "${AgentLoop.DECLINE} deleting it ($it)" }
+        if (Agent.cancelsAnother(this, "$noun, $what")) return "not cancelled: the user asked for a different one, and this is \"$what\". Unless another one in `phone saved` is it, say that there is none and name what is saved."
+        return if (Agent.halted()) STOPPED else null
     }
 
     private fun remember(raw: String, replace: String?, run: Int): String {

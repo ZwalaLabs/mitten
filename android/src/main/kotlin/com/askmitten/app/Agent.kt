@@ -640,6 +640,22 @@ object Agent {
         return null
     }
 
+    // Asked to cancel a reminder that isn't saved, the agent cancelled the one that is in 4 of 23 runs, whatever the list told it.
+    // No answer in time lets the cancel through, as does a request that names nothing ("cancel that one").
+    fun cancelsAnother(ctx: Context, saved: String): Boolean {
+        val words = userWords
+        return await(java.util.concurrent.FutureTask {
+            Endpoint.yes(ctx, listOf(
+                "A phone assistant is about to cancel one thing it saved for its user. Say whether the user asked for a different one.\n" +
+                    "Answer yes only when their words name another subject, person or time, so that this can't be the one they mean.\n" +
+                    "Answer no when it fits their words in meaning, in any wording or language; when they point at it without naming it " +
+                    "(\"that one\", \"never mind\", \"all of them\"); or when they want it moved, changed or replaced.\n" +
+                    "Answer with yes or no.",
+                "The user's words: ${Changes.quoted(words)}\nAbout to cancel: ${Changes.quoted(saved)}",
+            ), source, "cancel check")
+        }, "mitten-cancel") == true
+    }
+
     // Whether the user's words, added ones too, ask for a message to go out and to whom, judged once per wording for `phone reply`.
     @Volatile
     private var replyJudge: Pair<String, java.util.concurrent.FutureTask<Sends.Reply?>>? = null
