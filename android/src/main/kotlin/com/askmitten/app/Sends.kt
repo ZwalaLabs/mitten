@@ -47,17 +47,19 @@ object Sends {
     const val RECIPIENT_READ_MS = 8_000
 
     // Who the user's words ask a message to go to, so a send goes straight through only in that person's chat.
-    fun replying(task: String) = listOf(
+    // followUp: a task handed the last one, which "him" or a bare name may point into.
+    fun replying(task: String, followUp: Boolean = false) = listOf(
         "You read a task the user just gave a phone assistant. Answer on one line with the person or group the user wants messaged, " +
             "spelled as in the task, without words like \"my\" or \"the\"; never someone the message only talks about. If it goes to more than one, " +
             "write them all. Write $SELF if the message is for the user themself (me, myself). Write - if the task names no one or sends no message. " +
-            "If it says who only as him, her, them or the like, write ? and that word. Examples:\n" +
+            (if (followUp) "If it says who only as him, her, them or the like, write ? and that word. " else "") + "Examples:\n" +
             "reply to Dave: yes to Thursday => Dave\ntell Tomás I'm on the bus => Tomás\nsend myself a note: dentist at 3 => $SELF\n" +
             "reply to Amara: Tomás says the shop is shut => Amara\nKenji says he's stuck in traffic, tell Priya => Priya\n" +
             "tell Mei I'll text Dave later => Mei\nreply to my mum: I'm going to Dave's place => mum\n" +
             "respóndele a Lucía: ya salgo => Lucía\npriya ko bolo main aa rahi hoon => priya\n" +
             "text the Book Club group that I'm in => Book Club\nreply to priya ji: i'm coming => priya\n" +
-            "tell Kenji I'm late and tell Priya to start without me => Kenji, Priya\nreply that the shop is closed => -\ntell him I'm late => ? him\nsend that to them too => ? them\nMei Lin => Mei Lin\nwhat's the weather => -",
+            "tell Kenji I'm late and tell Priya to start without me => Kenji, Priya\nreply that the shop is closed => -\n" +
+            (if (followUp) "tell him I'm late => ? him\nsend that to them too => ? them\nMei Lin => Mei Lin\n" else "") + "what's the weather => -",
         "Task: $task\n\nAnswer:",
     )
 
@@ -67,6 +69,7 @@ object Sends {
     // vague: the words say who only as "him" or "them".
     class Reply(val to: String?, val vague: Boolean = false) {
         val self get() = to.equals(SELF, ignoreCase = true)
+        val named get() = to.takeUnless { vague }
     }
 
     fun self(who: String) = who.equals(SELF, ignoreCase = true)
@@ -99,6 +102,6 @@ object Sends {
         "another way and don't ask. Finish the rest of the task, then tell the user what the draft says, and what is missing from it or that it's ready to send"
 
     // A name runs to a few words; an answer cut off at the cap counts as no answer.
-    fun replyTo(ctx: Context, task: String, source: RunSource) =
-        check(ctx) { reply(Endpoint.said(ctx, replying(task), maxTokens = 24, source = source, whole = true)) }
+    fun replyTo(ctx: Context, task: String, source: RunSource, followUp: Boolean = false) =
+        check(ctx) { reply(Endpoint.said(ctx, replying(task, followUp), maxTokens = 24, source = source, whole = true)) }
 }

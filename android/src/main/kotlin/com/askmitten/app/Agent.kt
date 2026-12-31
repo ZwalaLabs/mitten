@@ -648,7 +648,8 @@ object Agent {
     fun judgeReply(ctx: Context) {
         val words = userWords
         if (!running || replyJudge?.first == words) return
-        val f = java.util.concurrent.FutureTask<Sends.Reply?> { Sends.replyTo(ctx, words, source) }
+        val followUp = last != null
+        val f = java.util.concurrent.FutureTask<Sends.Reply?> { Sends.replyTo(ctx, words, source, followUp) }
         replyJudge = words to f
         kotlin.concurrent.thread(name = "mitten-reply-judge", isDaemon = true) { f.run() }
     }
@@ -671,7 +672,7 @@ object Agent {
 
     // Who the user's words name, without waiting: the judge's answer if it is in, else the carried draft's.
     private fun askedFor(): String? =
-        replyJudge?.second?.takeIf { it.isDone }?.let { runCatching { it.get() }.getOrNull() }?.to ?: draft?.forWho
+        replyJudge?.second?.takeIf { it.isDone }?.let { runCatching { it.get() }.getOrNull() }?.named ?: draft?.forWho
 
     // Who a send in this run must go to: the judge's reading of the user's words, or for a yes to a carried draft, who that
     // draft was for. Null when the words name no one; a failed check is Unknown.
@@ -692,7 +693,7 @@ object Agent {
             return v?.to?.let { Recipient.Named(it) } ?: if (v == null) Recipient.Unknown else Recipient.Nobody
         }
         val v = replyVerdict(ctx)
-        v?.to?.takeUnless { v.vague && last != null }?.let { return Recipient.Named(it) }
+        v?.named?.let { return Recipient.Named(it) }
         draft?.forWho?.let { return Recipient.Named(it) }
         return if (v == null || Sends.unsure(last != null, askedIn, chat)) Recipient.Unknown else Recipient.Nobody
     }
