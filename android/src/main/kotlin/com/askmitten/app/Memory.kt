@@ -232,10 +232,10 @@ object Memory {
     }
 
     private val date = Regex("(?<!\\d)\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{2,4}(?!\\d)|(?<!\\d)\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}(?!\\d)")
-    // Each currency in use by its code or sign, plus the short forms neither Java nor Unicode has. Codes that are also words are out: "TRY 4821" may be a login code.
+    // Each currency in use by its code or sign, plus, in any case, the short forms neither Java nor Unicode has and the codes people type small. Codes that are also words are out: "TRY 4821" may be a login code.
     private val money = (Locale.getISOCountries().mapNotNull { runCatching { Currency.getInstance(Locale("", it)).currencyCode }.getOrNull() }.toSet() -
         setOf("ALL", "BAM", "BOB", "COP", "CUP", "GEL", "MAD", "MOP", "PEN", "RON", "RUB", "SOS", "TOP", "TRY"))
-        .joinToString("|", "(?:\\p{Sc}|(?<![A-Za-z])(?:", "|(?i:rs|kshs?|dhs?|z[łl]))\\.?)")
+        .joinToString("|", "(?:\\p{Sc}|(?<![A-Za-z])(?:", "|(?i:rs|inr|usd|eur|gbp|aed|sgd|kshs?|dhs?|z[łl]))\\.?)")
     // In "OTP 482913 EUR 50" and "50 EUR 482913" the currency is the 50's, so one between two numbers counts only for a number it touches.
     private val moneyBefore = Regex("(?:$money|(?<!\\d\\s?)$money\\s+)$")
     private val moneyAfter = Regex("^\\s?$money(?![A-Za-z]|[^\\p{L}\\d]{0,3}\\d)")

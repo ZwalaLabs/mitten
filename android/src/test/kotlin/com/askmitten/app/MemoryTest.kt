@@ -73,7 +73,7 @@ class MemoryTest {
         for (t in listOf(
             "You received KSh 2500 from Hiro. Never share your PIN", "Kshs. 2500 received. Never share your PIN", "KES 2500 received. Never share your PIN",
             "MXN 18500 recibido. No compartas tu código", "₦50000 sent to Binti. Never share your OTP", "Otrzymano 1500 zł od Hiro. Kod PIN jest tajny",
-            "1500 zl. PIN", "1500 PLN received. Never share your PIN", "Dhs 2500 paid. Never share your PIN", "Rs.2500 paid. Never share your PIN", "KES 250 000 paid. Never share your PIN",
+            "1500 zl. PIN", "1500 PLN received. Never share your PIN", "Dhs 2500 paid. Never share your PIN", "Rs.2500 paid. Never share your PIN", "KES 250 000 paid. Never share your PIN", "inr 2500 paid. Never share your PIN",
         )) {
             hides(t)
             assertEquals(t, Memory.maskCodes(t))
