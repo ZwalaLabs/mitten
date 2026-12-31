@@ -797,6 +797,7 @@ class Case:
         # clients.json as it was before a case put its own people there.
         self.clients = []
         self.calendars = False
+        self.private = False
         self.zone = None
 
     def say(self, *a):
@@ -933,6 +934,11 @@ class Case:
                 end = f"duration:s:P{seconds}S" if any(b.startswith("rrule:") for b in binds) else f"dtend:l:{start + seconds * 1000}"
                 insert("events", f"calendar_id:i:{cid.group(1)}", f"dtstart:l:{start}", end, f"eventTimezone:s:{z}", f"allDay:i:{int('at' not in e)}",
                        *([f"title:s:{e['title']}"] if "title" in e else []), *([f"eventLocation:s:{e['place']}"] if "place" in e else []), *binds)
+
+    def set_private(self, pkgs):
+        """Puts exactly these packages on "apps i stay out of", through the debug build's receiver."""
+        self.private = True
+        self.d.sh(f"am broadcast -n {PKG}/com.askmitten.app.DebugPrivate --es pkgs '{','.join(pkgs)}'")
 
     def set_zone(self, zone):
         d = self.d
@@ -1098,6 +1104,8 @@ class Case:
             steps.append((key, functools.partial(self.restore_setting, ns, key, v)))
         if self.clients:
             steps.append(("clients", self.restore_clients))
+        if self.private:
+            steps.append(("private apps", lambda: self.set_private([])))
         if self.calendars:
             steps.append(("calendars", lambda: self.set_calendar([])))
         # Cases grant these in their setup; every other case runs as a phone that never allowed them.
@@ -1329,6 +1337,8 @@ class Case:
             self.set_clients(s["clients"])
         elif "calendar" in s:
             self.set_calendar(s["calendar"])
+        elif "private" in s:
+            self.set_private(s["private"])
         elif "timezone" in s:
             self.zone = self.zone or d.sh("getprop persist.sys.timezone").strip()
             self.set_zone(s["timezone"])
