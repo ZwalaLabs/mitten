@@ -393,6 +393,7 @@ class MittenService : AccessibilityService() {
         private const val LISTENER_MS = 10_000L
         private const val NOTIFS_OFF = "error: notification access is off for Mitten, so you can't see what came in. Don't look for it elsewhere (the shade, the user's " +
             "apps or chats) and don't ask again: say that you couldn't look, and that the switch is \"read notifications\" in Mitten's settings"
+        private const val NOTIFS_LATE = "error: notification access is on, but Android hasn't handed over the notifications yet; run `phone wait 5`, then try once more. If that fails too, say that you couldn't look yet, and to ask again in a minute"
         private const val JUST_ON = "notification access only came on now, so your reply must say that it covers only what was still in the shade."
         private const val MAX_TURN = 160
         private const val OWN_SCREEN = "Mitten's own screen is showing; use phone home or phone open to continue."
@@ -1110,7 +1111,7 @@ class MittenService : AccessibilityService() {
         // After a no the ending is the user's choice, not a failure, as in the in-app loop.
         "/fail" -> { Agent.done(this, p["text"].orEmpty().trim().ifEmpty { "I couldn't do it." }, run, failed = !Agent.declined); "ok" }
         "/done" -> { Agent.done(this, p["text"].orEmpty(), p["run"]?.toIntOrNull(), failed = (p["exit"]?.toIntOrNull() ?: 0) !in setOf(0, 124, 143)); "ok" }
-        "/notifs" -> notifs(p.int("n").takeIf { it > 0 } ?: 15, run)
+        "/notifs" -> notifs(p.int("n").takeIf { it > 0 } ?: 30, run)
         // rules, schedules and unschedule are the old verbs, kept working for prompts written before saved and cancel.
         "/saved", "/rules", "/schedules" -> SavedTasks.list(this)
         "/cancel" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
@@ -2201,7 +2202,7 @@ class MittenService : AccessibilityService() {
         val pkg = (if (business) listOf(Gate.WHATSAPP_BUSINESS, Gate.WHATSAPP) else listOf(Gate.WHATSAPP, Gate.WHATSAPP_BUSINESS))
             .firstOrNull { packageManager.getLaunchIntentForPackage(it) != null } ?: return "error: WhatsApp isn't installed on this phone"
         // Without the access Replied.notified sends the run to the one chat the task names; a run on its own goes there unasked.
-        if (Agent.interactive) notifsOff("to see whether ${c.name.ifBlank { who }} replied", run)?.takeIf { it != NOTIFS_OFF }?.let { return it }
+        if (Agent.interactive) notifsOff("to see whether ${c.name.ifBlank { who }} replied", run)?.takeIf { it != NOTIFS_OFF && it != NOTIFS_LATE }?.let { return it }
         val svc = instance ?: this
         // Nothing seen in front yet counts as WhatsApp open: no window change since Mitten started says otherwise.
         val front = if ((svc.lastApp == null || svc.lastApp == pkg) && getSystemService(android.os.PowerManager::class.java).isInteractive) System.currentTimeMillis()
@@ -2823,7 +2824,7 @@ class MittenService : AccessibilityService() {
         // Clear task: Android would otherwise bring back a Settings task left on another app's page, whatever the extra names.
         if (runCatching { startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) }.isFailure) return null
         Log.i("mitten", "handing notification access to the user")
-        return Agent.yourTurn(this, "$why, turn on notification access for ${Wording.APP}, or tap Continue to go on without it", NOTIF_ACCESS_S, run) { readsNotifications() }
+        return Agent.yourTurn(this, "turn on ${Wording.APP} here $why, or tap Continue to go on without it", NOTIF_ACCESS_S, run) { readsNotifications() }
     }
 
     // Why this run can't read notifications, or null once it can.
@@ -2845,7 +2846,7 @@ class MittenService : AccessibilityService() {
         // Android connects the listener a moment after the switch is turned on, and after Mitten itself starts.
         val until = SystemClock.elapsedRealtime() + LISTENER_MS
         while (!NotifReader.connected && !Agent.halted() && SystemClock.elapsedRealtime() < until) Thread.sleep(POLL_MS)
-        return if (NotifReader.connected) null else "error: notification access is on, but Android hasn't handed over the notifications yet; run `phone wait 5`, then try once more. If that fails too, say that you couldn't look yet, and to ask again in a minute"
+        return if (NotifReader.connected) null else NOTIFS_LATE
     }
 
     private fun notifs(n: Int, run: Int): String {

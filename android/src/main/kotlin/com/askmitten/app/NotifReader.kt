@@ -144,7 +144,7 @@ class NotifReader : NotificationListenerService() {
             if (hidden) "$app|hidden|$`when`" else "$app|$title|${text.take(300)}"
 
         fun line(time: String, app: String, title: String, text: String, placeholder: String?): String =
-            if (redacted(title, text, app, placeholder)) "$time $app | $HIDDEN" else "$time $app | ${title.take(300)} | ${text.take(300)}"
+            if (redacted(title, text, app, placeholder)) "$time $app | $HIDDEN" else "$time $app | ${title.take(300)} | ${text.take(300)}${if (text.length > 300) "… (cut)" else ""}"
 
         // A run nobody started just now reads notifications nobody is watching it read, so its numbers of 4 or more digits are masked
         // and a line Android hid, or whose recovered words name a code, is left out.
@@ -155,7 +155,7 @@ class NotifReader : NotificationListenerService() {
             val head = if (all) "Everything still in the notification shade, newest first; dismissed ones are gone:"
                 else "The newest $limit of ${recent.size} notifications in the shade; phone notifs ${recent.size} lists them all:"
             // Without this and the brief's word on it, the agent went on to phone replied, the calendar or a chat in 6 of 11 runs.
-            val end = if (all && !reveal) "\nThat is all that came in. If the task only asks what came in or was missed, this is final: answer from it now, with no other command." else ""
+            val end = if (all && !reveal) "\nThat is the whole list. If the task only asks what came in or was missed, this is final: answer from it now, with no other command, and say in a few words that it covers what is still in the shade." else ""
             // By when the news happened, not arrival: Messages re-posts every conversation, so arrival order puts an old text first.
             "$head\n" + recent.values.reversed().sortedByDescending { it.at }.take(limit).joinToString("\n") {
                 // Android's own hint sends the reader to the shade, which such a run must not open for a code.
