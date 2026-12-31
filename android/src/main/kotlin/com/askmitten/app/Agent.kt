@@ -1411,8 +1411,9 @@ object Agent {
         callTapAt = 0L
         callOn = false
         tappedAt = 0L
-        seenCodes.clear()
-        toldCodes.clear()
+        // The last task's draft may be carried into this run, so a calendar code in it stays out of what is kept of this one too.
+        toldCodes.retainAll { code -> lastDraft?.let { Memory.holds(it.text, code) } == true }
+        seenCodes.keys.retainAll(toldCodes)
         sent.clear()
         wrote.clear()
         sends = 0
