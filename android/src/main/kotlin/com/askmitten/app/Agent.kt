@@ -640,6 +640,27 @@ object Agent {
         return null
     }
 
+    // Asked to cancel a reminder that isn't saved, the agent cancelled the one that is in 4 of 23 runs, whatever the list told it.
+    // Without the time, "cancel the evening routine" took the note at 8:30; without the two meanings, a Hindi "kal" was held every time;
+    // without the date, "Monday" passed for tomorrow. No answer in time lets the cancel through.
+    fun cancelsAnother(ctx: Context, saved: String): Boolean {
+        val words = userWords + picks
+        return await(java.util.concurrent.FutureTask {
+            Endpoint.yes(ctx, listOf(
+                "A user talks to a phone assistant about something it saved for them. You see their words and one saved item.\n" +
+                    "Could the item be the one they mean? Go by meaning: they may use other words or another language. What the item is about, " +
+                    "whom it is about and when it runs count. What they want done with it (cancel, stop, move, change, or say it is done) doesn't, nor does " +
+                    "a new time they want for it.\n" +
+                    "Answer yes when it fits, or when they don't say which one (\"cancel that\", \"never mind\", \"all my reminders\").\n" +
+                    "Answer no when they name a subject, person or time that isn't this item's. A word with two meanings, such as one for both " +
+                    "yesterday and tomorrow, fits if either does.\n" +
+                    "Answer with yes or no.",
+                "Today is ${java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", java.util.Locale.ENGLISH))}.\n" +
+                    "The user's words: ${Changes.quoted(words)}\nThe saved item: ${Changes.quoted(saved)}",
+            ), source, "cancel check")
+        }, "mitten-cancel") == false
+    }
+
     // Whether the user's words, added ones too, ask for a message to go out and to whom, judged once per wording for `phone reply`.
     @Volatile
     private var replyJudge: Pair<String, java.util.concurrent.FutureTask<Sends.Reply?>>? = null
