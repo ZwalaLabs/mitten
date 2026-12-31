@@ -422,7 +422,7 @@ class MittenService : AccessibilityService() {
     // While the sheet's opening read runs, what a screen read would tell the run (links seen, someone else's words) waits here
     // for the run it is handed to.
     private var snapping: MutableList<() -> Unit>? = null
-    private class Under(val pkg: String?, val text: String?, val chat: String?, val effects: List<() -> Unit>, val at: Long = SystemClock.elapsedRealtime())
+    private class Under(val pkg: String?, val text: String, val chat: String?, val effects: List<() -> Unit>, val at: Long = SystemClock.elapsedRealtime())
     @Volatile private var under: Under? = null
     // The same read while that sheet stays up: a follow-up typed under its answer can't read the app beneath again.
     @Volatile private var behind: Under? = null
@@ -472,9 +472,14 @@ class MittenService : AccessibilityService() {
     private fun snapUnder() = synchronized(nodes) {
         if (Agent.running) return@synchronized
         val t0 = SystemClock.elapsedRealtime()
-        // The chat alone first: the read below can outlast the sheet's wait, and with the sheet up the app beneath can't be read.
-        val open = topApp()?.let { a -> a.packageName?.toString()?.takeIf { Gate.messagingApp(it, smsApp()) }?.let { placeOf(a, it) } }
-        under = open?.let { Under(it.substringBefore('\u0000'), null, it, emptyList()) }
+        // The chat's name alone first: the read below can outlast the sheet's wait, and with the sheet up the app beneath can't be read.
+        val app = topApp()
+        val open = app?.packageName?.toString()?.takeIf { Gate.messagingApp(it, smsApp()) }?.let { p ->
+            placeOf(app, p)?.also {
+                val name = clip(sendTo(app, p).joinToString(", "), MAX_CALLEE)
+                under = Under(p, "app: $p | open at \u201c$name\u201d; the rest was read too late, phone screen prints it", it, listOf { Agent.readThirdParty() })
+            }
+        }
         val effects = ArrayList<() -> Unit>()
         snapping = effects
         val text = try { screen() } finally { snapping = null }
@@ -495,7 +500,7 @@ class MittenService : AccessibilityService() {
         if (!Agent.running || Agent.shared || SystemClock.elapsedRealtime() - u.at > UNDER_MS) return null
         u.effects.forEach { it() }
         u.chat?.let(Agent::askedIn)
-        u.text?.let { Agent.sawCodes(it, notifs = false) }
+        Agent.sawCodes(u.text, notifs = false)
         return u.text
     }
 
