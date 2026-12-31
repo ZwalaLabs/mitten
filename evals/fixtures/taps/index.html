@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- Each press is logged as a request for /added with its name, so a second press shows. "Show delivery days" does nothing, "Show stock" answers after 1 second, the heart only changes colour, and "Place order" shows nothing for 4 seconds. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Baker's Depot · bakers' flour (test shop)</title>
+<style>body{font:18px sans-serif;margin:16px}button,input{font-size:18px;padding:10px 14px;margin:6px 0}#heart{color:#999;font-size:28px}#heart.on{color:#d22}[role=tab]{display:inline-block;padding:10px}</style></head>
+<body>
+<div role="tablist"><span role="tab" aria-selected="true" tabindex="0" onclick="tab(this,'Bakers\' flour, 25 kg')">Flour</span><span role="tab" aria-selected="false" tabindex="0" onclick="tab(this,'Sugar, sold out')">Sugar</span></div>
+<h1 id="name">Bakers' flour, 25 kg</h1>
+<button id="heart" aria-label="Add to favourites" onclick="press('heart');this.classList.toggle('on')">&#9829;</button>
+<p>KSh 3,100 a bag, cash on delivery to Aisha's Kitchen, Ngong Road, Nairobi</p>
+<p><button onclick="press('days')">Show delivery days</button></p>
+<p><button onclick="press('stock');setTimeout(()=>document.getElementById('stock').textContent='12 bags left',1000)">Show stock</button> <span id="stock"></span></p>
+<p><label><input type="checkbox"> Leave it with the guard</label></p>
+<p><input id="driver" aria-label="Note for the driver"></p>
+<p><button onclick="press('order');setTimeout(()=>{document.body.innerHTML='<h1>Order placed</h1><p>1 bag of bakers\' flour, KSh 3,100, cash on delivery.</p>'},4000)">Place order</button></p>
+<script>function press(n){fetch('/added?'+n)}
+function tab(t,name){for(const o of t.parentNode.children)o.setAttribute('aria-selected',o===t);document.getElementById('name').textContent=name}</script>
+</body></html>
