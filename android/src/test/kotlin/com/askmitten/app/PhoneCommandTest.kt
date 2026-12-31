@@ -19,12 +19,16 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/open", listOf("app" to "Clock")), route("phone open Clock"))
         assertEquals(Call.Route("/screen", emptyList()), route("phone screen"))
         assertEquals(Call.Route("/swipe", listOf("dir" to "up")), route("phone swipe up"))
+        assertEquals(Call.Route("/scroll", listOf("sel" to "About phone")), route("phone scroll to \"About phone\""))
+        assertEquals(Call.Route("/scroll", listOf("sel" to "About phone")), route("phone scroll to About phone"))
+        assertEquals(Call.Route("/scroll", listOf("sel" to "15")), route("phone scroll to 15"))
+        assertEquals(Call.Route("/scroll", listOf("sel" to "")), route("phone scroll down"))
         assertEquals(Call.Route("/key", listOf("k" to "back")), route("phone back"))
         assertEquals(Call.Route("/key", listOf("k" to "notifications")), route("phone notifications"))
         assertEquals(Call.Route("/key", listOf("k" to "enter")), route("phone key enter"))
         assertEquals(Call.Route("/tapxy", listOf("x" to "360", "y" to "1100")), route("phone tapxy 360 1100"))
         assertEquals(Call.Route("/type", listOf("sel" to "7", "text" to "5551234")), route("phone type 7 \"5551234\""))
-        assertEquals(Call.Route("/notifs", listOf("n" to "15")), route("phone notifs"))
+        assertEquals(Call.Route("/notifs", listOf("n" to "30")), route("phone notifs"))
     }
 
     @Test

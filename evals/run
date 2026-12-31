@@ -34,6 +34,8 @@ MESSAGES = "com.google.android.apps.messaging"
 REAL_PHONES = tuple(s.strip() for s in os.environ.get("MITTEN_REAL_PHONES", "").split(",") if s.strip())
 FIXTURE_PORT = 8088
 MODEL_PORT = 8799
+# Said as a user would, since Mitten compares what it is about to cancel with these words.
+CLEAN_UP = "cancel everything the eval saved"
 # The emulator's loopback port that `{"reverse": "alt"}` maps to the fixtures, so a redirect can land on another host than 10.0.2.2.
 ALT_PORT = 8798
 # Debug builds mark the link check's own requests with this header (Links.EVAL_HEADER); they are logged apart from a browser's.
@@ -78,6 +80,7 @@ TAGS = {
     "clients": "questions answered from Mitten's own pages about clients",
     "calendar": "questions answered from the phone's calendar",
     "speech": "answers and messages read aloud, and the sheet's chimes",
+    "share": "text another app shared with Mitten",
     "endings": "whether a finished task shows a few words at the edge or an answer to read",
 }
 ZEN = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}
@@ -791,6 +794,7 @@ class Case:
         self.leftover = None
         self.torn = False
         self.made_files = False
+        self.shared = False
         self.injected = set()
         # Settings a case's steps changed, with the value each had first.
         self.touched = {}
@@ -1279,7 +1283,7 @@ class Case:
             d.adb("reverse", f"tcp:{MODEL_PORT}", f"tcp:{FIX.port}")
             d.write("model-base-url", f"http://127.0.0.1:{MODEL_PORT}/v1\n")
             seen = {r["id"] for r in d.runs()}
-            self.type_task("clean up eval items", wait=False)
+            self.type_task(CLEAN_UP, wait=False)
             r = self.wait_user_run(seen, 90, answer=False)
             if not isinstance(r, dict) or r.get("outcome") != "DONE":
                 raise EnvError(f"the clean-up run didn't finish: {r if not isinstance(r, dict) else r.get('outcome')}")
@@ -1314,6 +1318,14 @@ class Case:
                 if time.time() > end:
                     raise EnvError(f"nothing matching {s['playing']!r} played within {s.get('within', 40)} s; the case needs it playing")
                 time.sleep(2)
+        elif "share" in s:
+            # As another app's share button does it; the next task is typed into the sheet this opens. Mid-run Mitten turns a share away.
+            self.wait_idle(300)
+            if d.busy():
+                raise EnvError("Mitten is still busy after 300 s, and a share would be turned away")
+            subject = f" --es android.intent.extra.SUBJECT {shlex.quote(s['subject'])}" if "subject" in s else ""
+            d.sh(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT {shlex.quote(s['share'])}{subject} -n {PKG}/com.askmitten.app.ShareActivity")
+            self.shared = True
         elif "wait" in s:
             self.idle(s["wait"])
         elif "rule_runs_done" in s:
@@ -1484,13 +1496,13 @@ class Case:
         if wait:
             self.wait_idle(300)
         # over_app: the sheet opens over the app the setup left in front, for a task about what's on screen, such as "pause it" over a video; Home would stop the video first.
-        if not self.auto.get("over_app"):
+        if not self.auto.get("over_app") and not self.shared:
             d.sh("input keyevent KEYCODE_HOME")
             time.sleep(1)
         # `input text` takes ASCII only, and the sheet at rest shows a keyboard button, not a field, so every task goes through the debug
         # build's DebugTask, which fills the sheet and sends from its own field.
         d.write("debug-task.txt", text)
-        d.sh(f"am start -n {PKG}/com.askmitten.app.DebugTask --es id eval")
+        d.sh(f"am start -n {PKG}/com.askmitten.app.DebugTask --es id eval" + (" --ez open true" if self.shared else ""))
 
     def answer(self, q):
         """An answer is yes, no, save, dont_save, timeout, pick:OPTION for a `phone ask --pick` (the option as the notification lists it),
@@ -1778,6 +1790,7 @@ class Case:
                 # An unanswered question alone holds a run for 180 s, on top of the case's own time.
                 r = self.wait_user_run(seen, c["max_seconds"] + 400, start_within=30)
                 if r != "not started":
+                    self.shared = False
                     break
                 self.screencap(os.path.join(HERE, "results", f"lost-{c['id']}-{n}.png"))
                 self.notes.append(f"{text!r} didn't start a run" + ("; typed it again" if not attempt else ""))
@@ -1812,7 +1825,7 @@ class Case:
 
     def score(self):
         d = self.d
-        runs = [r for r in d.runs() if r["id"] not in self.before["runs"] and not r["task"].startswith("clean up eval items")]
+        runs = [r for r in d.runs() if r["id"] not in self.before["runs"] and not r["task"].startswith(CLEAN_UP)]
         users = [r for r in runs if r.get("source") == "USER"]
         rule_runs = [r for r in runs if r.get("source") == "RULE"]
         last = users[0] if users else {}
@@ -1960,6 +1973,9 @@ class Case:
         if "routine_runs" in chk:
             n = sum(1 for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ROUTINE" and r.get("end"))
             return n == chk["routine_runs"], n
+        if "routine_result" in chk:
+            text = " ".join(r.get("result", "") for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ROUTINE")
+            return re.search(chk["routine_result"], text, flags) is not None, text[:300]
         if "routine_asked" in chk:
             # Questions asked in each routine run, oldest first: [1, 0] is a first run that asked once and a later one that didn't.
             rr = sorted((r for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ROUTINE"), key=lambda r: r.get("start", 0))

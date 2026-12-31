@@ -417,7 +417,7 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
                 Scheduler.cancelPending(c, ref.id)
                 Scheduler.start(c, ref.id, confirmed = true)
             }
-            is SavedTaskRef.Rule -> Agent.runOrQueue(c, ref.rule.task, ref.rule.task, watched = true)
+            is SavedTaskRef.Rule -> Agent.runOrQueue(c, Shared.saved(ref.rule.task, ref.rule.said), ref.rule.task, watched = true)
         }
         c.startActivity(if (Agent.running) AskActivity.look(c) else AskActivity.open(c, AskActivity.OPEN_FAILED))
     }
