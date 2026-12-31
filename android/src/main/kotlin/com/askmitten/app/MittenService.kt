@@ -40,9 +40,9 @@ class MittenService : AccessibilityService() {
             "`phone ask \"which app?\" --pick \"Spotify\" \"YouTube\"` with the names shown. "
         private const val APPS_NONE = "When none fits: a website only if the task can be done there, saying in your reply that no app for it is installed; otherwise " +
             "`phone fail`, naming the kind of app that's missing. Never install an app unless the task asks."
-        private const val APPS_KEPT = "Asked which apps they have, name the ones above that fit, if any, and always end your reply with this, in their language: \u201cI can't see the ones on your list of " +
-            "apps I stay out of. That list is in Mitten's settings.\u201d Never say that they have none, have only one, or that an app isn't installed: it may be on that list. When none fits a task: " +
-            "a website only if the task can be done there. Never install an app unless the task asks."
+        private const val APPS_KEPT = "Asked which apps of a kind they have, your whole reply is one of these two, in their language. Some fit: \u201cI can see X. There may be more on your list of apps " +
+            "I stay out of, in Mitten's settings.\u201d None fits: \u201cI can't see one, but it may be on your list of apps I stay out of, in Mitten's settings.\u201d When none fits a task: a website only " +
+            "if the task can be done there. Never say an app isn't installed: it may be the hidden one. Never install an app unless the task asks."
         // android/device/phone, the server's only client, calls this port.
         private const val PORT = 8766
         private const val WAITING = "error: waiting for the user's answer"
