@@ -183,7 +183,8 @@ object Rules {
         if (i < 0) return "error: that rule is gone already\n" + SavedTasks.list(ctx)
         save(ctx, load(ctx).mapIndexed { j, it -> if (j == i) it.copy(task = task.trim(), paused = false, say = say, said = said) else it })
         if (r.paused) Agent.cancel(ctx, pausedId(r))
-        Agent.cancel(ctx, savedId(r))
+        // The notice's Undo finds the rule by its task, so it only stops working when that changes.
+        if (task.trim() != r.task) Agent.cancel(ctx, savedId(r))
         return "updated rule r${r.id}\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
     }
 
