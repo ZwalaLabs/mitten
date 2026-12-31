@@ -29,7 +29,7 @@ object PhoneCommand {
     // Questions Mitten words itself: `phone ask call "NAME"`, `phone ask join "MEETING"`, `phone ask delete "WHAT"`, `phone ask send`, `phone ask change`.
     private val KIND_ASKS = setOf("call", "join", "delete", "send", "change")
     private val VERBS = setOf(
-        "screen", "apps", "brief", "ping", "client", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "back", "home", "recents",
+        "screen", "apps", "brief", "ping", "client", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "scroll", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "replied", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
         "remember", "search", "look", "people", "calendar", "done", "fail", "wait", "highlight", "help", "plan",
         // Old verbs, kept working but no longer taught.
@@ -137,6 +137,7 @@ object PhoneCommand {
             "longpress" -> if (n >= 3) route("/longpress", "x" to arg(2), "y" to arg(3)) else route("/longpress", "sel" to arg(2))
             "type" -> if (n >= 3) route("/type", "sel" to arg(2), "text" to rest(3)) else route("/type", "text" to arg(2))
             "swipe" -> route("/swipe", "dir" to arg(2))
+            "scroll" -> route("/scroll", "sel" to if (arg(2) == "to") rest(3) else "")
             "back", "home", "recents", "notifications", "quicksettings" -> route("/key", "k" to verb)
             "key" -> route("/key", "k" to arg(2))
             "open" -> if (arg(2) == "--fresh") route("/open", "app" to rest(3), "fresh" to "1") else route("/open", "app" to rest(2))
@@ -154,7 +155,7 @@ object PhoneCommand {
                 val a = if (i < 0) args else args.take(i) + args.drop(i + 2)
                 Call.Route("/replied", listOf("app" to a.getOrElse(1) { "" }, "who" to a.drop(2).joinToString(" ")) + if (i < 0) emptyList() else listOf("since" to args.getOrNull(i + 1).orEmpty()))
             }
-            "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
+            "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "30" })
             "reply" -> route("/reply", "to" to arg(2), "text" to rest(3))
             "ask" -> if (n == 2 && (arg(2) == "send" || arg(2) == "change")) route("/ask", "kind" to arg(2), "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3))
                 else args.indexOf(PICK).let { i -> if (i < 0) route("/ask", "q" to rest(2)) else Call.Route("/ask", listOf("q" to args.subList(1, i).joinToString(" ")) + args.drop(i + 1).map { "pick" to it }.ifEmpty { listOf("pick" to "") }) }
@@ -301,8 +302,8 @@ phone dark [on|off]     whether the dark theme is on; with a word it switches it
                         Android doesn't let an app switch it
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
-                        tap T, longpress T, type [T] "text", swipe DIR, back, home,
-                        recents, notifications, quicksettings, key enter|search|send|done|tab,
+                        tap T, longpress T, type [T] "text", swipe DIR, scroll to "text",
+                        back, home, recents, notifications, quicksettings, key enter|search|send|done|tab,
                         open [--fresh] NAME, wait SECONDS, expect "text", expect "label" ON|OFF,
                         highlight "label" --say "STEP" (waits for the user's own tap there, however long)
                         each step waits up to 3 s for an exact label; stops at the first miss
@@ -310,6 +311,7 @@ phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument
                         plan the whole path with the labels apps usually show and end with expect;
                         add wait steps only for something slow, such as a page loading
 phone swipe up|down|left|right
+phone scroll to "text"  scrolls down, then back up, until the text shows, and prints that screen; says so when the list hasn't got it
 phone back | home | recents | notifications | quicksettings
 phone key enter|search|send|done   press the focused field's keyboard action (submit a search, send, finish);
                         if it says it saw no change or can't tell whether the app acted, check the screen
@@ -368,7 +370,7 @@ phone look "question"   only when phone screen shows too little (a game, map, dr
                         look at a screenshot answers the question, such as phone look "where is the Start button?",
                         and when you ask where one thing is, prints a ready phone tapxy line in screen pixels for it
                         (numbers in its words are not pixels: never tap them); check the screen after tapping
-phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
+phone notifs [N]        the N most recent notifications, SMS too, newest first (default 30); prefer it to the shade
 phone reply "NAME" "text"   send text to NAME's chat through their message notification, without opening the app,
                         when the task message offers it; NAME as the user wrote it; only in a task the user started
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
