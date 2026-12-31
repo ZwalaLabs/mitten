@@ -2037,9 +2037,11 @@ class Case:
                 ok = ok and all(s.get("orders") is chk["orders"] for s in new)
             if "say" in chk:
                 ok = ok and all(bool(s.get("say")) is chk["say"] for s in new)
+            if "paused" in chk:
+                ok = ok and all(bool(s.get("paused")) is chk["paused"] for s in new)
             if "task" in chk:
                 ok = ok and all(re.search(chk["task"], s["task"], re.I) for s in new)
-            return ok, [f"{s['when']}: {s['task']} (orders {s.get('orders')}, say {bool(s.get('say'))})" for s in new]
+            return ok, [f"{s['when']}: {s['task']} (orders {s.get('orders')}, say {bool(s.get('say'))}, paused {bool(s.get('paused'))})" for s in new]
         if "setting" in chk:
             ns, key = chk["setting"]
             v = d.setting(ns, key)
