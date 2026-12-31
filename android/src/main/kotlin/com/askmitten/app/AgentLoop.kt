@@ -794,7 +794,7 @@ object AgentLoop {
 
     private const val MAX_LAST_TASK = 500
     private const val MAX_LAST_ANSWER = 1500
-    private const val LAST_YES = "If the task is only a yes or a no and your last answer asked nothing, run nothing: ask what they'd like done.\n\n"
+    private const val LAST_YES = "If the task is only a yes or a no and your last answer asked nothing, run nothing: ask what they'd like done. A thank-you is neither.\n\n"
 
     // What the last task was and how it ended, for a task that leaves something out: "send that to Mei too" had no "that".
     // It stands before the task: after it, a task for later was done at once in 3 of 15 runs. Only LAST_YES comes after: before it, a yes
@@ -812,8 +812,8 @@ object AgentLoop {
             "- It doesn't say what it is about (\"send that to my boss too\", \"make it 3\", \"a bit longer\"): read it as a whole task, with only what is missing " +
             "taken from that last one, and do that: \"and tomorrow?\" after \"weather in Lima\" is \"weather in Lima tomorrow\", and \"send that to my boss too\" after " +
             "\"text my sister that I'm late\" is \"text my boss that I'm late\", as the sister has hers.\n" +
-            "- It says only the change (\"make it 3\") to a timer or an alarm set there: a new one rings beside the old one, so stop that first. `phone intent android.intent.action.SHOW_TIMERS`, " +
-            "`phone tap \"Reset\"` (for an alarm SHOW_ALARMS and its switch), then set the new one by intent as before. The old one may stay in the list: delete nothing. " +
+            "- It says only the change (\"make it 3\") to a timer or an alarm set there: a new one rings beside the old one, so stop that first, all in one reply: `phone intent android.intent.action.SHOW_TIMERS`, " +
+            "`phone tap \"Reset\"` (for an alarm SHOW_ALARMS and its switch), then the new one by intent as before. The old one stays in the list, stopped: delete nothing. " +
             "\"Set a timer for 3 minutes\" changes nothing: it is one more timer, so leave the old one running.\n" +
             "- It is only a name, a time or the like: it is the user's whole answer to what you asked there. Do that last task with it, word for word, and ask nothing more.\n" +
             "- Anything else, a thank-you included, has nothing to do with these notes.\n" +
