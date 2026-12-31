@@ -32,11 +32,10 @@ class PrivateAppsScreen(app: MittenActivity) : PageScreen(app) {
     private var rows = emptyList<Pair<String, View>>()
 
     init {
-        title("apps i stay out of", "turn one on, and i won't open it, look at it or read its notifications.")
+        title("apps i stay out of", "turn one on, and i won't open it, or read its screen or notifications. i may still see it in places apps share, like the notification shade.")
         body.addView(field, lp { topMargin = c.dp(Space.s16) })
         body.addView(list, lp { topMargin = c.dp(Space.s16) })
         body.addView(none)
-        body.addView(c.note("i may still see what they show in other places, like the notification shade, a widget, another app or a website."))
     }
 
     // Off the main thread, as each app's name and icon is read from its own package.
