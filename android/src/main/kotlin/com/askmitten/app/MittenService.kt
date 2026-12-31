@@ -2664,7 +2664,7 @@ class MittenService : AccessibilityService() {
     private val conditionTold = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     // Saved, a message goes out to whoever the task names, so a follow-up that names no one itself is asked about first, as its own send is.
-    private fun messagesUnnamed(task: String) = Agent.last != null && Agent.recipient(this) == Agent.Recipient.Unknown &&
+    private fun messagesUnnamed(task: String) = Agent.leans && Agent.recipient(this) == Agent.Recipient.Unknown &&
         Sends.replyTo(this, task, RunSource.USER, followUp = true).let { r ->
             r == null || r.vague || !r.self && r.to?.split(", ")?.any { !Contacts.named(it, listOf(Agent.userWords)) } == true
         }
@@ -3772,7 +3772,7 @@ class MittenService : AccessibilityService() {
     // model looked again, once tapping WhatsApp's "Forward image"; send-once is about words, so it isn't checked.
     private fun wordless(n: AccessibilityNodeInfo, root: AccessibilityNodeInfo?, pkg: String?): String? {
         if (root == null || !n.isEnabled || !Gate.sendButton(sendLabels(n), n.viewIdResourceName)) return null
-        if (Agent.last != null && Agent.recipient(this, placeOf(root, pkg)) == Agent.Recipient.Unknown) recipientCheck("", root, pkg)?.let { return it }
+        if (Agent.leans && Agent.recipient(this, placeOf(root, pkg)) == Agent.Recipient.Unknown) recipientCheck("", root, pkg)?.let { return it }
         sendChat = sendTo(root, pkg).joinToString(", ")
         return Gate.sendKey(pkg, chatOf(root, pkg), "")
     }
@@ -3928,7 +3928,7 @@ class MittenService : AccessibilityService() {
         }
         if (Agent.halted()) return STOPPED
         // A follow-up that names no one is asked about in a chat with no name too.
-        if (titles.isEmpty() && (who.isNotEmpty() || Agent.last == null)) {
+        if (titles.isEmpty() && (who.isNotEmpty() || !Agent.leans)) {
             if (Agent.watched || !Agent.unattended()) return null
             Log.i("mitten", "refused a send nobody watched in a chat with no name on screen")
             return "error: not sent: this screen shows no chat name, so I can't tell who it would go to, and nobody is here to ask. Open the person's own chat, " +

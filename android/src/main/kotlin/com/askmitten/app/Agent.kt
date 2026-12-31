@@ -695,8 +695,11 @@ object Agent {
         val v = replyVerdict(ctx)
         v?.named?.let { return Recipient.Named(it) }
         draft?.forWho?.let { return Recipient.Named(it) }
-        return if (v == null || Sends.unsure(last != null, askedIn, chat)) Recipient.Unknown else Recipient.Nobody
+        return if (v == null || Sends.unsure(leans, askedIn, chat)) Recipient.Unknown else Recipient.Nobody
     }
+
+    // Whether this run was handed words that may say who a message is for: the last task, or a draft made with one.
+    val leans get() = last != null || draft?.leans == true
 
     // The app and chat that was open when the user asked, as "app\u0000Gate.chatKey".
     @Volatile
@@ -794,7 +797,11 @@ object Agent {
 
     // A message a task the user started left typed and unsent, so the next task they start can answer it. In memory, the last one only.
     // forWho: who the user's words asked the message for, as the reply judge read them, so a yes can't send it into someone else's chat.
-    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null, val untraced: Boolean = AgentLoop.untraced())
+    // leans: made by a follow-up that named no one, in a chat other than the one it was asked from.
+    class Draft(
+        val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null, val untraced: Boolean = AgentLoop.untraced(),
+        val leans: Boolean = false,
+    )
 
     private const val DRAFT_MS = 10 * 60_000L
 
@@ -1517,7 +1524,10 @@ object Agent {
             stopped -> null
             // A failed run keeps no half-made draft.
             failed -> null
-            else -> typedDraft?.takeIf { !AgentLoop.saysSent(text) }?.let { Draft(it.text, it.pkg, it.chat, it.who, forWho = it.forWho ?: askedFor()) }
+            else -> typedDraft?.takeIf { !AgentLoop.saysSent(text) }?.let {
+                val forWho = it.forWho ?: askedFor()
+                Draft(it.text, it.pkg, it.chat, it.who, forWho = forWho, leans = forWho == null && Sends.unsure(leans, askedIn, "${it.pkg}\u0000${it.chat}"))
+            }
         }
         typedDraft = null
         draft = null
