@@ -2215,8 +2215,10 @@ class MittenService : AccessibilityService() {
         return Replied.notified(this, c.name.ifBlank { who }, since, setOf(pkg), appName(pkg), maxOf(NotifReader.since, watchedSince, NotifReader.gap), front, chat, !Agent.interactive)
     }
 
-    private fun notNamed(who: String) = "error: not looked up: \"$who\" isn't a name in the user's words. Use the name as the user gave it, or a number " +
-        "they wrote; if the person comes from a screen or a message, ask the user"
+    private fun notNamed(who: String) = "error: not looked up: \"$who\" isn't a name in the user's words. " +
+        if (Agent.leans) "The note on the last task doesn't count, for any command that takes a name. To message them, ask nothing yourself: open the app, tap their chat and send there, " +
+            "and Mitten asks the user. For anything else, ask the user"
+        else "Use the name as the user gave it, or a number they wrote; if the person comes from a screen or a message, ask the user"
 
     // `phone call` dials through Android's own call route, so there is no dialler screen or call button to find.
     private fun placeCall(p: Map<String, String>, run: Int): String {
