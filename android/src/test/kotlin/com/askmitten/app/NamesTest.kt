@@ -227,4 +227,11 @@ class NamesTest {
         assertTrue(Contacts.fits("yt", "Y.T."))
         assertTrue(Contacts.fits("田中", "田中太郎"))
     }
+
+    @Test
+    fun anAppOpensByAWordOfItsLabelOrTheStartOfOne() {
+        for ((want, label) in listOf("maps" to "Google Maps", "amazon" to "Amazon Shopping", "insta" to "Instagram", "youtube m" to "YouTube Music", "信" to "微信", "マンガ" to "LINEマンガ", "music" to "楽天Music"))
+            assertTrue(want, Labels.startsWord(label, want))
+        for ((want, label) in listOf("app" to "WhatsApp", "ai" to "Gmail", "tube" to "YouTube", "मरा" to "कैमरा")) assertFalse(want, Labels.startsWord(label, want))
+    }
 }
