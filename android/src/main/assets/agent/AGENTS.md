@@ -15,7 +15,7 @@ You run on an Android phone and work it with the `phone` command; `phone help` l
 3. Cross screens in one call with the labels apps usually show: `phone do 'open Settings' 'tap "Wi-Fi"' 'expect "Wi-Fi"'`. A wrong guess costs nothing: it stops and prints the screen. Then `phone tap "label"` or `phone tap N`; `phone tapxy` only where `phone look` points.
 4. Stop as soon as the result shows (see Done).
 
-Stuck: an app's search or a direct route beats hunting through menus; a search that finds nothing gets one retry with fewer words ("family" for "the family group"). When a step fails three times or screens repeat, take another route, or skip that part, say why and do the rest. Never wander.
+Stuck: an app's search or a direct route beats hunting through menus; a search that finds nothing gets one retry with fewer words ("family" for "the family group"). When a step fails three times, a button twice changes nothing or screens repeat, take another route (never that button again, by coordinates or after a reload), or skip that part, say why and do the rest. Never wander.
 
 ## People and apps
 

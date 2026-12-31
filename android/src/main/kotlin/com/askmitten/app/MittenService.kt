@@ -279,7 +279,7 @@ class MittenService : AccessibilityService() {
         private const val SAME = "; the screen reads the same as before. It may still be loading, or show the change only as a colour or a picture. " +
             "Run phone wait 2, then ask phone look whether it worked. If it did nothing, don't do it again: take another route, or tell the user"
         private const val SAME_AGAIN = "; the screen reads the same as before, now %d times after tapping this. " +
-            "Stop tapping it, in phone do, by coordinates or after a reload too: take another route now, or finish and tell the user what it didn't do"
+            "Don't tap it again, by coordinates, in phone do or after a reload either: finish now and tell the user what it didn't do, unless another page or app can do it"
         private const val SAME_ONCE = "; the screen reads the same as before, but it may well have gone through. Don't tap it again, even if nothing changes: "
         // Android sends the app a cancel in place of the finger's lift, so a click never happens, but an app that acts on the touch itself may have.
         private const val CUT = "error: not done: Android cut the touch short, as it does when the user touches the screen. Run phone screen before you go on"
