@@ -315,7 +315,7 @@ phone key enter|search|send|done   press the focused field's keyboard action (su
                         if it says it saw no change or can't tell whether the app acted, check the screen
                         before pressing anything again, so nothing is sent twice
 phone key tab           move to the next text field on the screen
-phone open NAME         open an app by name or part of it, or by package; run phone apps when it fails
+phone open NAME         open an app by name or a word in it, or by package; run phone apps when it fails
 phone open --fresh NAME open it on its first screen, not where it was left (a chat app's chat list)
 phone apps              list every app on the phone; ★ marks the ones Mitten has notes on, with the command that prints them
 phone skill NAME        read Mitten's notes on an app, by card name, app name or package
