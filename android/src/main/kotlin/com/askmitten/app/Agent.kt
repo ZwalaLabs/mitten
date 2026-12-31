@@ -843,7 +843,7 @@ object Agent {
     // One-time codes this run read in a notification or on the screen, each with the words its reply shows in their place.
     private val seenCodes = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    // Codes from the user's calendar that their own task asked for: the answer they see and hear holds them, and nothing kept does.
+    // Codes from the user's calendar that their own task asked for: the answer they see holds them, and nothing kept does.
     private val toldCodes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     fun tellCodes(codes: List<String>, on: String) {
@@ -1020,6 +1020,10 @@ object Agent {
     // The rule or schedule behind this run was saved to read its answer aloud.
     @Volatile
     private var aloud = false
+
+    // The user spoke this task or words added to it, so a code their answer shows may be said aloud too.
+    @Volatile
+    var heard = false
 
     // This run started by waking a dark phone, so nobody may be there to hear it.
     @Volatile
@@ -1352,6 +1356,7 @@ object Agent {
         this.interactive = interactive
         this.watched = watched
         aloud = readsAloud(ctx, origin)
+        heard = false
         val alone = !interactive && !watched && (origin?.startsWith(Rules.ORIGIN) == true || origin?.startsWith(Scheduler.ORIGIN) == true)
         woken = (origin != null && wokeAt.remove(origin)?.let { SystemClock.elapsedRealtime() - it < WOKEN_MS } == true) || (alone && litByUs)
         if (interactive || watched) {
@@ -1561,7 +1566,8 @@ object Agent {
             else Speaker.quiet(ctx, asked, alone, woken)
         // Asked to hear it, so read in full: a rule or schedule saved to read aloud, or the user's own `phone done --say`.
         val whole = aloud || (say && interactive)
-        Log.i("mitten", "answer of run $runId (${source.name.lowercase()}): " + (quiet?.let { "not spoken, $it" } ?: if (whole) "spoken, all of it" else "spoken"))
+        val words = if (whole || heard) result else filed
+        Log.i("mitten", "answer of run $runId (${source.name.lowercase()}): " + (quiet?.let { "not spoken, $it" } ?: ((if (whole) "spoken, all of it" else "spoken") + if (words != result) ", its code hidden" else "")))
         // The sheet rises with the answer; a chime tells someone who can't read it how the task ended.
         val chime = if (watched && outcome != RunOutcome.STOPPED && !callOn && !pending) Chimes.play(ctx, if (resultOk) Chimes.Chime.DONE else Chimes.Chime.FAILED) else 0L
         val keep = quiet == Speaker.WOKE && aloud
@@ -1586,7 +1592,7 @@ object Agent {
             heldAloud += Kept(o, result, now, nid)
             Log.i("mitten", "answer of run $runId kept to read at the next unlock")
         }
-        if (quiet == null) Speaker.say(ctx, result, whole, lead = chime, after = keptAloud) {
+        if (quiet == null) Speaker.say(ctx, words, whole, lead = chime, after = keptAloud) {
             unhush(ctx)
             next(ctx)
             Rules.ended(ctx, null)
