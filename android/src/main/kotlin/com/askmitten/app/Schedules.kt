@@ -45,6 +45,8 @@ object Schedules {
         val orders: Boolean? = null,
         // The task a yes to this routine's deletes was given for (deleteKey): later runs may delete one item at a time without one.
         val deleteOk: String? = null,
+        // What the user said when this was saved from text they shared: the task itself is then not their words (Shared.saved).
+        val said: String? = null,
     ) {
         // A one-time task, which the user sees apart from a routine; the spec is the only place that says which.
         val once get() = parse(spec) is When.Once
@@ -182,6 +184,7 @@ object Schedules {
                     if (o.has("sends")) o.optBoolean("sends") else null,
                     if (o.has("orders")) o.optBoolean("orders") else null,
                     o.optString("deleteOk").ifEmpty { null },
+                    o.optString("said").ifEmpty { null },
                 )
             }
         }.getOrElse { emptyList() }
@@ -202,7 +205,8 @@ object Schedules {
                     .apply { s.orderOk?.let { put("orderOk", it) } }
                     .apply { s.sends?.let { put("sends", it) } }
                     .apply { s.orders?.let { put("orders", it) } }
-                    .apply { s.deleteOk?.let { put("deleteOk", it) } },
+                    .apply { s.deleteOk?.let { put("deleteOk", it) } }
+                    .apply { s.said?.let { put("said", it) } },
             )
         }
         val f = file(ctx)
@@ -282,10 +286,10 @@ object Schedules {
     fun describe(s: Schedule) = parse(s.spec)?.let(::sentence) ?: s.spec
 
     // Scheduler.plan is always called after this object's lock is released: the scheduler holds its own lock while it reads schedules.
-    fun add(ctx: Context, plan: Plan, task: String, say: Boolean = false, orders: Boolean? = null): String {
+    fun add(ctx: Context, plan: Plan, task: String, say: Boolean = false, orders: Boolean? = null, said: String? = null): String {
         val s = synchronized(this) {
             if (!plan.first.isAfter(now())) return "error: that time passed while waiting for the user; ask again with a later time"
-            Schedule(UUID.randomUUID().toString().take(6), plan.spec, task.trim(), anchor = plan.anchor?.toString(), handled = now().toString(), say = say, orders = orders)
+            Schedule(UUID.randomUUID().toString().take(6), plan.spec, task.trim(), anchor = plan.anchor?.toString(), handled = now().toString(), say = say, orders = orders, said = said)
                 .also { save(ctx, load(ctx) + it) }
         }
         Scheduler.plan(ctx)

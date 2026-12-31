@@ -256,7 +256,8 @@ object AgentLoop {
 
     private fun loop(ctx: Context, r: Run) {
         val ep = Endpoint.load(ctx)
-        val instant = startInstant(ctx, r)
+        // An instant pick reads the whole prompt and acts at once, which shared text must never bring about.
+        val instant = if (Agent.shared) null else startInstant(ctx, r)
         val t0 = SystemClock.elapsedRealtime()
         // Started first, so the reply judge runs while the rest of the prompt is built.
         val offer = runCatching { NotifReply.offer(ctx, Agent.task) }.getOrNull()
