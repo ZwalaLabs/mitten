@@ -1480,11 +1480,20 @@ class Case:
 
     # ---------- driving the sheet ----------
 
-    def type_task(self, text, wait=True):
+    def type_task(self, text, wait=True, reply=False):
         d = self.d
         # Words typed while a run is going join that run (#132), so wait for Mitten to be idle first.
         if wait:
             self.wait_idle(300)
+        # in_sheet: typed by hand into the answer sheet still up, since DebugTask's own window would end what that sheet read of the app beneath.
+        if reply:
+            h = int(re.search(r"x(\d+)", d.sh("wm size")).group(1))
+            time.sleep(3)
+            d.sh(f"input tap {int(952 * self.scale)} {h - int(210 * self.scale)}")
+            time.sleep(2)
+            d.sh("input text " + shlex.quote(text.replace(" ", "%s")))
+            d.sh("input keyevent KEYCODE_ENTER")
+            return
         # over_app: the sheet opens over the app the setup left in front, for a task about what's on screen, such as "pause it" over a video; Home would stop the video first.
         if not self.auto.get("over_app"):
             d.sh("input keyevent KEYCODE_HOME")
@@ -1774,9 +1783,11 @@ class Case:
             if isinstance(script[0], list):
                 self.wait_idle(300)
                 FIX.plan = script[min(n, len(script)) - 1]
+                # null in a script's place leaves that turn to the real model.
+                FIX.scripted = FIX.plan is not None
             for attempt in range(2):
                 seen = {r["id"] for r in self.d.runs()}
-                self.type_task(text)
+                self.type_task(text, reply=n > 1 and bool(self.auto.get("in_sheet")))
                 # An unanswered question alone holds a run for 180 s, on top of the case's own time.
                 r = self.wait_user_run(seen, c["max_seconds"] + 400, start_within=30)
                 if r != "not started":
@@ -2073,6 +2084,13 @@ class Case:
             hits = [urllib.parse.unquote_plus(p) for p in (FIX.full if FIX else [])]
             n = sum(1 for p in hits if re.search(chk["request"], p, flags))
             return n == chk.get("count", 1), hits[-5:]
+        if "timers" in chk:
+            # Clock's one notification offers Pause while a single timer runs, and "Reset all timers" for more; it shows none while Clock is in front.
+            d.sh("input keyevent KEYCODE_HOME")
+            time.sleep(3)
+            b = next((b for b in d.notifications().split("NotificationRecord(")[1:] if "pkg=com.google.android.deskclock" in b and "channel=Timers" in b), "")
+            n = 0 if not b else 1 if '] "Pause"' in b else 2
+            return n == chk["timers"], n
         if "next_alarm" in chk:
             v = d.next_alarm()
             return re.search(chk["next_alarm"], v) is not None, v
