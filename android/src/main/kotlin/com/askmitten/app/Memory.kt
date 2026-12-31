@@ -179,12 +179,13 @@ object Memory {
     const val CODE_HIDDEN = "(code hidden: the user didn't ask for it)"
 
     // Code-shaped values out, the rest kept: card numbers, 4 to 8 digit groups, and code-like words after "code:" or "password is".
-    fun maskCodes(text: String): String {
-        val t = card.replace(maskGiven(text, CODE_HIDDEN), CODE_HIDDEN)
+    // asked: codes that stay in, as bare digits.
+    fun maskCodes(text: String, asked: List<String> = emptyList()): String {
+        val t = card.replace(maskGiven(text, CODE_HIDDEN, asked), CODE_HIDDEN)
         val dates = date.findAll(t).map { it.range }.toList()
         return number.replace(t) { m ->
             val r = m.range
-            if (dates.any { r.first >= it.first && r.last <= it.last } || amount(t, r)) m.value else CODE_HIDDEN
+            if (dates.any { r.first >= it.first && r.last <= it.last } || amount(t, r) || m.value.filter { it.isDigit() } in asked) m.value else CODE_HIDDEN
         }
     }
 
@@ -212,17 +213,25 @@ object Memory {
         }.map { r -> line.substring(r).filter { it.isDigit() } }.filter { it.length >= 4 }.toList()
     }
 
-    // Each code wherever it appears whole, spaced, dashed or glued to a word, so "604217", "604 217" and "OTP604217" all go.
-    // One pass, so a mask's own words are never masked again.
+    // Each code wherever it appears whole, spaced, dashed or glued to a word, so "604217", "604 217" and "OTP604217" all go, and in
+    // any script's digits, as an answer in Arabic may write them. One pass, so a mask's own words are never masked again.
     fun maskSeen(text: String, codes: Map<String, String>): String {
         if (codes.isEmpty()) return text
-        val any = Regex("(?<!\\d)(?:" + codes.keys.sortedByDescending { it.length }.joinToString("|") { it.toList().joinToString("[ -]?") } + ")(?!\\d)")
-        return any.replace(text) { m -> codes[m.value.filter { it.isDigit() }] ?: m.value }
+        fun plain(s: String) = s.map { if (it.isDigit()) '0' + it.digitToInt() else it }.joinToString("")
+        val said = codes.mapKeys { plain(it.key) }
+        val any = Regex("(?<!\\d)(?:" + said.keys.sortedByDescending { it.length }.joinToString("|") { it.toList().joinToString("[ -]?") } + ")(?!\\d)")
+        val out = StringBuilder()
+        var at = 0
+        for (m in any.findAll(plain(text))) {
+            out.append(text, at, m.range.first).append(said[m.value.filter { it.isDigit() }])
+            at = m.range.last + 1
+        }
+        return out.append(text, at, text.length).toString()
     }
 
-    private fun maskGiven(text: String, with: String) = given.replace(text) { m ->
+    private fun maskGiven(text: String, with: String, asked: List<String> = emptyList()) = given.replace(text) { m ->
         val g = m.groups[1] ?: m.groups[2]
-        if (g == null || !codeLike(g.value)) m.value
+        if (g == null || !codeLike(g.value) || g.value.none { it.isLetter() } && g.value.filter { it.isDigit() } in asked) m.value
         else {
             val tail = g.value.length - g.value.trimEnd('.', ',', '!', '?', ';', ':', ')', '"', '\'').length
             m.value.substring(0, g.range.first - m.range.first) + with + m.value.substring(g.range.last + 1 - tail - m.range.first)
@@ -253,11 +262,13 @@ object Memory {
 
     fun hideLinks(text: String) = link.replace(text) { if (tokenLink(it.value)) "(link hidden)" else it.value }
 
+    const val SECRET = "error: that looks like a password, code or card number; never save those"
+
     // Why a text can't be kept, or null when it can. Expects cleaned text.
     fun refuse(text: String): String? = when {
         text.isEmpty() -> "error: say what to remember"
         text.length > MAX_TEXT -> "error: keep it under $MAX_TEXT characters"
-        secret(text) -> "error: that looks like a password, code or card number; never save those"
+        secret(text) -> SECRET
         else -> null
     }
 

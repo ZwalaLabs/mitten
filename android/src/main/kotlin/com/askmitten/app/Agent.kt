@@ -843,6 +843,18 @@ object Agent {
     // One-time codes this run read in a notification or on the screen, each with the words its reply shows in their place.
     private val seenCodes = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    // Codes from the user's calendar that their own task asked for: the answer they see and hear holds them, and nothing kept does.
+    private val toldCodes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun tellCodes(codes: List<String>, on: String) {
+        if (running) for (code in codes) {
+            seenCodes.putIfAbsent(code, "(hidden: it's in your calendar$on)")
+            toldCodes += code
+        }
+    }
+
+    fun holdsTold(text: String) = Memory.maskSeen(text, toldCodes.associateWith { "" }) != text
+
     // from: where every code in text came from, when its lines aren't notification lines ("in a message" for `phone replied`).
     fun sawCodes(text: String, notifs: Boolean, from: String? = null) {
         if (!running) return
@@ -1361,6 +1373,7 @@ object Agent {
         callOn = false
         tappedAt = 0L
         seenCodes.clear()
+        toldCodes.clear()
         sent.clear()
         wrote.clear()
         sends = 0
@@ -1476,6 +1489,7 @@ object Agent {
         forgotForRoom = false
         val held = if (draftKept && sends == 0) "\n" + Wording.DRAFT_KEPT else ""
         val text = Memory.maskSeen(said, HashMap(seenCodes)) + held + kept + noted
+        val shown = Memory.maskSeen(said, seenCodes.filterKeys { it !in toldCodes }) + held + kept + noted
         lastDraft = when {
             // Any other answer shown since the draft's question ends it: "send it" after a rule's "reply to Amara ready" isn't about it.
             source != RunSource.USER || !inApp -> null
@@ -1529,8 +1543,10 @@ object Agent {
         this.turn = null
         // A question can outlive its asker (a rebind of the service ends the wait), and must never outlive the run.
         settle(ctx, null)
-        result = RunLog.plain(text).ifBlank { "(no answer)" }
-        logId?.let { Runs.close(ctx, it, outcome, result) }
+        result = RunLog.plain(shown).ifBlank { "(no answer)" }
+        val filed = if (shown == text) result else RunLog.plain(text)
+        if (filed != result) Log.i("mitten", "answer of run $runId shows a code the user asked for; it is hidden in the notification and the activity list")
+        logId?.let { Runs.close(ctx, it, outcome, filed) }
         step = ""
         if (clear && !there) WorkingTab.glance(logId, result)
         onChange?.invoke()
@@ -1560,7 +1576,7 @@ object Agent {
         if (end == End.GLANCE && !there || seen && outcome == RunOutcome.STOPPED && sends == 0) manager(ctx).cancel(ID_RESULT)
         else if (answered) answer(ctx, runId, heading, if (retry) again else null, listOfNotNull(back) + hush, back?.second)
         else post(
-            ctx, ID_RESULT, CHANNEL_RUN, heading, result, ongoing = false,
+            ctx, ID_RESULT, CHANNEL_RUN, heading, filed, ongoing = false,
             actions = retryAction(ctx, if (retry) again else null, ID_RESULT) + listOfNotNull(back) + hush, tap = back?.second, autoCancel = true,
             clients = about.toSet(),
         )
@@ -1578,7 +1594,7 @@ object Agent {
         val from = origin
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
         // A saved task keeps its last answer apart from the activity log, where a deleted page couldn't take it along.
-        val last = if (pagesRead) "" else result
+        val last = if (pagesRead) "" else filed
         main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, last) }
         main.post { Rules.ended(ctx, from) }
         origin = null

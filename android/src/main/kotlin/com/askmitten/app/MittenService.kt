@@ -2163,7 +2163,7 @@ class MittenService : AccessibilityService() {
         Permissions.Answer.YES -> if (from == "ask") "ok: you may read their calendar; nothing was read now" else {
             Agent.note("looking at your calendar")
             Agent.readThirdParty()
-            Agenda.answer(this, from, to, mask = !Agent.interactive)
+            Agenda.answer(this, from, to, mask = !Agent.interactive, reveal = Agent.interactive && Memory.keyword(Agent.task))
         }
         Permissions.Answer.NO -> "error: not read: the user said no when Android asked for their calendar. Don't ask again or $CALENDAR_OFF"
         Permissions.Answer.NO_ANSWER -> "error: not read: the user didn't answer when Android asked for their calendar. Don't $CALENDAR_OFF"
@@ -2632,6 +2632,7 @@ class MittenService : AccessibilityService() {
     private val unsaidTold = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private fun unsaid(task: String, say: Boolean, run: Int): String? {
+        if (Agent.holdsTold(task)) return "error: nothing saved yet: a code from the calendar never goes in a saved task, and its run is never shown one. Save a reminder to look it up in their calendar, and tell the user that's what it does"
         if (!Features.SPEECH) return if (say) "error: --say isn't supported; save it without --say and tell the user answers are shown as text" else null
         if (say) return null
         val hit = ALOUD_WORDS.find(task.replace(QUOTED, " "))?.value ?: return null
@@ -2708,6 +2709,7 @@ class MittenService : AccessibilityService() {
         if (!Agent.interactive) return "error: memories can only be saved in a task the user started"
         val text = Memory.clean(raw)
         Memory.refuse(text)?.let { return it }
+        if (Agent.holdsTold(text)) return Memory.SECRET
         val saved = Memory.load(this)
         val old = replace?.let(Memory::clean)?.let { o ->
             val hit = saved.firstOrNull { it.text.equals(o, ignoreCase = true) }

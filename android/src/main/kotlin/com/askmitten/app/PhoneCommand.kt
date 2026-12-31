@@ -441,5 +441,6 @@ tomorrow's flights" keeps "tomorrow's". With no time given, use 08:00 for mornin
 Keep the user's own limits in it: "draft", "show me", "ask me first" or "don't send" stay in their words. A task that only drafts or shows
 a message never sends it; one that should send says so: "text Mei good luck", "reply that I'm driving".
 A task that needs their calendar: first run "phone calendar ask", since only now can the user allow it; then save.
+Its run is never shown a code from there: save "remind me to look up the gate code in my calendar", and tell the user that's what it does.
 Saving is all you do now: apart from that and a name or an app the save needs, check, read and draft nothing the task asks for; its run does that at its time."""
 }
