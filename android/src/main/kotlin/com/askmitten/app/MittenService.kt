@@ -2708,7 +2708,7 @@ class MittenService : AccessibilityService() {
             return cancelHold("rule", "${Wording.spoken(r)}: ${r.task}", run) ?: Rules.remove(this, r)
         }
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
-        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}", run) ?: Schedules.remove(this, id)
+        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}" + (if (s.note) ", the morning note about the user's clients" else ""), run) ?: Schedules.remove(this, id)
     }
 
     // Why this one stays, or null to cancel it.

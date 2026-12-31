@@ -641,19 +641,21 @@ object Agent {
     }
 
     // Asked to cancel a reminder that isn't saved, the agent cancelled the one that is in 4 of 23 runs, whatever the list told it.
-    // No answer in time lets the cancel through, as does a request that names nothing ("cancel that one").
+    // Asked this way round, the check held 96 of 96 such cancels and let 122 of 128 others through; asked whether the user meant a
+    // different one, 39 of 48 and 58 of 72. No answer in time lets the cancel through.
     fun cancelsAnother(ctx: Context, saved: String): Boolean {
         val words = userWords
         return await(java.util.concurrent.FutureTask {
             Endpoint.yes(ctx, listOf(
-                "A phone assistant is about to cancel one thing it saved for its user. Say whether the user asked for a different one.\n" +
-                    "Answer yes only when their words name another subject, person or time, so that this can't be the one they mean.\n" +
-                    "Answer no when it fits their words in meaning, in any wording or language; when they point at it without naming it " +
-                    "(\"that one\", \"never mind\", \"all of them\"); or when they want it moved, changed or replaced.\n" +
+                "A user talks to a phone assistant about something it saved for them. You see their words and one saved item.\n" +
+                    "Could the item be the one they mean? Go by meaning: they may use other words or another language, and only the subject counts, " +
+                    "not what they want done with it (cancel, stop, move, change, or say it is done).\n" +
+                    "Answer yes when it fits, or when they don't say which one (\"cancel that\", \"never mind\", \"all my reminders\").\n" +
+                    "Answer no when they name something this item isn't about.\n" +
                     "Answer with yes or no.",
-                "The user's words: ${Changes.quoted(words)}\nAbout to cancel: ${Changes.quoted(saved)}",
+                "The user's words: ${Changes.quoted(words)}\nThe saved item: ${Changes.quoted(saved)}",
             ), source, "cancel check")
-        }, "mitten-cancel") == true
+        }, "mitten-cancel") == false
     }
 
     // Whether the user's words, added ones too, ask for a message to go out and to whom, judged once per wording for `phone reply`.
