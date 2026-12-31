@@ -150,7 +150,7 @@ class NotifReader : NotificationListenerService() {
         // and a line Android hid, or whose recovered words name a code, is left out.
         // reveal: the user's own task asks for a code, so a line Android hid comes whole.
         fun list(limit: Int, mask: Boolean = false, reveal: Boolean = false): String = synchronized(recent) {
-            val left = if (Gate.privateApps.isEmpty()) "" else "\n(Apps on the user's own list of apps you stay out of are left out: if they ask about an app that isn't above, " +
+            val left = if (Gate.privateApps.isEmpty()) "" else "\n(Apps on the user's own list of apps you stay out of are left out, so never say this is all there is: if they ask about an app that isn't above, " +
                 "say it may be on that list, in Mitten's settings under \u201capps i stay out of\u201d, never that it sent nothing.)"
             if (recent.isEmpty()) return "(${if (left.isEmpty()) "the notification shade is empty" else "nothing you may read is in the notification shade"}; dismissed ones are gone)$left"
             val all = recent.size <= limit

@@ -414,8 +414,7 @@ class MittenService : AccessibilityService() {
         private const val LEFT_PRIVATE = "continue: the user has left that app. Go on from the screen below.\n"
         private const val LEFT_TERMUX = "Termux is off limits during a task, so Mitten pressed Home."
         private const val LEFT_TERMUX_MS = 10_000L
-        // Longer than a window takes to be drawn.
-        private const val DRAWN_MS = 1_000L
+        private const val DRAWN_LOOKS = 10
     }
 
     @Volatile
@@ -1125,9 +1124,12 @@ class MittenService : AccessibilityService() {
             else if (p.containsKey("pick")) pick(p["q"].orEmpty().trim(), pairs.filter { it.first == "pick" }.map { it.second }, run)
             else ask(p["q"].orEmpty().trim(), p["kind"], p["who"].orEmpty(), run)
         "/turn" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING
-            else if (p["sel"] == null && toldPrivate == Agent.logId && !privateFront()) (LEFT_PRIVATE + freshScreen()).also { endHandBack(run) }
-            else yourTurn(p["text"].orEmpty(), run, p["sel"], hold = p["hold"] != null, next = p["next"] != null,
-            done = if (p["sel"] == null && privateFront()) ({ !privateFront() }) else null).also { endHandBack(run) }
+            else {
+                // An app just come back can take seconds to hand over its window, and till then the one before it still counts as in front, so look twice.
+                val inFront = p["sel"] == null && privateFront() && privateFront()
+                (if (p["sel"] == null && toldPrivate == Agent.logId && !inFront) LEFT_PRIVATE + freshScreen()
+                else yourTurn(p["text"].orEmpty(), run, p["sel"], hold = p["hold"] != null, next = p["next"] != null, done = if (inFront) ({ !privateFront() }) else null)).also { endHandBack(run) }
+            }
         "/point" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else point(p["text"].orEmpty(), p["sel"].orEmpty()).also { endHandBack(run) }
         // pi exits non-zero when it never got going (no key, no network); 124 and 143 are the timeout and the stop, worded already.
         // The Termux engine's `phone fail`; the in-app loop ends the run itself.
@@ -2958,8 +2960,8 @@ class MittenService : AccessibilityService() {
     // Nothing tells Android's own questions, which hide too, from it, and they are the user's to answer as well.
     private fun unnamed(): Boolean {
         if (Gate.privateApps.isEmpty() || !Agent.running || Agent.woken || sawRun != Agent.logId && !Agent.alone()) return false
-        val until = SystemClock.uptimeMillis() + DRAWN_MS
-        while (SystemClock.uptimeMillis() < until) {
+        // Counted, not timed: a hidden window answers at once, and one that is only slow holds each look until it can.
+        repeat(DRAWN_LOOKS) {
             Thread.sleep(SHEET_POLL_MS)
             topApp()?.let { return Gate.isPrivate(it.packageName?.toString()) }
             if (!hiddenApp()) return false
