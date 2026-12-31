@@ -1130,8 +1130,7 @@ class MittenService : AccessibilityService() {
             else ask(p["q"].orEmpty().trim(), p["kind"], p["who"].orEmpty(), run)
         "/turn" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING
             else {
-                // An app just come back can take seconds to hand over its window, and till then the one before it still counts as in front, so look twice.
-                val inFront = p["sel"] == null && privateFront() && privateFront()
+                val inFront = p["sel"] == null && privateFront()
                 (if (p["sel"] == null && toldPrivate == Agent.logId && !inFront) LEFT_PRIVATE + freshScreen()
                 else yourTurn(p["text"].orEmpty(), run, p["sel"], hold = p["hold"] != null, next = p["next"] != null, done = if (inFront) ({ !privateFront() }) else null)).also { endHandBack(run) }
             }
@@ -2969,10 +2968,13 @@ class MittenService : AccessibilityService() {
 
     // A window still being drawn has no root to name its app; the last window event does.
     // Mitten's own pages send no such event, so behind them it would still name the app before.
-    private fun privateFront(): Boolean {
+    private fun privateFront(looks: Int = DRAWN_LOOKS): Boolean {
         val hides = hiddenApp()
         val front = topApp()?.packageName?.toString()
-        return Gate.isPrivate(front?.takeUnless { hides } ?: lastApp.takeUnless { MittenActivity.visible() && !hides }) || hides && front == null && unnamed()
+        if (front != null && !hides) return Gate.isPrivate(front)
+        // Till an app just opened is drawn, that event names the one before it: told so, the agent said Clock was on the list when only Maps was.
+        if (Gate.isPrivate(lastApp.takeUnless { MittenActivity.visible() && !hides })) return looks == 0 || Thread.sleep(SHEET_POLL_MS).let { privateFront(looks - 1) }
+        return hides && front == null && unnamed()
     }
 
     // The run that has read a screen, so what comes to the front after that isn't where the user started it.
