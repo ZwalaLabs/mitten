@@ -408,9 +408,14 @@ class MittenService : AccessibilityService() {
             "they can change that in Mitten's settings, under \u201capps i stay out of\u201d. For anything else, phone open the app the task needs."
         private const val PRIVATE_TURN = "error: not done yet: an app the user keeps private came to the front, so it is their turn: nothing here is yours to read, picture, tap or close. " +
             "Don't end the task: run phone wait \"finish in this app, then leave it\" now, or in the task's own words (\"pay, then come back\"): the task goes on by itself once they have left the app"
+        private const val HIDDEN_TURN = "error: not done yet: the screen in front hides itself from you. It is a question of Android's or an app that protects itself, perhaps one the user keeps private, so " +
+            "it is their turn: nothing there is yours to read, picture, tap or close, and don't guess which app it is. If the task only asked you to open it, that is done: say so. Otherwise don't end " +
+            "the task: run phone wait \"finish there, then leave it\" now, or in the task's own words: the task goes on by itself once they have"
         private const val LEFT_PRIVATE = "continue: the user has left that app. Go on from the screen below.\n"
         private const val LEFT_TERMUX = "Termux is off limits during a task, so Mitten pressed Home."
         private const val LEFT_TERMUX_MS = 10_000L
+        // Longer than a window takes to be drawn.
+        private const val DRAWN_MS = 1_000L
     }
 
     @Volatile
@@ -703,8 +708,9 @@ class MittenService : AccessibilityService() {
     private fun startWatch() {
         main.removeCallbacks(watch)
         watchRun = Agent.logId
-        // They didn't start a rule or routine from the private app it finds them in. Off the main thread, where reading Mitten's own window blocks.
-        if (Agent.alone()) watchRun.let { id -> workers.execute { if (privateFront()) cameUp = id } }
+        // They didn't start a rule or routine from the private app it finds them in; one that woke a dark phone finds nobody in it.
+        // Off the main thread, where reading Mitten's own window blocks.
+        if (Agent.alone() && !Agent.woken) watchRun.let { id -> workers.execute { if (privateFront()) cameUp = id } }
         graceUntil = 0L
         // A call the user was already on when the run started is theirs, unless the last run's input just started it;
         // one the last watch already knew as the user's or as approved stays so, however soon this run follows.
@@ -927,7 +933,8 @@ class MittenService : AccessibilityService() {
     // Its title still says what it asks, such as "Allow YouTube to send you notifications?", so the agent can pass that on.
     private fun hiddenScreen(): String {
         val title = hiddenWindow()?.title?.toString()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
-        return if (title.isEmpty()) HIDDEN_SCREEN else "$HIDDEN_SCREEN. Its title: \"${clip(title, 120)}\""
+        // Nothing says whose window it is, so with apps on the user's list its title could name one of them.
+        return if (title.isEmpty() || Gate.privateApps.isNotEmpty()) HIDDEN_SCREEN else "$HIDDEN_SCREEN. Its title: \"${clip(title, 120)}\""
     }
 
     private fun topApp(): AccessibilityNodeInfo? =
@@ -2932,15 +2939,37 @@ class MittenService : AccessibilityService() {
     private fun privateTurn(): String {
         toldPrivate = Agent.logId
         Log.i("mitten", "left an app on the user's list to them")
-        return PRIVATE_TURN
+        return if (hiddenApp() && !Gate.isPrivate(lastApp)) HIDDEN_TURN else PRIVATE_TURN
     }
 
-    // A window that hides itself, as many bank apps do, or is still being drawn has no root to name its app; the last window event does.
+    // A window still being drawn has no root to name its app; the last window event does.
     // Mitten's own pages send no such event, so behind them it would still name the app before.
-    private fun privateFront() = Gate.isPrivate(topApp()?.packageName?.toString()?.takeUnless { hiddenApp() } ?: lastApp.takeUnless { MittenActivity.visible() })
+    private fun privateFront(): Boolean {
+        val hides = hiddenApp()
+        val front = topApp()?.packageName?.toString()
+        return Gate.isPrivate(front?.takeUnless { hides } ?: lastApp.takeUnless { MittenActivity.visible() && !hides }) || hides && front == null && unnamed()
+    }
+
+    // The run that has read a screen, so what comes to the front after that isn't where the user started it.
+    @Volatile
+    private var sawRun: String? = null
+
+    // An app that hides its whole window, as a bank app can, sends no event either, so with apps on the list it may be one of them.
+    // Nothing tells Android's own questions, which hide too, from it, and they are the user's to answer as well.
+    private fun unnamed(): Boolean {
+        if (Gate.privateApps.isEmpty() || !Agent.running || Agent.woken || sawRun != Agent.logId && !Agent.alone()) return false
+        val until = SystemClock.uptimeMillis() + DRAWN_MS
+        while (SystemClock.uptimeMillis() < until) {
+            Thread.sleep(SHEET_POLL_MS)
+            topApp()?.let { return Gate.isPrivate(it.packageName?.toString()) }
+            if (!hiddenApp()) return false
+        }
+        cameUp = Agent.logId
+        return true
+    }
 
     // They may be paying there, so nothing the run does takes them out of it. An app they started the task from holds nothing.
-    private fun privateHold(): String? = if (Agent.running && cameUp == Agent.logId && privateFront()) privateTurn() else null
+    private fun privateHold(): String? = if (Agent.running && Gate.privateApps.isNotEmpty() && privateFront() && cameUp == Agent.logId) privateTurn() else null
 
     @Volatile
     private var savedIn = -1
@@ -3255,6 +3284,7 @@ class MittenService : AccessibilityService() {
             shown = note + refused(it)
             return shown
         }
+        sawRun = Agent.logId
         val dm = realMetrics()
         // The ★ finds an app's card without a list of cards in the brief; everything that reads this line cuts at the first " |".
         val star = root.packageName?.toString()?.let { Skills.star(this, it) }?.let { " | ★ phone skill $it" }.orEmpty()
@@ -5239,7 +5269,7 @@ class MittenService : AccessibilityService() {
         // A picture keeps whatever a screen read would hide: Mitten's own and Termux's screens, money apps and secrets.
         val seen = read()
         val pkg = seen.lineSequence().first().takeIf { it.startsWith("app: ") }?.removePrefix("app: ")?.substringBefore(" |")
-        if (blockedScreen == Gate.PRIVATE) return if (cameUp == Agent.logId) PRIVATE_TURN else Gate.PRIVATE
+        if (blockedScreen == Gate.PRIVATE) return if (cameUp == Agent.logId) shown else Gate.PRIVATE
         // Fails closed: a screen it couldn't read, the shade's notifications and anything a read would hide stay uncaptured.
         if (pkg == null || hiddenApp() || pkg == SYSTEM_UI || blockedScreen != null || Gate.moneyApp(pkg)) {
             return "error: not taken: this screen may hold something private, so Mitten doesn't capture it; tell the user to use the phone's own screenshot buttons"

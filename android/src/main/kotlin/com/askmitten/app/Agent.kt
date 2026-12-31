@@ -1024,7 +1024,8 @@ object Agent {
 
     // This run started by waking a dark phone, so nobody may be there to hear it.
     @Volatile
-    private var woken = false
+    var woken = false
+        private set
 
     // When a rule or schedule last woke the screen to start, by origin; a run that starts soon after it is "woken".
     private val wokeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
