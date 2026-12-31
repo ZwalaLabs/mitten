@@ -227,9 +227,12 @@ object Rules {
 
     private fun pausedId(r: Rule) = ID_PAUSED + (origin(r).hashCode() and 0x3F)
 
-    fun lines(ctx: Context) = load(ctx).map { r -> "r${r.id}. ${if (Gate.isPrivate(r.pkg)) RESTING else describe(r)}: ${r.task}" + (if (r.paused) " (paused)" else "") + Wording.aloud(r.say) }
+    fun lines(ctx: Context) = load(ctx).map { r -> "r${r.id}. ${describe(unnamed(r))}: ${r.task}" + (if (Gate.isPrivate(r.pkg)) RESTING else "") + (if (r.paused) " (paused)" else "") + Wording.aloud(r.say) }
 
-    private const val RESTING = "resting, as its app is on the user's own list of apps you stay out of"
+    private const val RESTING = " (resting, as its app is on the user's own list of apps you stay out of)"
+
+    // The server gets a listed app's name only when the user said it. The rest stays: without the sender, the agent said there was no rule about Kenji.
+    fun unnamed(r: Rule) = if (Gate.isPrivate(r.pkg) && !Agent.userWords.contains(r.app, ignoreCase = true)) r.copy(app = "a private app") else r
 
     fun describe(r: Rule) = "when ${r.app}" + (if (r.from.isNotEmpty()) " from \"${r.from}\"" else "") +
         (if (r.match.isNotEmpty()) " says \"${r.match}\"" else "") + (if (r.cond.isNotEmpty()) ", if \"${r.cond}\"" else "")
