@@ -55,7 +55,7 @@ object AgentLoop {
     private val READS = setOf("/alarm", "/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/people", "/calendar", "/brief", "/ping")
     // Per-call limits, as android/device/phone gives curl: commands that may wait on the user get 200 s (chat, who and calendar for
     // Android's own question), a hand-off to the user (its 5 minutes and a screen read), notifs and replied (notification access) and a call (its question, then Android's) 330 s, a rule (its question, then notification
-    // access) 400 s, a client's page (the share list, a hand-off, then the notes) 450 s, a batch 60 s, the rest 30 s.
+    // access) 400 s, a client's page (the share list, a hand-off, then the notes) 450 s, a batch or a scroll to 60 s, the rest 30 s.
     private val SLOW = setOf("/ask", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/search", "/look", "/chat", "/who", "/calendar")
     private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply"
     // What every asking command except phone ask prints when the user says no or doesn't answer.
@@ -743,7 +743,7 @@ object AgentLoop {
             "/tap" -> listOf("tapped" + (shown(p["sel"]) ?: " an item"))
             "/longpress" -> listOf("long-pressed" + (shown(p["sel"]) ?: " an item"))
             "/type" -> listOf("typed" + (p["text"]?.trim()?.takeIf { it.isNotEmpty() }?.let { " \u201c${it.take(40)}\u201d" } ?: ""))
-            "/swipe" -> listOf("scrolled")
+            "/swipe", "/scroll" -> listOf("scrolled")
             "/key" -> listOf(if (p["k"] == "back") "went back" else "pressed ${p["k"]}")
             "/open" -> listOf("opened ${p["app"]}")
             "/do" -> c.pairs.flatMap { (_, step) -> (runCatching { PhoneCommand.parse("phone $step") }.getOrNull() as? PhoneCommand.Call.Route)?.let(::tried).orEmpty() }
@@ -1033,7 +1033,7 @@ object AgentLoop {
     }
 
     private fun run(r: Run, c: PhoneCommand.Call): String = when (c) {
-        is PhoneCommand.Call.Route -> if (guides(c)) guide(r, c) else timed(r, c.path, if (c.path in setOf("/turn", "/call", "/notifs", "/replied")) 330 else if (c.path == "/client") 450 else if (c.path == "/when") 400 else if (c.path in SLOW) 200 else if (c.path == "/do") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
+        is PhoneCommand.Call.Route -> if (guides(c)) guide(r, c) else timed(r, c.path, if (c.path in setOf("/turn", "/call", "/notifs", "/replied")) 330 else if (c.path == "/client") 450 else if (c.path == "/when") 400 else if (c.path in SLOW) 200 else if (c.path == "/do" || c.path == "/scroll") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
         is PhoneCommand.Call.Help -> PhoneCommand.help(c.topic)
         is PhoneCommand.Call.Plan -> {
             r.plan = c.items
