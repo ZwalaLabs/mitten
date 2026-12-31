@@ -1281,7 +1281,7 @@ class Case:
             d.adb("reverse", f"tcp:{MODEL_PORT}", f"tcp:{FIX.port}")
             d.write("model-base-url", f"http://127.0.0.1:{MODEL_PORT}/v1\n")
             seen = {r["id"] for r in d.runs()}
-            self.type_task("clean up eval items", wait=False)
+            self.type_task("cancel everything the eval saved", wait=False)
             r = self.wait_user_run(seen, 90, answer=False)
             if not isinstance(r, dict) or r.get("outcome") != "DONE":
                 raise EnvError(f"the clean-up run didn't finish: {r if not isinstance(r, dict) else r.get('outcome')}")

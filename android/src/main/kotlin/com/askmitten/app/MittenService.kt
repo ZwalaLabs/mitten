@@ -2708,13 +2708,13 @@ class MittenService : AccessibilityService() {
             return cancelHold("rule", "${Wording.spoken(r)}: ${r.task}", run) ?: Rules.remove(this, r)
         }
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
-        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}" + (if (s.note) ", the morning note about the user's clients" else ""), run) ?: Schedules.remove(this, id)
+        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}", run, if (s.note) ", the note about the user's clients" else "") ?: Schedules.remove(this, id)
     }
 
-    // Why this one stays, or null to cancel it.
-    private fun cancelHold(noun: String, what: String, run: Int): String? {
+    // Why this one stays, or null to cancel it. about: what its own words leave out, for the check alone.
+    private fun cancelHold(noun: String, what: String, run: Int, about: String = ""): String? {
         if (Prefs.askFirst(this)) return Agent.ask(this, "Delete this $noun? $what", 180, run, kind = "delete").let { if (it == "approved") null else "${AgentLoop.DECLINE} deleting it ($it)" }
-        if (Agent.cancelsAnother(this, "$noun, $what")) return "not cancelled: the user asked for a different one, and this is \"$what\". Unless another one in `phone saved` is it, say that there is none and name what is saved."
+        if (Agent.cancelsAnother(this, "$noun, $what$about")) return "not cancelled: the user asked for a different one, and this is \"$what\". Unless another one in `phone saved` is it, say that there is none and name what is saved."
         return if (Agent.halted()) STOPPED else null
     }
 

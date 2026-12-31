@@ -644,7 +644,7 @@ object Agent {
     // Asked this way round, the check held 96 of 96 such cancels and let 122 of 128 others through; asked whether the user meant a
     // different one, 39 of 48 and 58 of 72. No answer in time lets the cancel through.
     fun cancelsAnother(ctx: Context, saved: String): Boolean {
-        val words = userWords
+        val words = userWords + picks
         return await(java.util.concurrent.FutureTask {
             Endpoint.yes(ctx, listOf(
                 "A user talks to a phone assistant about something it saved for them. You see their words and one saved item.\n" +
