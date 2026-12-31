@@ -17,6 +17,7 @@ case "${1:-}" in
   longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "sel=${2:-}"; fi ;;
   type) if [ $# -ge 3 ]; then call type --data-urlencode "sel=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
   swipe) call swipe --data-urlencode "dir=${2:-}" ;;
+  scroll) s=; if [ "${2:-}" = to ]; then s=${*:3}; fi; WAIT=60 call scroll --data-urlencode "sel=$s" ;;
   back|home|recents|notifications|quicksettings) call key --data-urlencode "k=$1" ;;
   key) call key --data-urlencode "k=${2:-}" ;;
   open) call open --data-urlencode "app=${*:2}" ;;
@@ -82,14 +83,15 @@ phone dark [on|off]     whether the dark theme is on; with a word it switches it
                         Android doesn't let an app switch it
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
-                        tap T, longpress T, type [T] "text", swipe DIR, back, home,
-                        recents, notifications, quicksettings, key enter|search|send|done|tab,
+                        tap T, longpress T, type [T] "text", swipe DIR, scroll to "text",
+                        back, home, recents, notifications, quicksettings, key enter|search|send|done|tab,
                         open NAME, wait SECONDS, expect "text", expect "label" ON|OFF
                         each step waits up to 3 s for an exact label; stops at the first miss
                         or after 25 s; a number T works only in the first step
                         plan the whole path with the labels apps usually show and end with expect;
                         add wait steps only for something slow, such as a page loading
 phone swipe up|down|left|right
+phone scroll to "text"  scrolls down, then back up, until the text shows, and prints that screen; says so when the list hasn't got it
 phone back | home | recents | notifications | quicksettings
 phone key enter|search|send|done   press the focused field's keyboard action (submit a search, send, finish);
                         if it says it saw no change or can't tell whether the app acted, check the screen
