@@ -394,6 +394,11 @@ class MittenService : AccessibilityService() {
         private const val NOTIFS_OFF = "error: notification access is off for Mitten, so you can't see what came in. Don't look for it elsewhere (the shade, the user's " +
             "apps or chats) and don't ask again: say that you couldn't look, and that the switch is \"read notifications\" in Mitten's settings"
         private const val NOTIFS_LATE = "error: notification access is on, but Android hasn't handed over the notifications yet; run `phone wait 5`, then try once more. If that fails too, say that you couldn't look yet, and to ask again in a minute"
+        // Without this, asked to cancel a reminder that isn't there, it searched other apps for minutes. Said of every request and not
+        // only of a cancel, it answered "bring back the morning note" with "nothing to cancel" in 3 of 4 runs.
+        private const val SAVED_ALL = "\nThat is every reminder, routine and rule there is. When the user wants one cancelled, they may name it in " +
+            "other words, so go by what it is about: if one fits, do it without asking; if several do, ask which; if none does, say so now and name " +
+            "what is saved, and look in no other app unless the user named it."
         private const val JUST_ON = "notification access only came on now, so your reply must say that it covers only what was still in the shade."
         private const val MAX_TURN = 160
         private const val OWN_SCREEN = "Mitten's own screen is showing; use phone home or phone open to continue."
@@ -1113,7 +1118,7 @@ class MittenService : AccessibilityService() {
         "/done" -> { Agent.done(this, p["text"].orEmpty(), p["run"]?.toIntOrNull(), failed = (p["exit"]?.toIntOrNull() ?: 0) !in setOf(0, 124, 143)); "ok" }
         "/notifs" -> notifs(p.int("n").takeIf { it > 0 } ?: 30, run)
         // rules, schedules and unschedule are the old verbs, kept working for prompts written before saved and cancel.
-        "/saved", "/rules", "/schedules" -> SavedTasks.list(this)
+        "/saved", "/rules", "/schedules" -> SavedTasks.list(this) + SAVED_ALL
         "/cancel" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
         "/when" -> if (!Agent.running) NO_RUN else addRule(p, run)
         "/remember" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else remember(p["text"].orEmpty(), p["replace"], run)
@@ -2702,12 +2707,17 @@ class MittenService : AccessibilityService() {
         val n = Regex("r(\\d{1,6})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
         if (n != null) {
             val r = Rules.load(this).firstOrNull { it.id == n } ?: return missing
-            if (Prefs.askFirst(this)) Agent.ask(this, "Delete this rule? ${Wording.spoken(r)}: ${r.task}", 180, run, kind = "delete").let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
-            return Rules.remove(this, r)
+            return cancelHold("rule", "${Wording.spoken(r)}: ${r.task}", run) ?: Rules.remove(this, r)
         }
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
-        if (Prefs.askFirst(this)) Agent.ask(this, "Delete this ${Wording.noun(s)}? ${Wording.spoken(this, s)}: ${s.task}", 180, run, kind = "delete").let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
-        return Schedules.remove(this, id)
+        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}", run, if (s.note) ", the note about the user's clients" else "") ?: Schedules.remove(this, id)
+    }
+
+    // Why this one stays, or null to cancel it. about: what its own words leave out, for the check alone.
+    private fun cancelHold(noun: String, what: String, run: Int, about: String = ""): String? {
+        if (Prefs.askFirst(this)) return Agent.ask(this, "Delete this $noun? $what", 180, run, kind = "delete").let { if (it == "approved") null else "${AgentLoop.DECLINE} deleting it ($it)" }
+        if (Agent.cancelsAnother(this, "$noun, $what$about")) return "not cancelled: the user asked for a different one, and this is \"$what\". Unless another one in `phone saved` is it, say that there is none and name what is saved."
+        return if (Agent.halted()) STOPPED else null
     }
 
     private fun remember(raw: String, replace: String?, run: Int): String {
