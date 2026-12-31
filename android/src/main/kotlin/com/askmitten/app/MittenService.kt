@@ -2741,7 +2741,9 @@ class MittenService : AccessibilityService() {
         val n = Regex("r(\\d{1,6})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
         if (n != null) {
             val r = Rules.load(this).firstOrNull { it.id == n } ?: return missing
-            return cancelHold("rule", "${Wording.spoken(r)}: ${r.task}", run, ", runs when such a notification arrives, at no set time") ?: Rules.remove(this, r)
+            // The check behind it runs on the server, which gets a private app's name only when the user said it.
+            val named = if (Gate.isPrivate(r.pkg) && !Agent.userWords.contains(r.app, ignoreCase = true)) r.copy(app = "a private app") else r
+            return cancelHold("rule", "${Wording.spoken(named)}: ${r.task}", run, ", runs when such a notification arrives, at no set time") ?: Rules.remove(this, r)
         }
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
         // Two parts of the day where people differ on the name.
