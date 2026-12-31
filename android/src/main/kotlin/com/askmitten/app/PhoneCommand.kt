@@ -154,7 +154,7 @@ object PhoneCommand {
                 val a = if (i < 0) args else args.take(i) + args.drop(i + 2)
                 Call.Route("/replied", listOf("app" to a.getOrElse(1) { "" }, "who" to a.drop(2).joinToString(" ")) + if (i < 0) emptyList() else listOf("since" to args.getOrNull(i + 1).orEmpty()))
             }
-            "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
+            "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "30" })
             "reply" -> route("/reply", "to" to arg(2), "text" to rest(3))
             "ask" -> if (n == 2 && (arg(2) == "send" || arg(2) == "change")) route("/ask", "kind" to arg(2), "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3))
                 else args.indexOf(PICK).let { i -> if (i < 0) route("/ask", "q" to rest(2)) else Call.Route("/ask", listOf("q" to args.subList(1, i).joinToString(" ")) + args.drop(i + 1).map { "pick" to it }.ifEmpty { listOf("pick" to "") }) }
@@ -368,7 +368,7 @@ phone look "question"   only when phone screen shows too little (a game, map, dr
                         look at a screenshot answers the question, such as phone look "where is the Start button?",
                         and when you ask where one thing is, prints a ready phone tapxy line in screen pixels for it
                         (numbers in its words are not pixels: never tap them); check the screen after tapping
-phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
+phone notifs [N]        the N most recent notifications, SMS too, newest first (default 30); prefer it to the shade
 phone reply "NAME" "text"   send text to NAME's chat through their message notification, without opening the app,
                         when the task message offers it; NAME as the user wrote it; only in a task the user started
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer

@@ -24,7 +24,7 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/key", listOf("k" to "enter")), route("phone key enter"))
         assertEquals(Call.Route("/tapxy", listOf("x" to "360", "y" to "1100")), route("phone tapxy 360 1100"))
         assertEquals(Call.Route("/type", listOf("sel" to "7", "text" to "5551234")), route("phone type 7 \"5551234\""))
-        assertEquals(Call.Route("/notifs", listOf("n" to "15")), route("phone notifs"))
+        assertEquals(Call.Route("/notifs", listOf("n" to "30")), route("phone notifs"))
     }
 
     @Test

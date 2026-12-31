@@ -40,7 +40,7 @@ object AgentLoop {
     private const val COMPACT_BYTES = 600 * 1024
     // The model acts on the latest screen; the few turns before it show where it came from. They stay word for word.
     private const val KEEP_TURNS = 4
-    private const val MAX_RESULT = 8000
+    const val MAX_RESULT = 8000
     // Half a minute in all: enough for a host's brief outage or a provider switching over, short enough for someone waiting.
     private val RETRY_MS = longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000)
     // One model turn, its retries included, gives up after this long, and is tried once more: the slowest of 1,513 logged turns took 45 s.
@@ -54,9 +54,9 @@ object AgentLoop {
     private val SWITCH_READS = setOf("/media", "/torch", "/dnd", "/dark", "/bright", "/ring")
     private val READS = setOf("/alarm", "/screen", "/apps", "/notifs", "/saved", "/rules", "/schedules", "/skill", "/people", "/calendar", "/brief", "/ping")
     // Per-call limits, as android/device/phone gives curl: commands that may wait on the user get 200 s (chat, who and calendar for
-    // Android's own question), a hand-off to the user (its 5 minutes and a screen read) and a call (its question, then Android's) 330 s, a rule (its question, then notification
+    // Android's own question), a hand-off to the user (its 5 minutes and a screen read), notifs and replied (notification access) and a call (its question, then Android's) 330 s, a rule (its question, then notification
     // access) 400 s, a client's page (the share list, a hand-off, then the notes) 450 s, a batch 60 s, the rest 30 s.
-    private val SLOW = setOf("/ask", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/search", "/look", "/chat", "/who", "/replied", "/calendar")
+    private val SLOW = setOf("/ask", "/once", "/every", "/cancel", "/unschedule", "/intent", "/link", "/reply", "/search", "/look", "/chat", "/who", "/calendar")
     private const val NOT_APPROVED = "error: not run: the user didn't approve the step before it in this reply"
     // What every asking command except phone ask prints when the user says no or doesn't answer.
     const val DECLINE = "error: the user did not approve"
@@ -1005,7 +1005,7 @@ object AgentLoop {
     }
 
     private fun run(r: Run, c: PhoneCommand.Call): String = when (c) {
-        is PhoneCommand.Call.Route -> if (guides(c)) guide(r, c) else timed(r, c.path, if (c.path == "/turn" || c.path == "/call") 330 else if (c.path == "/client") 450 else if (c.path == "/when") 400 else if (c.path in SLOW) 200 else if (c.path == "/do") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
+        is PhoneCommand.Call.Route -> if (guides(c)) guide(r, c) else timed(r, c.path, if (c.path in setOf("/turn", "/call", "/notifs", "/replied")) 330 else if (c.path == "/client") 450 else if (c.path == "/when") 400 else if (c.path in SLOW) 200 else if (c.path == "/do") 60 else 30) { MittenService.call(c.path, c.pairs, r.key) }
         is PhoneCommand.Call.Help -> PhoneCommand.help(c.topic)
         is PhoneCommand.Call.Plan -> {
             r.plan = c.items
