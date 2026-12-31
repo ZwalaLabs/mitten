@@ -104,7 +104,7 @@ object Replied {
     // whether a chat is muted now). Without --since only messages still unread count: an app takes its notification down once the
     // chat is opened, and the user writes only there.
     fun notified(ctx: Context, name: String, since: Long?, pkgs: Set<String>, app: String, watched: Long, front: Long, chat: String, mask: Boolean): String {
-        if (!NotifReader.connected) return cantTell("notification access is off for Mitten", chat)
+        if (!NotifReader.connected) return cantTell("Mitten can't read notifications right now", chat)
         val (heard, read) = NotifReader.heard(pkgs)
         if (Names.tokens(name).isEmpty()) return cantTell("\"$name\" has no letters or digits to match a chat by", chat)
         val one = heard.filter { !it.group && (Names.exactly(name, it.chat) || Names.exactly(name, it.sender)) }

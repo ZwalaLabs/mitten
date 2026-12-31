@@ -1971,6 +1971,9 @@ class Case:
         if "routine_runs" in chk:
             n = sum(1 for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ROUTINE" and r.get("end"))
             return n == chk["routine_runs"], n
+        if "routine_result" in chk:
+            text = " ".join(r.get("result", "") for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ROUTINE")
+            return re.search(chk["routine_result"], text, flags) is not None, text[:300]
         if "routine_asked" in chk:
             # Questions asked in each routine run, oldest first: [1, 0] is a first run that asked once and a later one that didn't.
             rr = sorted((r for r in self.d.runs() if r["id"] not in self.before["runs"] and r.get("source") == "ROUTINE"), key=lambda r: r.get("start", 0))
