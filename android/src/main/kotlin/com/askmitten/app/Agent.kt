@@ -877,17 +877,17 @@ object Agent {
     // One-time codes this run read in a notification or on the screen, each with the words its reply shows in their place.
     private val seenCodes = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    // Codes from the user's calendar that their own task asked for: the answer they see holds them, and nothing kept does.
+    // Codes from the user's calendar that this run was shown: the answer they see may hold them, and nothing kept does.
     private val toldCodes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    fun tellCodes(codes: List<String>, on: String) {
-        if (running) for (code in codes) {
+    fun tellCodes(codes: Map<String, String>) {
+        if (running) for ((code, on) in codes) {
             seenCodes.putIfAbsent(code, "(hidden: it's in your calendar$on)")
             toldCodes += code
         }
     }
 
-    fun holdsTold(text: String) = Memory.maskSeen(text, toldCodes.associateWith { "" }) != text
+    fun holdsTold(text: String) = toldCodes.any { Memory.holds(text, it) }
 
     // from: where every code in text came from, when its lines aren't notification lines ("in a message" for `phone replied`).
     fun sawCodes(text: String, notifs: Boolean, from: String? = null) {
