@@ -5862,7 +5862,7 @@ class MittenService : AccessibilityService() {
         val free = hits.filter { Gate.offLimits(it.pkg) == null }
         val hit = free.firstOrNull() ?: return Gate.offLimits(hits[0].pkg) ?: Gate.OFF_LIMITS
         if (exact.isEmpty() && free.size > 1) return "error: ${free.size} apps match \"$app\": " +
-            free.take(8).joinToString(", ") { "${it.label} (${it.pkg})" } + "; open the one the user meant by its full name"
+            free.take(8).joinToString(", ") { "${it.label} (${it.pkg})" } + (if (free.size > 8) " and ${free.size - 8} more in `phone apps`" else "") + "; open the one the user meant by its full name"
         // A name opens that launcher entry: the package's own launch intent opens Phone for "Contacts" on the Oppo.
         val byName = hit.pkg.lowercase() != want
         // During a call its screen opens from its notification; the app's own entry may open its call list instead (Google Phone).
