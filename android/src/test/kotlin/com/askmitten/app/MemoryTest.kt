@@ -89,6 +89,8 @@ class MemoryTest {
             "your code 4821 USD transfer", "INR 4821 is your OTP", "INR 4821 is your OTP. Valid for 10 minutes", "KES 4821 - your code", "NIO 4821 — ваш код",
             "TRY 4821 code", "ALL 4821 codes", "TOP 4821 code", "Code for CUP 4821", "4821 TRY code", "Your login code is KES 4821", "My PIN is 4821 PLN", "PIN: 4821 zł",
             "OTP 4821 EUR 50 at Amazon", "OTP 4821 Rs. 50 at Amazon", "OTP 4821 INR:50 at Amazon", "Paid 50 USD 4821 is your code", "50 USD 4821 code", "OTP for users 4821",
+            "OTP4821 USD transfer", "PIN4821 PLN", "CVV 4821 EUR",
+            "Mastercard 4821 EUR purchase declined. Never share your PIN", "Card no. 4821 EUR. PIN", "Account 4821 USD balance low. Never share your PIN",
         )) hides(t, "4821")
         assertEquals(listOf("482913"), Memory.codesIn("验证码482913，金额USD 2500"))
         for (t in listOf("Card ending 4821 USD transfer", "card 4821 EUR", "Card *4821 USD transfer", "Visa •••• 4821 EUR", "TRY 4821", "ALL 4821")) assertFalse(t, "4821" in Memory.maskCodes(t))
