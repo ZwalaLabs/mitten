@@ -696,6 +696,14 @@ object Agent {
         return if (v == null) Recipient.Unknown else Recipient.Nobody
     }
 
+    @Volatile
+    var shared = false
+        private set
+
+    // Text shared with Mitten is behind this run, behind the saved task or the draft it was handed, or behind the message itself:
+    // a send that the user's words name no one for then waits for their yes.
+    fun fromShared(text: String = "") = shared || draft?.shared == true || Gate.ownWords(text, wroteShared)
+
     // For a task Mitten started on its own, who its saved words (and a rule's notifications) say a message goes to.
     @Volatile
     private var recipientJudge: java.util.concurrent.FutureTask<Sends.Reply?>? = null
@@ -781,7 +789,7 @@ object Agent {
 
     // A message a task the user started left typed and unsent, so the next task they start can answer it. In memory, the last one only.
     // forWho: who the user's words asked the message for, as the reply judge read them, so a yes can't send it into someone else's chat.
-    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null, val untraced: Boolean = AgentLoop.untraced())
+    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null, val untraced: Boolean = AgentLoop.untraced(), val shared: Boolean = fromShared(text))
 
     private const val DRAFT_MS = 10 * 60_000L
 
@@ -809,8 +817,13 @@ object Agent {
     private val wrote: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     fun noteWrote(text: String) {
-        if (running && text.isNotBlank()) wrote.add(text)
+        if (!running || text.isBlank()) return
+        wrote.add(text)
+        if (fromShared()) wroteShared.add(text)
     }
+
+    // Kept past the run: its message can stand in a chat with no draft carried, and "send it" once sent one so, unasked.
+    private val wroteShared: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     fun wroteIt(text: String) = Gate.ownWords(text, wrote)
 
@@ -1373,7 +1386,6 @@ object Agent {
         sends = 0
         replyJudge = null
         sending = null
-        userWords = display
         // A rule's notifications sit in the prompt's fence, a retry's too, so the run has read them from the first step.
         sawThirdParty = prompt.contains("<notification")
         this.prompt = prompt
@@ -1392,19 +1404,24 @@ object Agent {
         }
         // Runs only queues the write, so this takes no lock the scheduler could be holding.
         this.source = source
+        val said = if (source == RunSource.USER) null else Shared.said(prompt)
+        shared = if (source == RunSource.USER) prompt != display && Shared.attached(prompt) else said != null
+        if (shared) sawThirdParty = true
+        val words = said ?: display
+        userWords = words
         draftKept = false
         typedDraft = null
-        draft = lastDraft?.takeIf { loop && source == RunSource.USER && !Gate.isPrivate(it.pkg) && SystemClock.elapsedRealtime() - it.at < DRAFT_MS }
+        draft = lastDraft?.takeIf { loop && source == RunSource.USER && !shared && !Gate.isPrivate(it.pkg) && SystemClock.elapsedRealtime() - it.at < DRAFT_MS }
         draft?.let { Log.i("mitten", "carried a draft from the last task") }
         // Every send is checked against who the task names, so the judge starts with the run.
         recipientJudge = null
-        savedWords = display
+        savedWords = words
         taskWords = display
         if (source == RunSource.USER) judgeReply(ctx) else {
-            val notes = Regex("<notification[^>]*>([\\s\\S]*?)</notification>").findAll(prompt).flatMap { m -> m.groupValues[1].lines().filter { it.isNotBlank() } }.toList()
-            if (notes.isNotEmpty()) savedWords = "$display (it runs on these notifications: ${notes.joinToString("; ") { Changes.quoted(it) }})"
-            val words = savedWords
-            recipientJudge = java.util.concurrent.FutureTask<Sends.Reply?> { Sends.replyTo(ctx, words, source) }.also { kotlin.concurrent.thread(name = "mitten-recipient-judge", isDaemon = true) { it.run() } }
+            val notes = if (origin?.startsWith(Rules.ORIGIN) == true) Shared.notes(prompt) else emptyList()
+            if (notes.isNotEmpty()) savedWords = "$words (it runs on these notifications: ${notes.joinToString("; ") { Changes.quoted(it) }})"
+            val judged = savedWords
+            recipientJudge = java.util.concurrent.FutureTask<Sends.Reply?> { Sends.replyTo(ctx, judged, source) }.also { kotlin.concurrent.thread(name = "mitten-recipient-judge", isDaemon = true) { it.run() } }
         }
         approved = emptyList()
         picks = ""
@@ -1428,7 +1445,7 @@ object Agent {
         val stored = if (source == RunSource.USER || gone(ctx, origin, source, rules)) null else draftOnlyFor(ctx, origin, source, rules)
         this.draftOnly = draftOnly ?: draftOnlyFor(ctx, origin, source, rules) ?: false
         if (stored == true) this.draftOnly = true
-        ruleWords = rules.joinToString("\n") { r -> listOfNotNull(r.from.takeIf { it.isNotEmpty() }?.let { "sender: $it" }, r.cond.takeIf { it.isNotEmpty() }?.let { "condition: $it" }).joinToString(", ") }.trim()
+        ruleWords = if (said != null) "" else rules.joinToString("\n") { r -> listOfNotNull(r.from.takeIf { it.isNotEmpty() }?.let { "sender: $it" }, r.cond.takeIf { it.isNotEmpty() }?.let { "condition: $it" }).joinToString(", ") }.trim()
         rules.filter { it.cancels.isNotEmpty() }.forEach { Rules.spend(ctx, it) }
         Runs.open(ctx, "$id-$now", display, source, origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN), now)
         if (source == RunSource.RULE) Rules.firedBy(origin)?.let { Runs.step(ctx, "$id-$now", it) }
@@ -2347,16 +2364,16 @@ object Agent {
     private var heldSends: List<String> = emptyList()
 
     // Only a notice: the words may be someone else's, so nothing here sends them. Its tap opens the sheet with a task to send
-    // them filled in, for the user to read and start themselves.
-    fun holdSend(ctx: Context, app: String, chat: String, who: String, text: String) {
+    // them filled in, for the user to read and start themselves; with no words or no name to fill in, it opens the app (open).
+    fun holdSend(ctx: Context, app: String, chat: String, who: String, text: String, open: String? = null) {
         heldSends = heldSends + chat
         val nid = ID_HELD_BASE + heldIds.incrementAndGet() % 100
         // Shown to the user and typed into their task as plain words; JSON escaping would put backslashes in both.
         val t = "\u201c$text\u201d"
-        val fill = "send $t to \u201c$chat\u201d in $app"
-        val tap = PendingIntent.getActivity(ctx, 70_000 + nid, AskActivity.open(ctx, AskActivity.OPEN_FILL, fill), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val to = if (open != null) chatIntent(ctx, open, null) ?: AskActivity.look(ctx) else AskActivity.open(ctx, AskActivity.OPEN_FILL, "send $t to \u201c$chat\u201d in $app")
+        val tap = PendingIntent.getActivity(ctx, 70_000 + nid, to, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val why = if (who.isEmpty()) "I couldn't confirm that's who this task means" else "I couldn't confirm that's who you meant by \u201c$who\u201d"
-        post(ctx, nid, CHANNEL_ANSWER, "Didn't send to $chat", "$why.\n$t\nFor: $taskWords\nTap to send it yourself.", ongoing = false, actions = emptyList(), tap = tap, autoCancel = true,
+        post(ctx, nid, CHANNEL_ANSWER, "Didn't send to $chat", "$why.\n${if (text.isEmpty()) "" else "$t\n"}For: $taskWords\nTap to send it yourself.", ongoing = false, actions = emptyList(), tap = tap, autoCancel = true,
             shown = "A message wasn't sent")
         Log.i("mitten", "held a send in a notification")
     }

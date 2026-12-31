@@ -144,23 +144,29 @@ class NotifReader : NotificationListenerService() {
             if (hidden) "$app|hidden|$`when`" else "$app|$title|${text.take(300)}"
 
         fun line(time: String, app: String, title: String, text: String, placeholder: String?): String =
-            if (redacted(title, text, app, placeholder)) "$time $app | $HIDDEN" else "$time $app | ${title.take(300)} | ${text.take(300)}"
+            if (redacted(title, text, app, placeholder)) "$time $app | $HIDDEN" else "$time $app | ${title.take(300)} | ${text.take(300)}${if (text.length > 300) "… (cut)" else ""}"
 
         // A run nobody started just now reads notifications nobody is watching it read, so its numbers of 4 or more digits are masked
         // and a line Android hid, or whose recovered words name a code, is left out.
         // reveal: the user's own task asks for a code, so a line Android hid comes whole.
         fun list(limit: Int, mask: Boolean = false, reveal: Boolean = false): String = synchronized(recent) {
-            if (!connected) return "error: notification access is off for Mitten; tell the user to turn it on in Mitten's settings, then phone fail"
-            val left = if (Gate.privateApps.isEmpty()) "" else "\n(apps on the user's own list of apps you stay out of are left out: if they ask about an app that isn't above, " +
-                "say it may be on that list, in Mitten's settings under \u201capps i stay out of\u201d, never that it sent nothing)"
-            if (recent.isEmpty()) return "(no notifications yet)$left"
+            val left = if (Gate.privateApps.isEmpty()) "" else "\n(Apps on the user's own list of apps you stay out of are left out: if they ask about an app that isn't above, " +
+                "say it may be on that list, in Mitten's settings under \u201capps i stay out of\u201d, never that it sent nothing.)"
+            if (recent.isEmpty()) return "(${if (left.isEmpty()) "the notification shade is empty" else "nothing you may read is in the notification shade"}; dismissed ones are gone)$left"
+            val all = recent.size <= limit
+            val head = if (all) "Everything ${if (left.isEmpty()) "" else "you may read "}still in the notification shade, newest first; dismissed ones are gone:"
+                else "The newest $limit of ${recent.size} notifications in the shade; phone notifs ${recent.size} lists them all:"
             // By when the news happened, not arrival: Messages re-posts every conversation, so arrival order puts an old text first.
-            recent.values.reversed().sortedByDescending { it.at }.take(limit).joinToString("\n") {
+            val lines = recent.values.reversed().sortedByDescending { it.at }.take(limit).joinToString("\n") {
                 // Android's own hint sends the reader to the shade, which such a run must not open for a code.
                 if (!mask) (if (reveal) it.line else it.plain ?: if (it.line.endsWith(HIDDEN)) it.line.removeSuffix(HIDDEN) + UNASKED else it.line)
                 else if (it.line.endsWith(HIDDEN) || it.keyed) it.line.substringBefore(" | ") + " | $MASKED"
                 else Memory.hideLinks(it.masked)
-            } + left
+            }
+            // Without this and the brief's word on it, the agent went on to phone replied, the calendar or a chat in 6 of 11 runs.
+            // A list the loop will cut in the middle isn't whole.
+            val end = if (all && !reveal && lines.length < AgentLoop.MAX_RESULT - 1000) "\n${if (left.isEmpty()) "That is the whole list. " else ""}If the task only asks what came in or was missed, this is final: answer from it now, with no other command, and say in a few words that it covers what is still in the shade${if (left.isEmpty()) "" else ", without the apps on that list"}." else ""
+            "$head\n$lines$left$end"
         }
 
         private const val MASKED = "(hidden in a task the user isn't watching: it looks like a one-time code or password)"
@@ -169,7 +175,8 @@ class NotifReader : NotificationListenerService() {
         // while the accessibility event for the same notification carries its words; MittenService passes those here.
         // Both run on the main thread. A placeholder waits this long for its words before it counts as hidden.
         private const val REVEAL_MS = 1500L
-        // Words are matched by app and post time, so they are used once and soon, never for a later notification.
+        // Words are matched by app and post time, so they are used once and soon, never for a later notification. Only what was in the
+        // shade before the listener connected takes older ones.
         private const val SHOWN_MS = 5000L
         private class Shown(val title: String, val text: String, val at: Long)
         private val shown = LinkedHashMap<String, Shown>()
@@ -347,13 +354,16 @@ class NotifReader : NotificationListenerService() {
     }
 
     override fun onListenerConnected() {
-        connected = true
         since = System.currentTimeMillis()
         reader = this
         synchronized(calls) { calls.clear() }
+        // Nothing told Mitten of those taken down while the listener was off.
+        synchronized(recent) { recent.clear() }
         runCatching { activeNotifications }.getOrNull()?.sortedBy { it.postTime }?.forEach { call(it, true); remember(it) }
         // A call can end while Android has the listener disconnected.
         synchronized(calls) { settle() }
+        // Last, so nothing reads the list before what is in the shade has been added to it.
+        connected = true
         Setup.handBack(this, Checks.Id.READ_NOTIFS)
     }
 
@@ -395,7 +405,7 @@ class NotifReader : NotificationListenerService() {
         val k = shownKey(sbn.packageName, n)
         var recovered = false
         if (redacted(title, text, app, placeholder) && n.`when` > 0) {
-            val real = shown.remove(k)?.takeIf { SystemClock.elapsedRealtime() - it.at < SHOWN_MS }
+            val real = shown.remove(k)?.takeIf { !fire || SystemClock.elapsedRealtime() - it.at < SHOWN_MS }
                 ?.also { kept[sbn.key] = n.`when` to it; while (kept.size > KEEP) kept.remove(kept.keys.first()) }
                 ?: kept[sbn.key]?.takeIf { it.first == n.`when` }?.second
             if (real != null) {
