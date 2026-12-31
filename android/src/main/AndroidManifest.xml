@@ -212,7 +212,7 @@
             android:excludeFromRecents="true"
             android:stateNotNeeded="true"
             android:taskAffinity=""
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|uiMode|keyboardHidden"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
