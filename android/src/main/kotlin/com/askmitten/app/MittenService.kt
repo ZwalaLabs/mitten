@@ -97,9 +97,9 @@ class MittenService : AccessibilityService() {
         // waits at most UNDER_WAIT_MS for it, as once its window is up the app beneath drops out of the windows a service can read.
         fun readUnder() {
             val svc = instance ?: return
-            if (Agent.running) return
             // An older sheet's read names the chat it opened over, and a follow-up may send there without a question.
             svc.under = null
+            if (Agent.running) return
             // Over Mitten's own app there is nothing to carry, and reading its window would hold the sheet for the whole wait.
             // The home screen isn't carried either: with it in the task the agent went back home after the task, a turn for nothing.
             if (MittenActivity.visible() || svc.lastApp == svc.launcher()) return
