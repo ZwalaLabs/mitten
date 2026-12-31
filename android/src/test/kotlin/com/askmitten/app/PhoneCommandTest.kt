@@ -28,7 +28,7 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/key", listOf("k" to "enter")), route("phone key enter"))
         assertEquals(Call.Route("/tapxy", listOf("x" to "360", "y" to "1100")), route("phone tapxy 360 1100"))
         assertEquals(Call.Route("/type", listOf("sel" to "7", "text" to "5551234")), route("phone type 7 \"5551234\""))
-        assertEquals(Call.Route("/notifs", listOf("n" to "15")), route("phone notifs"))
+        assertEquals(Call.Route("/notifs", listOf("n" to "30")), route("phone notifs"))
     }
 
     @Test
@@ -43,6 +43,13 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/people", listOf("who" to "Mei Lin")), route("phone people \"Mei Lin\""))
         assertEquals(Call.Route("/people", listOf("who" to "Mei Lin")), route("people Mei Lin"))
         assertEquals(Call.Route("/people", listOf("who" to "")), route("phone people"))
+    }
+
+    @Test
+    fun calendarTakesUpToTwoDays() {
+        assertEquals(Call.Route("/calendar", listOf("from" to "", "to" to "")), route("phone calendar"))
+        assertEquals(Call.Route("/calendar", listOf("from" to "2027-01-08", "to" to "")), route("phone calendar 2027-01-08"))
+        assertEquals(Call.Route("/calendar", listOf("from" to "2027-01-08", "to" to "2027-01-12")), route("calendar 2027-01-08 2027-01-12"))
     }
 
     @Test

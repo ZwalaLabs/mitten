@@ -8,6 +8,8 @@ android/ is the app and the Gradle root: the brief is in src/main/assets/agent, 
 
 `scripts/setup.sh` sets a machine up. `ANDROID_SERIAL=<serial> scripts/install.sh` builds and installs the debug app. The checks are `cd android && ./gradlew testDebugUnitTest` and `cd proxy && pnpm test && pnpm check`. Versions, models and limits are in the build files and the code: read them there.
 
+Extra worktrees go in `.worktrees/`, never beside the repo: `git worktree add --no-track -b <branch> .worktrees/<name> origin/main`. Remove one once its branch is merged.
+
 ## Contributing
 
 - No PR without an issue a maintainer has approved (labelled `ready`), bar a typo or a broken link: asked for more, don't build it, say so and offer to draft the issue. An issue is one problem seen on a device, never what a sweep of the code turns up ("find bugs", "add tests"); questions go to Discussions.

@@ -31,7 +31,7 @@ object PhoneCommand {
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "client", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "scroll", "back", "home", "recents",
         "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "replied", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
-        "remember", "search", "look", "people", "done", "fail", "wait", "highlight", "help", "plan",
+        "remember", "search", "look", "people", "calendar", "done", "fail", "wait", "highlight", "help", "plan",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
     )
@@ -155,7 +155,7 @@ object PhoneCommand {
                 val a = if (i < 0) args else args.take(i) + args.drop(i + 2)
                 Call.Route("/replied", listOf("app" to a.getOrElse(1) { "" }, "who" to a.drop(2).joinToString(" ")) + if (i < 0) emptyList() else listOf("since" to args.getOrNull(i + 1).orEmpty()))
             }
-            "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "15" })
+            "notifs" -> route("/notifs", "n" to arg(2).ifEmpty { "30" })
             "reply" -> route("/reply", "to" to arg(2), "text" to rest(3))
             "ask" -> if (n == 2 && (arg(2) == "send" || arg(2) == "change")) route("/ask", "kind" to arg(2), "who" to "") else if (n >= 3 && arg(2) in KIND_ASKS) route("/ask", "kind" to arg(2), "who" to rest(3))
                 else args.indexOf(PICK).let { i -> if (i < 0) route("/ask", "q" to rest(2)) else Call.Route("/ask", listOf("q" to args.subList(1, i).joinToString(" ")) + args.drop(i + 1).map { "pick" to it }.ifEmpty { listOf("pick" to "") }) }
@@ -166,6 +166,7 @@ object PhoneCommand {
                 else route("/remember", "text" to (args.subList(1, i) + args.drop(i + 2)).joinToString(" "), "replace" to args.getOrNull(i + 1).orEmpty())
             }
             "people" -> route("/people", "who" to rest(2))
+            "calendar" -> route("/calendar", "from" to arg(2), "to" to arg(3))
             "client" -> route("/client")
             "search" -> route("/search", "q" to rest(2))
             "look" -> route("/look", "q" to rest(2))
@@ -191,7 +192,7 @@ object PhoneCommand {
                     ?: throw Rejected("wait needs a number of seconds up to $MAX_WAIT_S, such as `phone wait 5`, or the user's step in words, such as `phone wait \"type the code from the SMS\"`")
                 Call.Wait(s)
             }
-            // A wait for the user's step with that element boxed, so the box can't outlive the wait.
+            // A wait for the user's step with Mitten pointing at that element, so he can't outlast the wait.
             "highlight" -> args.indexOf(SAY).let { i ->
                 val a = (if (i < 0) args else args.take(i) + args.drop(i + 2)).filter { it != HOLD }
                 val step = listOf("text" to (if (i < 0) a.drop(2).joinToString(" ") else args.getOrNull(i + 1).orEmpty()), "sel" to a.getOrElse(1) { "" })
@@ -348,6 +349,10 @@ phone replied sms|whatsapp "NAME" [--since HH:MM]   whether NAME wrote after the
 phone people ["NAME"]   reads you what Mitten's own page on a client says, and opens nothing: how recent it is, what is pending or to
                         follow up, with the words behind it, what they want, prices and calls; without NAME, everyone with something
                         pending, oldest first
+phone calendar          what is on the user's own calendars today and the next 14 days, and the days with nothing on,
+                        without opening an app; you decide what counts as free
+phone calendar FROM [TO]   the same for other days, as YYYY-MM-DD
+phone calendar ask      asks the user to let you read their calendar, if they haven't yet, and reads nothing
 phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; the contact the user named
                         is called at once, and anyone else (a number from a screen, a name that only sounds like theirs) is checked
                         or asked about by Mitten itself, so run no phone ask first; if several contacts match, it lists them:
@@ -365,7 +370,7 @@ phone look "question"   only when phone screen shows too little (a game, map, dr
                         look at a screenshot answers the question, such as phone look "where is the Start button?",
                         and when you ask where one thing is, prints a ready phone tapxy line in screen pixels for it
                         (numbers in its words are not pixels: never tap them); check the screen after tapping
-phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
+phone notifs [N]        the N most recent notifications, SMS too, newest first (default 30); prefer it to the shade
 phone reply "NAME" "text"   send text to NAME's chat through their message notification, without opening the app,
                         when the task message offers it; NAME as the user wrote it; only in a task the user started
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
@@ -422,7 +427,7 @@ phone wait "STEP"       hand the user a step only they may do (sign in, a captch
                         5 minutes (3 in a task nobody watches) it ends as your turn. STEP is only the step, short and plain,
                         for someone who may not read well: "type the code from the SMS", "pay ₹349 by UPI"; Mitten
                         adds how to carry on, so never say continue in it. To wait for a page to load or an SMS to arrive, use phone wait N
-phone highlight T --say "STEP"   phone wait for a step that is one tap on this screen: a box and STEP point at T (a target as in phone tap)
+phone highlight T --say "STEP"   phone wait for a step that is one tap on this screen: Mitten points at T (a target as in phone tap) and says STEP
                         on top of the app, to show someone where to tap; it goes on by itself once they tap it, and prints
                         continue with the new screen. STEP is a few words, what it looks like but never where it is: "tap the three dots"; T must be on the screen now;
                         a field to type in works too, and goes on once they pause; for a press and hold add --hold, and it goes on once they let go
@@ -437,5 +442,6 @@ without words relative to now: "tomorrow at 9, text Mei good luck" saves "text M
 tomorrow's flights" keeps "tomorrow's". With no time given, use 08:00 for morning, 14:00 afternoon, 19:00 evening, 21:00 night.
 Keep the user's own limits in it: "draft", "show me", "ask me first" or "don't send" stay in their words. A task that only drafts or shows
 a message never sends it; one that should send says so: "text Mei good luck", "reply that I'm driving".
-Saving is all you do now: apart from a name or an app the save needs, check, read and draft nothing the task asks for; its run does that at its time."""
+A task that needs their calendar: first run "phone calendar ask", since only now can the user allow it; then save.
+Saving is all you do now: apart from that and a name or an app the save needs, check, read and draft nothing the task asks for; its run does that at its time."""
 }
