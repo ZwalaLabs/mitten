@@ -91,6 +91,6 @@ class MemoryTest {
             "OTP 4821 EUR 50 at Amazon", "OTP 4821 Rs. 50 at Amazon", "OTP 4821 INR:50 at Amazon", "Paid 50 USD 4821 is your code", "50 USD 4821 code", "OTP for users 4821",
         )) hides(t, "4821")
         assertEquals(listOf("482913"), Memory.codesIn("验证码482913，金额USD 2500"))
-        for (t in listOf("Card ending 4821 USD transfer", "card 4821 EUR", "TRY 4821", "ALL 4821")) assertFalse(t, "4821" in Memory.maskCodes(t))
+        for (t in listOf("Card ending 4821 USD transfer", "card 4821 EUR", "Card *4821 USD transfer", "Visa •••• 4821 EUR", "TRY 4821", "ALL 4821")) assertFalse(t, "4821" in Memory.maskCodes(t))
     }
 }

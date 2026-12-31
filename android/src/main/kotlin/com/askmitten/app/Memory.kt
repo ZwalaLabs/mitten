@@ -239,8 +239,8 @@ object Memory {
     // In "OTP 482913 EUR 50" and "50 EUR 482913" the currency is the 50's, so one between two numbers counts only for a number it touches.
     private val moneyBefore = Regex("(?:$money|(?<!\\d\\s?)$money\\s+)$")
     private val moneyAfter = Regex("^\\s?$money(?![A-Za-z]|[^\\p{L}\\d]{0,3}\\d)")
-    // "your code 4821 USD", "PIN is KES 4821", and "INR 4821 is your OTP" unless that word has its own number, maybe under CODE_HIDDEN ("INR 2500 OTP 482913").
-    private val keyBefore = Regex("(?:${keyWord.pattern})(?:[\\s#]*|(?:\\s+\\p{L}+){0,4}?$SEP)(?:$money\\s*)?$", RegexOption.IGNORE_CASE)
+    // "card *4821 USD", "your code 4821 USD", "PIN is KES 4821", and "INR 4821 is your OTP" unless that word has its own number, maybe under CODE_HIDDEN ("INR 2500 OTP 482913").
+    private val keyBefore = Regex("(?:[*•…#]|\\.\\.)\\s*$|(?:${keyWord.pattern})(?:[\\s#]*|(?:\\s+\\p{L}+){0,4}?$SEP)(?:$money\\s*)?$", RegexOption.IGNORE_CASE)
     private val keyAfter = Regex("^[^\\d.,;:!?]{0,30}?(?:${keyWord.pattern})(?! hidden:|(?:$SEP|[\\s#]*)(?:\\d{3}|\\(code hidden))", RegexOption.IGNORE_CASE)
 
     // "KSh 2500 received" is an amount the user may ask about, not a code.
