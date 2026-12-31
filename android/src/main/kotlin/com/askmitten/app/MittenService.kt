@@ -1257,6 +1257,9 @@ class MittenService : AccessibilityService() {
             settle()
             i = locate(t, exactOnly = false)
             val still = shown == before
+            if (still && dir == "down") older = false
+            // A chat being read is joined screen by screen, so a screen passed here is missing from its list unless it is added.
+            if (reading() != null) readOn(shown)
             if (!still) moved = true
             if (all) list = Listed()
             if (was != null && !still && list?.met(was, dir) != true) whole = false
@@ -3113,7 +3116,7 @@ class MittenService : AccessibilityService() {
             "/longpress" -> then(if (p.containsKey("x")) gestureHold(p.int("x"), p.int("y"), "long-pressed") else pick(p) { longPress(it) })
             "/type" -> then(if (p.containsKey("sel") || p.containsKey("id")) pick(p) { type(it, p["text"]) } else type(null, p["text"]))
             "/swipe" -> swiped(swipe(p["dir"].orEmpty()))
-            "/scroll" -> scrollTo(p["sel"].orEmpty()) + "\n$shown"
+            "/scroll" -> readOn(scrollTo(p["sel"].orEmpty()) + "\n$shown")
             "/key" -> then(key(p["k"].orEmpty().trim().lowercase()))
             "/open" -> then(openApp(p["app"].orEmpty(), p["fresh"] == "1"))
             "/do" -> batch(steps)
@@ -5787,7 +5790,7 @@ class MittenService : AccessibilityService() {
             batchEnd = 0L
             batchInRun = false
         }
-        return out.append(finalScreen()).toString().let { if (parsed.any { t -> t[0].first.lowercase() == "swipe" }) readOn(it) else it }
+        return out.append(finalScreen()).toString().let { if (parsed.any { t -> t[0].first.lowercase() in setOf("swipe", "scroll") }) readOn(it) else it }
     }
 
     // One per launcher entry, not per label or package: the Oppo has Phone and Contacts as two entries of com.android.contacts.
