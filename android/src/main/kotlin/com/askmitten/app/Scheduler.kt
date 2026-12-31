@@ -305,7 +305,7 @@ object Scheduler {
     private fun callLine(watched: Boolean) = if (watched) "A call goes only through phone call \"NAME\" (with --app APP for WhatsApp and other apps), with no phone ask before it. "
     else "A call goes only through phone call \"NAME\" (with --app APP for WhatsApp and other apps), with no phone ask before it: since nobody is watching, it sends the user a notification to start the call and calls no one itself, and you finish saying so. "
 
-    fun prompt(s: Schedules.Schedule, askFirst: Boolean, orderedIn: String? = null, watched: Boolean = false): String = callLine(watched).let { call -> s.task +
+    fun prompt(s: Schedules.Schedule, askFirst: Boolean, orderedIn: String? = null, watched: Boolean = false): String = callLine(watched).let { call -> Shared.saved(s.task, s.said) +
         "\n\nThe user's ${Wording.noun(s)} \"${Schedules.describe(s)}\" started this task; the user saved it and may not be watching. " +
         (if (askFirst) (if (s.sends == false) "" else "Sending the exact message this task spells out, to the person it names, is already approved: do not ask. ") +
             "Anything else needs an approved phone ask first: placing any order (cash on delivery too), paying, " +

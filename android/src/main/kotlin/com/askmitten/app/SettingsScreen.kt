@@ -519,7 +519,7 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
         val kept = if (!records && counts == null) "nothing: no task records, and no counts of how you use me." else listOfNotNull(
             state,
             if (!records) null else "during the alpha, when you use Mitten's built-in AI, we keep a task record of each task or rule check: what you " +
-                "asked, the screen and notification text i read, the things you asked me to remember, and what i did. it's stored with Langfuse " +
+                "asked, any text you shared with me for it, the screen and notification text i read, the things you asked me to remember, and what i did. it's stored with Langfuse " +
                 "in the EU and deleted within 90 days. before storing it we hide one-time codes, passwords, card numbers and any number of 4 or " +
                 "more digits. that catches the usual forms, not every one, and everything else stays as i saw it. the AI model still sees the " +
                 "real text, so it can do the task.",
@@ -536,7 +536,7 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             (if (inApp) " a rule with a condition, like “if it's about rent”, first sends each one that matches its app, person and words to the model, masked, for a quick yes or no."
             else " rules with a condition, like “if it's about rent”, don't run with my engine: checking one needs the built-in engine.")
         listOf(
-            "when you ask" to "$route while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
+            "when you ask" to "$route text you share with me from another app goes along with what you ask about it, and not before. while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
             "what we keep during the alpha" to kept,
             "your contacts" to "if you let me, i look up the person you name, like “text Kenji”, in the contacts on this phone. only the names and numbers that match go to the model with that task. i never send your whole list, and i don't change it.",
             "your calendar" to "if you let me, i read the calendars on this phone when a task needs them, like “am i free Friday?”. the names, times and places of the events on the days i look at, and your calendars' names (often your email address), go to the model with that task. i don't read who else is invited or an event's notes, and reading changes nothing.",

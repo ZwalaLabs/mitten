@@ -84,12 +84,17 @@ class AskActivity : Activity() {
     private lateinit var resultBox: FrameLayout
     private lateinit var chipRow: LinearLayout
     private lateinit var chips: View
+    private lateinit var quote: LinearLayout
+    private lateinit var quoteText: TextView
+    private lateinit var quoteCut: TextView
     private lateinit var fix: LinearLayout
     private lateinit var field: EditText
     private lateinit var action: ImageButton
     private lateinit var inputRow: View
     private lateinit var talkRow: View
     private lateinit var talkMic: View
+    // Text another app shared: it goes along with the next task sent from here, and is gone once the sheet is.
+    private var shared: String? = null
     // At rest the sheet offers the mic, as home does; the field shows once the user picks the keyboard.
     private var typed = false
     // The keyboard leaves too little room above it for the whole head.
@@ -214,7 +219,7 @@ class AskActivity : Activity() {
         window.decorView.viewTreeObserver.addOnGlobalLayoutListener {
             val v = window.decorView
             val now = Build.VERSION.SDK_INT >= 30 && v.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true &&
-                Rect().also(v::getWindowVisibleDisplayFrame).height() < dp(HEAD_ROOM)
+                Rect().also(v::getWindowVisibleDisplayFrame).height() < dp(if (shared == null) HEAD_ROOM else HEAD_ROOM + Space.s96)
             val flat = low()
             if (now != cramped || flat != low) {
                 cramped = now
@@ -230,6 +235,10 @@ class AskActivity : Activity() {
         if (savedInstanceState == null && assisted && !Agent.running && fresh(intent) && Prefs.listenOnOpen(this)) autoListen()
         if (savedInstanceState == null) fromApp(intent)
         if (savedInstanceState == null) rose(intent)
+        savedInstanceState?.getString(STATE_SHARED)?.let {
+            shared = it
+            put(savedInstanceState.getString(STATE_FIELD).orEmpty())
+        }
         if (savedInstanceState?.getBoolean(STATE_REPLAY) == true) handle(intent, draw = false)
     }
 
@@ -238,6 +247,10 @@ class AskActivity : Activity() {
         outState.putBoolean(STATE_RESULT, showResult)
         outState.putBoolean(STATE_RUNNING, wasRunning)
         outState.putBoolean(STATE_REPLAY, replay)
+        if (shared != null) {
+            outState.putString(STATE_SHARED, shared)
+            outState.putString(STATE_FIELD, field.text.toString())
+        }
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -255,6 +268,8 @@ class AskActivity : Activity() {
     // An assist hold replayed after a rebuild still has to be fresh (EXTRA_AT) to start listening.
     private fun handle(intent: Intent?, draw: Boolean) {
         recover()
+        // Only a plain look at the sheet, which carries nothing, keeps shared text; anything else is a new request.
+        if (intent?.extras != null) letGo()
         if (intent?.hasExtra(EXTRA_RESULT) == true) showResult = intent.getBooleanExtra(EXTRA_RESULT, false)
         // A sheet reused for an answer must not stay on an old "i couldn't start." that outranks it.
         if (intent?.getBooleanExtra(EXTRA_RESULT, false) == true) trouble = null
@@ -274,7 +289,7 @@ class AskActivity : Activity() {
         showing = true
         MittenActivity.covered()
         // What the user was writing survives a sheet that closed or was replaced, and the end of the run it was meant for.
-        if (field.text.isEmpty() && draft.isNotEmpty()) put(draft)
+        if (shared == null && field.text.isEmpty() && draft.isNotEmpty()) put(draft)
         // The power button opens the sheet in the assistant's own task, so a question or an answer started from the app opens a
         // second one over it; the one underneath would keep showing what it last drew, such as a question already answered.
         sheets.filter { it !== this }.forEach { it.finish() }
@@ -311,6 +326,12 @@ class AskActivity : Activity() {
 
     private fun settling() = SystemClock.uptimeMillis() - roseAt < ROSE_GUARD_MS
 
+    // A sheet that came back taller than it left kept its old height in 2 of 15 tries (Android 15), with the field squashed under the quote.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) sheet.requestLayout()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean = settling() || super.onTouchEvent(event)
 
     // Back from Settings with the problem fixed, the sheet should not keep saying it is broken.
@@ -338,7 +359,7 @@ class AskActivity : Activity() {
         // Back in front, the question is read again from the start.
         quietQuestion()
         Agent.typing(false)
-        draft = field.text.toString()
+        if (shared == null) draft = field.text.toString()
         resumed = false
         showing = false
         MittenService.sheetLeft()
@@ -462,6 +483,17 @@ class AskActivity : Activity() {
             clipToPadding = false
             addView(chipRow)
         }
+        quoteText = text(Type.text18).apply {
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        quoteCut = text(Type.text16, "it's long, so i'll read only the first part.", Look.soft)
+        quote = column {
+            background = box(Look.card, Radius.card)
+            setPadding(dp(Space.s16), dp(Space.s16), dp(Space.s16), dp(Space.s16))
+            addView(quoteText)
+            addView(quoteCut, lp { topMargin = dp(Space.s8) })
+        }
         fix = button("set me up", Btn.PRIMARY) { if (!settling()) fixGo?.invoke() }
 
         field = EditText(this).apply {
@@ -570,6 +602,7 @@ class AskActivity : Activity() {
             addView(answers, lp { topMargin = dp(Space.s16) })
             addView(memoButtons, lp { topMargin = dp(Space.s16) })
             addView(controls, lp())
+            addView(quote, lp { topMargin = dp(Space.s24) })
             addView(fix, lp { topMargin = dp(Space.s24) })
             addView(input, lp { topMargin = dp(Space.s16) })
             addView(FrameLayout(this@AskActivity).apply {
@@ -653,6 +686,7 @@ class AskActivity : Activity() {
             OPEN_LISTEN -> if (!Agent.running && awake()) autoListen()
             OPEN_TYPE -> type(null)
             OPEN_FILL -> type(i.getStringExtra(EXTRA_TEXT))
+            OPEN_SHARED -> attach(i.getStringExtra(EXTRA_TEXT).orEmpty())
             OPEN_FAILED -> if (!Agent.running) {
                 if (Checks.blocking(this) != null) setupFailed()
                 else fail(Trouble.START, i.getStringExtra(EXTRA_TEXT) ?: ENGINE_LINE) { openHome(MittenActivity.Page.SETTINGS) }
@@ -673,6 +707,25 @@ class AskActivity : Activity() {
         field.requestFocus()
         window.setSoftInputMode((window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE.inv()) or WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         field.post { getSystemService(InputMethodManager::class.java).showSoftInput(field, 0) }
+    }
+
+    // It never joins a task under way, nor words typed before it came: those wait in `draft`.
+    private fun attach(text: String) {
+        if (Agent.running) {
+            busy = true
+            return
+        }
+        shared = text
+        showResult = false
+        oops = false
+        trouble = null
+        put("")
+    }
+
+    private fun letGo() {
+        if (shared == null) return
+        shared = null
+        put(draft)
     }
 
     private fun fail(kind: Trouble, line: String, gone: () -> Boolean = { false }, fix: (() -> Unit)? = null) {
@@ -723,6 +776,9 @@ class AskActivity : Activity() {
         if (!running) {
             busy = false
             typingInRun = false
+        } else if (shared != null) {
+            letGo()
+            busy = true
         }
         val proposal = if (!running) Agent.proposal() else null
         val memo = Agent.memory()
@@ -821,8 +877,8 @@ class AskActivity : Activity() {
                 state = "running"
                 trouble = null
                 head.eye.mood = PebbleView.Mood.WORKING
-                val sending = Agent.sending?.takeIf { !Agent.stopped && !busy }
-                head.title.say(if (Agent.stopped) "stopping…" else if (busy) "still on this one." else if (sending != null) "sending to ${sending.first} in ${NotifReply.CANCEL_MS / 1000} seconds." else "on it.")
+                val sending = Agent.sending?.takeIf { !Agent.stopped }
+                head.title.say(if (Agent.stopped) "stopping…" else if (sending != null) "sending to ${sending.first} in ${NotifReply.CANCEL_MS / 1000} seconds." else if (busy) "still on this one." else "on it.")
                 stopBtn.relabel(if (sending != null) "don't send" else "stop")
                 head.line.text = when {
                     sending != null -> "“${sending.second}”"
@@ -887,8 +943,8 @@ class AskActivity : Activity() {
                 }
                 // Only recovery is offered under an answer. A stopped task starts over only if the user started it here; one that
                 // couldn't be done can always be tried again. A Try again of a routine or rule is still that routine's or rule's run, so it isn't "mine".
-                val mine = Agent.task == asked && Agent.userTask
-                chipList = if (stopped && mine) listOf(Chip("start over") { send(Agent.task) }) else emptyList()
+                val mine = Agent.task == asked?.display && Agent.userTask
+                chipList = if (stopped && mine) listOf(Chip("start over") { asked?.let { if (start(it)) submittedNow(it.display, voice = false, added = false) } }) else emptyList()
                 val again = if (failed) Agent.logId?.let { Agent.retryFor(it) } else null
                 if (again != null) {
                     fix.relabel("try again")
@@ -919,7 +975,7 @@ class AskActivity : Activity() {
             else -> {
                 state = "idle"
                 head.eye.mood = PebbleView.Mood.IDLE
-                head.title.say("what\u00A0should i do?")
+                head.title.say(if (shared == null) "what\u00A0should i do?" else "what should i do with this?")
                 head.line.text = "say it or type it. i'll use your apps for you."
                 resting = true
             }
@@ -931,22 +987,24 @@ class AskActivity : Activity() {
             stopVisible = true
             stopBtn.relabel("stop reading")
         }
-        menu.visibility = if (resting) View.VISIBLE else View.GONE
         head.eye.isClickable = Agent.waiting
         // The question in large text, and the field over a small phone's keyboard, need his room more than he does.
         val brief = cramped && !approveVisible
         val asking = approveVisible || memoVisible
+        // Over a small phone's keyboard the quote and the field are all that fit, and all the user needs while typing.
+        val bare = brief && shared != null && state == "idle"
+        menu.visibility = if (resting && !bare) View.VISIBLE else View.GONE
         arrange()
         source.visibility = if (low && (large() || Agent.picking)) View.GONE else View.VISIBLE
         sourceIcon.visibility = source.visibility
-        head.eye.visibility = if (brief || large() && (asking || low) || low && (asking || goOnVisible)) View.GONE else View.VISIBLE
-        head.line.visibility = if (brief && state == "idle" || low && asking && !judging && !answering && held == null) View.GONE else View.VISIBLE
+        head.eye.visibility = if (brief || large() && (asking || low) || low && (asking || goOnVisible || shared != null)) View.GONE else View.VISIBLE
+        head.line.visibility = if ((brief || shared != null) && state == "idle" || low && asking && !judging && !answering && held == null) View.GONE else View.VISIBLE
         // On a phone held sideways it would push the question itself off the sheet.
         head.title.visibility = if (low && approveVisible) View.GONE else View.VISIBLE
         head.title.lead = !brief
         // Without him the title starts beside the menu button, which reaches this far past the sheet's padding.
         head.title.setPadding(0, 0, if (brief && resting) dp(Space.s16 + Size.round - Space.s24) + dp(Space.s8) else 0, 0)
-        head.view.visibility = if (taskMic) View.GONE else View.VISIBLE
+        head.view.visibility = if (taskMic || bare) View.GONE else View.VISIBLE
         voice.visibility = if (taskMic) View.VISIBLE else View.GONE
         ripples.active = taskMic
         if (justStarted) stopShown = SystemClock.uptimeMillis()
@@ -1019,9 +1077,14 @@ class AskActivity : Activity() {
         // Mid-question the only useful controls are yes and no. Mid-run only stop shows, unless steps are shown: then the field
         // stays under stop, so more words can go to the built-in engine's run; Termux's can't take them.
         val inputOk = !(listening || approveVisible || memoVisible || running && (!Agent.inApp || !dev && !typingInRun))
-        val talk = inputOk && resting && !typed && field.text.isEmpty()
+        val talk = inputOk && resting && !typed && field.text.isEmpty() && shared == null
         inputRow.visibility = if (inputOk && !talk) View.VISIBLE else View.GONE
         talkRow.visibility = if (talk) View.VISIBLE else View.GONE
+        quote.visibility = if (inputOk && shared != null) View.VISIBLE else View.GONE
+        shared?.let {
+            quoteText.say(it.take(QUOTED).replace(Regex("\\s+"), " ") + if (it.length > QUOTED) "…" else "")
+            quoteCut.visibility = if (it.length > Shared.MAX) View.VISIBLE else View.GONE
+        }
         setChips(chipList)
         renderAction()
         if (state != shownState) {
@@ -1592,7 +1655,7 @@ class AskActivity : Activity() {
             if (spoken.isNotBlank()) {
                 hear(-2f)
                 waitOut(PAUSE_MS)
-                if (!heardInRun && !Agent.running) early(spoken)
+                if (!heardInRun && !Agent.running && shared == null) early(spoken)
             }
             render()
         }
@@ -1710,7 +1773,7 @@ class AskActivity : Activity() {
         typed = false
         if (listening) stopMic()
         // Mid-run, the words join the task under way; the model reads them before its next step.
-        if (Agent.running) {
+        if (Agent.running && shared == null) {
             if (!Agent.follow(this, prompt)) {
                 missed = true
                 return render()
@@ -1725,9 +1788,10 @@ class AskActivity : Activity() {
             return
         }
         // Only words sent from the field clear it; a Try again leaves the user's draft alone.
-        if (start(Agent.Retry(prompt, prompt, null, interactive = true))) {
+        val r = Agent.Retry(shared?.let { Shared.prompt(prompt, it) } ?: prompt, prompt, null, interactive = true)
+        if (start(r)) {
             submittedNow(prompt, voice, added = false)
-            clearSent(prompt)
+            clearSent(r)
         }
     }
 
@@ -1743,19 +1807,20 @@ class AskActivity : Activity() {
         i?.getStringExtra(EXTRA_RETRY) != null -> "retry"
         i?.getBooleanExtra(EXTRA_ROSE, false) == true -> "answer_rose"
         i?.getBooleanExtra(EXTRA_RESULT, false) == true -> "answer"
-        i?.getStringExtra(EXTRA_APP) == MittenActivity.KEY -> "app"
+        i?.getStringExtra(EXTRA_APP) == MittenActivity.KEY -> if (i.getStringExtra(EXTRA_OPEN) == OPEN_SHARED) "share" else "app"
         else -> "other"
     }
 
-    private fun clearSent(prompt: String) {
-        if (field.text.toString().trim() != prompt) return
+    private fun clearSent(r: Agent.Retry) {
+        if (field.text.toString().trim() != r.display.trim()) return
+        if (Shared.attached(r.prompt)) return put(draft)
         draft = ""
         field.setText("")
     }
 
     // After a permission dialog, a task that was typed is still in the field; a Try again's never is.
     private fun startPending(p: Agent.Retry) {
-        if (start(p) && p.origin == null && p.interactive) clearSent(p.prompt.trim())
+        if (start(p) && p.origin == null && p.interactive) clearSent(p)
     }
 
     // A task typed here, or a Try again: a rule's or routine's run comes back with its own words, origin and trust,
@@ -1792,8 +1857,11 @@ class AskActivity : Activity() {
             return false
         }
         AgentLoop.submitAt = at
+        val kept = shared
+        shared = null
         val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, draftOnly = r.draftOnly)
         if (error != null) {
+            shared = kept
             Log.w(TAG, "could not start: $error")
             hideKeyboard()
             if (Checks.blocking(this) != null) setupFailed()
@@ -1802,7 +1870,7 @@ class AskActivity : Activity() {
             render()
             return false
         }
-        asked = task
+        asked = r
         trouble = null
         submitted = true
         Agent.sheet = Agent.Sheet(userOpened = false, close = closer)
@@ -1869,6 +1937,9 @@ class AskActivity : Activity() {
         const val OPEN_TYPE = "type"
         const val OPEN_FILL = "fill"
         const val OPEN_FAILED = "failed"
+        const val OPEN_SHARED = "shared"
+        // More than its three lines hold on any phone, so TalkBack never reads out a whole article.
+        private const val QUOTED = 300
         private const val SETUP_LINE = "i can't see your screen yet. it takes a minute to fix."
         private const val ENGINE_LINE = "my engine isn't answering."
         private const val SAY_YES_NO = "say yes or no."
@@ -1897,7 +1968,7 @@ class AskActivity : Activity() {
 
         // The last task typed or said here, so "start over" is offered only for a run the user started.
         @Volatile
-        private var asked: String? = null
+        private var asked: Agent.Retry? = null
 
         // Agent.show() reads this from service threads.
         private val sheets = java.util.concurrent.CopyOnWriteArrayList<AskActivity>()
@@ -1931,6 +2002,8 @@ class AskActivity : Activity() {
         private const val HIDE_POLL_MS = 1_000L
         private const val STATE_RUNNING = "running"
         private const val STATE_REPLAY = "replay"
+        private const val STATE_SHARED = "shared"
+        private const val STATE_FIELD = "field"
 
         fun open(ctx: Context, how: String, text: String? = null): Intent = Intent(ctx, AskActivity::class.java)
             .putExtra(EXTRA_APP, MittenActivity.KEY).putExtra(EXTRA_OPEN, how).putExtra(EXTRA_TEXT, text)

@@ -120,7 +120,7 @@ object NotifReply {
         val others = all.filter { !it.group && Names.tokens(it.title).firstOrNull() == first }
         if (others.isNotEmpty()) {
             val who = others.joinToString(" and ") { their(it) }
-            val r = Agent.replyVerdict(ctx)?.to
+            val r = Agent.replyVerdict(ctx)?.named
             if (r != null && others.none { forThem(r, it) }) return "error: not sent: no notification from $to is showing. $who is someone else, " +
                 "so don't message them. Look for $to in the app; if there is no chat with $to, tell the user so"
             if (r != null && !r.equals(to, ignoreCase = true)) return "error: not sent: no notification from $to is showing, and the task reads as addressed to " +
