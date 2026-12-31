@@ -205,10 +205,12 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- stateNotNeeded: if Mitten is killed while asking, Android starts this again, and it closes the question left over it. -->
         <activity
             android:name=".PermissionActivity"
             android:exported="false"
             android:excludeFromRecents="true"
+            android:stateNotNeeded="true"
             android:taskAffinity=""
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
