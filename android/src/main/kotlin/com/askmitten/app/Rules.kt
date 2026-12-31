@@ -171,7 +171,7 @@ object Rules {
     }
 
     // Told "if this task itself calls someone", the model put the line in its reply for a task that only mentions a call (8 of 20
-    // saves), so a cheap model call reads the task first. Null when it couldn't answer.
+    // saves), so a cheap model call reads the task first. Null when it couldn't answer in time; the time is short because the saved notice and its Undo wait for it.
     private fun calls(ctx: Context, task: String): Boolean? = if (!Prefs.inApp(ctx)) null else runCatching {
         Endpoint.yes(ctx, listOf(
             "You read a task that a phone assistant will run by itself later. Answer with one word, yes or no.\n" +
@@ -180,7 +180,7 @@ object Rules {
                 "phone the pharmacy and ask for my order: yes\nllama a Lucía por WhatsApp: yes\n" +
                 "tell me to ring the dentist: no\ntext Mei that I'm on a call until 3: no\nread out today's missed calls: no",
             "Task: $task\n\nYes or no?",
-        ), RunSource.USER, "saved call check")
+        ), RunSource.USER, "saved call check", deadlineMs = 5_000)
     }.getOrNull()
 
     // A saved rule the new one repeats, so adding it warns first.
