@@ -394,6 +394,9 @@ class MittenService : AccessibilityService() {
         private const val NOTIFS_OFF = "error: notification access is off for Mitten, so you can't see what came in. Don't look for it elsewhere (the shade, the user's " +
             "apps or chats) and don't ask again: say that you couldn't look, and that the switch is \"read notifications\" in Mitten's settings"
         private const val NOTIFS_LATE = "error: notification access is on, but Android hasn't handed over the notifications yet; run `phone wait 5`, then try once more. If that fails too, say that you couldn't look yet, and to ask again in a minute"
+        // Without this, asked to cancel a reminder that isn't there, it searched other apps for minutes or cancelled another one.
+        private const val SAVED_ALL = "\nThat is every reminder, routine and rule there is. Asked to cancel or change one that isn't here, " +
+            "say so now and name what is saved: cancel none of these instead, and look in no other app."
         private const val JUST_ON = "notification access only came on now, so your reply must say that it covers only what was still in the shade."
         private const val MAX_TURN = 160
         private const val OWN_SCREEN = "Mitten's own screen is showing; use phone home or phone open to continue."
@@ -1113,7 +1116,7 @@ class MittenService : AccessibilityService() {
         "/done" -> { Agent.done(this, p["text"].orEmpty(), p["run"]?.toIntOrNull(), failed = (p["exit"]?.toIntOrNull() ?: 0) !in setOf(0, 124, 143)); "ok" }
         "/notifs" -> notifs(p.int("n").takeIf { it > 0 } ?: 30, run)
         // rules, schedules and unschedule are the old verbs, kept working for prompts written before saved and cancel.
-        "/saved", "/rules", "/schedules" -> SavedTasks.list(this)
+        "/saved", "/rules", "/schedules" -> SavedTasks.list(this) + SAVED_ALL
         "/cancel" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
         "/when" -> if (!Agent.running) NO_RUN else addRule(p, run)
         "/remember" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else remember(p["text"].orEmpty(), p["replace"], run)
