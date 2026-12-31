@@ -20,6 +20,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityWindowInfo
 import java.io.File
 import java.io.IOException
@@ -175,7 +176,7 @@ class MittenService : AccessibilityService() {
         private const val MAX_HEADERS = 50
         private const val MAX_LINE = 65536
         private val KEY_WORDS = listOf("enter", "search", "send", "done", "tab", "back", "home", "recents", "notifications", "quicksettings")
-        private val ACTIONS = setOf("/tap", "/tapxy", "/longpress", "/set", "/type", "/swipe", "/key", "/open", "/do", "/intent", "/link", "/chat", "/call", "/reply", "/wait")
+        private val ACTIONS = setOf("/tap", "/tapxy", "/longpress", "/set", "/type", "/swipe", "/scroll", "/key", "/open", "/do", "/intent", "/link", "/chat", "/call", "/reply", "/wait")
         private const val MAX_STEPS = 10
         private const val TARGET_WAIT_MS = 3000L
         private const val IME_EFFECT_MS = 2000L
@@ -196,6 +197,10 @@ class MittenService : AccessibilityService() {
         private const val MAX_PASSED = 80
         // A line that changes by itself, such as a countdown, hides that a page has stood still at its end.
         private const val PASS_MS = 20_000L
+        // A swipe with its read takes 1.2 to 1.9 s on the emulator, so PASS_MS mostly ends a search first.
+        private const val MAX_SEEK = 20
+        private const val MORE_MS = 2_000L
+        private const val SWIPE_REACH = 0.22f
         // How long an answer stays where it points, and about what fits beside it in four lines.
         private const val ANSWER_MS = 8_000
         private const val MAX_POINT = 60
@@ -394,6 +399,11 @@ class MittenService : AccessibilityService() {
         private const val NOTIFS_OFF = "error: notification access is off for Mitten, so you can't see what came in. Don't look for it elsewhere (the shade, the user's " +
             "apps or chats) and don't ask again: say that you couldn't look, and that the switch is \"read notifications\" in Mitten's settings"
         private const val NOTIFS_LATE = "error: notification access is on, but Android hasn't handed over the notifications yet; run `phone wait 5`, then try once more. If that fails too, say that you couldn't look yet, and to ask again in a minute"
+        // Without this, asked to cancel a reminder that isn't there, it searched other apps for minutes. Said of every request and not
+        // only of a cancel, it answered "bring back the morning note" with "nothing to cancel" in 3 of 4 runs.
+        private const val SAVED_ALL = "\nThat is every reminder, routine and rule there is. When the user wants one cancelled, they may name it in " +
+            "other words, so go by what it is about: if one fits, do it without asking; if several do, ask which; if none does, say so now and name " +
+            "what is saved, and look in no other app unless the user named it."
         private const val JUST_ON = "notification access only came on now, so your reply must say that it covers only what was still in the shade."
         private const val MAX_TURN = 160
         private const val OWN_SCREEN = "Mitten's own screen is showing; use phone home or phone open to continue."
@@ -1113,7 +1123,7 @@ class MittenService : AccessibilityService() {
         "/done" -> { Agent.done(this, p["text"].orEmpty(), p["run"]?.toIntOrNull(), failed = (p["exit"]?.toIntOrNull() ?: 0) !in setOf(0, 124, 143)); "ok" }
         "/notifs" -> notifs(p.int("n").takeIf { it > 0 } ?: 30, run)
         // rules, schedules and unschedule are the old verbs, kept working for prompts written before saved and cancel.
-        "/saved", "/rules", "/schedules" -> SavedTasks.list(this)
+        "/saved", "/rules", "/schedules" -> SavedTasks.list(this) + SAVED_ALL
         "/cancel" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
         "/when" -> if (!Agent.running) NO_RUN else addRule(p, run)
         "/remember" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else remember(p["text"].orEmpty(), p["replace"], run)
@@ -1211,18 +1221,13 @@ class MittenService : AccessibilityService() {
             i = locate(t, exactOnly = false)
         }
         // Words further down are scrolled to, or further up from the page's end; not right after a tap, where a wrong guess would hold the user up.
-        var dir = "up"
-        var moved = false
         val saw = LinkedHashSet<String>()
-        while (from == null && "$i".startsWith(Labels.NO_MATCH) && saw.size < MAX_PASSED && SystemClock.uptimeMillis() - start < PASS_MS && nodes.any { it.isScrollable } && !ringing() && !Agent.halted()) {
-            saw += texts.filter { it.isNotEmpty() }.map { clip(it, MAX_CALLEE) }
-            before = shown
-            if (acted { swipe(dir) }.startsWith("error")) break
-            settle()
-            i = locate(t, exactOnly = false)
-            if (shown != before) moved = true
-            else if (!moved && dir == "up" && nodes.any { AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD in it.actionList }) dir = "down"
-            else return "$i, and scrolling to the end passed only: ${saw.joinToString("; ")}\n$shown"
+        if (from == null) seek(t, i) {
+            (saw.size < MAX_PASSED && SystemClock.uptimeMillis() - start < PASS_MS && !ringing() && !Agent.halted())
+                .also { if (it) saw += texts.filter { s -> s.isNotEmpty() }.map { s -> clip(s, MAX_CALLEE) } }
+        }.let {
+            i = it.at
+            if (it.ended) return "$i, and scrolling to the end passed only: ${saw.joinToString("; ")}\n$shown"
         }
         val at = i as? Int ?: return if (t.num > 0) i else "$i\n$shown"
         cutOff(nodes[at])?.let { if (!acted { swipe(it) }.startsWith("error")) settle() }
@@ -1232,6 +1237,162 @@ class MittenService : AccessibilityService() {
         val dm = realMetrics()
         if (nowAt(nodes[at])?.let { it.width().toLong() * it.height() > dm.widthPixels.toLong() * dm.heightPixels / 2 } != false) return "error: [${at + 1}] fills most of the screen; point at one thing in it"
         return at
+    }
+
+    // at: what locate said last. ended: there was no further to go. whole: every row from the list's one end to the other was read.
+    // moved: a swipe changed the screen. refused: why one wasn't made.
+    private class Sought(val at: Any, val swipes: Int, val ended: Boolean = false, val whole: Boolean = false, val moved: Boolean = false, val refused: String? = null)
+
+    // Scrolls down until t shows, for as long as may allows; then back up where nothing moved or, with all, where rows were left out.
+    private fun seek(t: Target, found: Any, all: Boolean = false, may: () -> Boolean): Sought {
+        var i = found
+        var dir = "up"
+        var moved = false
+        var again = false
+        var swipes = 0
+        var list = if (all) Listed() else null
+        // Every row since one end of the list was read.
+        var whole = list?.more("down") == false
+        while ("$i".startsWith(Labels.NO_MATCH) && nodes.any { it.isScrollable } && may()) {
+            val before = shown
+            val was = list
+            val r = acted { swipe(dir) }
+            if (r.startsWith("error")) return Sought(i, swipes, refused = r)
+            swipes++
+            settle()
+            i = locate(t, exactOnly = false)
+            val still = shown == before
+            if (still && dir == "down") older = false
+            // A chat being read is joined screen by screen, so a screen passed here is missing from its list unless it is added.
+            if (reading() != null) readOn(shown)
+            if (!still) moved = true
+            if (all) list = Listed()
+            if (was != null && !still && list?.met(was, dir) != true) whole = false
+            // An endless list adds rows only once its end shows.
+            val by = SystemClock.uptimeMillis() + MORE_MS
+            while (!still && "$i".startsWith(Labels.NO_MATCH) && list?.more(dir, was) == false && SystemClock.uptimeMillis() < by && pause(POLL_MS) == null) {
+                i = locate(t, exactOnly = false)
+                list = Listed()
+            }
+            val more = list?.more(dir, was)
+            // A page that is still loading can miss a swipe.
+            val missed = still && more == true && !again
+            again = missed
+            if (missed || !still && more != false) continue
+            val back = if (list != null) !whole && list.more("down") == true && !list.inSheet() else !moved && nodes.any { AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD in it.actionList }
+            if (dir == "down" || !back) return Sought(i, swipes, ended = true, whole = whole && more == false, moved = moved)
+            dir = "down"
+            whole = more == false
+        }
+        return Sought(i, swipes, moved = moved)
+    }
+
+    // The list a swipe starts on, as the screen was last read.
+    private inner class Listed {
+        private val dm = realMetrics()
+        private val h = keyboardTop()?.first ?: dm.heightPixels
+        private val lists = under(0.5f + SWIPE_REACH)
+        // As last read, a web page that has grown can still say that it ends.
+        private val says = lists.map { nodes[it].apply { refresh() }.actionList }
+        private val list = lists.lastOrNull()?.let { nodes[it] }
+        // By its place in the list too, where the list tells it: a row that has gone gives its node to another.
+        private val rows = nodes.indices.filter { texts[it].isNotEmpty() && list != null && bounds[lists.last()].contains(bounds[it]) }.mapNotNull { i ->
+            generateSequence(nodes[i]) { it.parent }.firstOrNull { it.parent == list }?.let { (nodes[i] to it.collectionItemInfo?.rowIndex) to (texts[i] to bounds[i]) }
+        }.toMap()
+
+        // Words another row says too may have come with a reused node, as a web page doesn't tell a row's place.
+        private fun once(row: Pair<String, Rect>) = rows.values.none { it.first == row.first && !Rect.intersects(it.second, row.second) }
+
+        // The innermost last; a carousel is too low to be one.
+        private fun under(y: Float) = nodes.indices.filter {
+            nodes[it].isScrollable && bounds[it].contains(dm.widthPixels / 2, (h * y).toInt()) && bounds[it].height() >= bounds[it].width() / 2
+        }
+
+        // Whether the list itself says a swipe that way brings more of it; null when it says nothing. Pages swiped sideways go
+        // forward too, so what is around the list counts only when it names the direction, and a list other than was, which the
+        // swipe began on, may be a carousel the page brought along.
+        fun more(dir: String, was: Listed? = null): Boolean? {
+            if (was != null && list != was.list) return null
+            val up = dir == "up"
+            val (on, back) = listOf(AccessibilityAction.ACTION_SCROLL_FORWARD, AccessibilityAction.ACTION_SCROLL_BACKWARD).let { if (up) it else it.reversed() }
+            val named = if (up) AccessibilityAction.ACTION_SCROLL_DOWN else AccessibilityAction.ACTION_SCROLL_UP
+            return if (on in says.lastOrNull().orEmpty() || says.any { named in it }) true else if (back in says.lastOrNull().orEmpty()) false else null
+        }
+
+        // Whether a row read before the swipe moved with it and is still there. With none, rows flew past unread, as in Google
+        // Contacts, whose list is lower than a swipe is long. A row cut off by the list's edge says only part of its words.
+        fun met(was: Listed, dir: String) = list == was.list && rows.any { (n, now) ->
+            val then = was.rows[n] ?: return@any false
+            val by = now.second.top - then.second.top
+            (if (dir == "up") by < 0 else by > 0) && (then.first in now.first || now.first in then.first) && once(now) && was.once(then)
+        }
+
+        // A swipe down can drag a sheet shut, as on the share sheet, or land above it and close it.
+        fun inSheet() = under(0.5f - SWIPE_REACH).isEmpty() || generateSequence(nodes[lists.last()]) { it.parent }.any { n ->
+            n.actionList.any { it == AccessibilityAction.ACTION_DISMISS || it == AccessibilityAction.ACTION_COLLAPSE }
+        }
+    }
+
+    // Any words are a label here: a number is what a row says, never an element. Its numbers are those of the screen last printed.
+    private fun scrollTo(raw: String): String {
+        val t = target(raw).let { if (it.num > 0) Target(text = raw.trim()) else it }
+        if (t.id == null && t.text.isBlank()) return "error: scroll needs the words to look for, such as `phone scroll to \"About phone\"`; to move one screen, use `phone swipe up`"
+        val start = SystemClock.uptimeMillis()
+        val run = Agent.logId
+        val inRun = Agent.running
+        fun stop() = guard() ?: when {
+            Agent.logId != run || inRun && !Agent.running -> ENDED
+            ringing() -> RINGING
+            !getSystemService(android.os.PowerManager::class.java).isInteractive || getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked ->
+                "error: stopped looking: the screen is off or the phone is locked"
+            else -> typingHold()
+        }
+        var i = locate(t, exactOnly = false)
+        // The step before may have opened a page that is still coming up.
+        if (batchEnd > 0 && "$i".startsWith(Labels.NO_MATCH)) {
+            settle()
+            i = locate(t, exactOnly = false)
+        }
+        // Its page may still be drawing.
+        while ("$i".startsWith(Labels.NO_MATCH) && nodes.none { it.isScrollable } && SystemClock.uptimeMillis() - start < TARGET_WAIT_MS && stop() == null) {
+            Thread.sleep(POLL_MS)
+            i = locate(t, exactOnly = false)
+        }
+        val window = nodes.firstOrNull()?.windowId
+        val left = if (batchEnd > 0) batchEnd - System.currentTimeMillis() - TARGET_WAIT_MS else PASS_MS
+        var n = 0
+        var last = start
+        val s = seek(t, i, all = true) {
+            val now = SystemClock.uptimeMillis()
+            // One swipe took 9 s on a web page of 1,000 rows, so one that would end too late isn't begun.
+            val fits = now - start + (now - last) < left
+            last = now
+            n++ < MAX_SEEK && fits && nodes[0].windowId == window && stop() == null
+        }
+        i = s.at
+        Log.i(AgentLoop.TAG, "scroll to: ${s.swipes} swipes in ${SystemClock.uptimeMillis() - start} ms")
+        // The swipe that brings a row out can carry it off the other side; then the way back.
+        if (i is Int && s.swipes > 0) cutOff(nodes[i])?.let {
+            for (dir in listOf(it, if (it == "up") "down" else "up")) {
+                if (stop() != null || acted { swipe(dir) }.startsWith("error")) break
+                settle()
+                i = locate(t, exactOnly = false)
+                if (!"$i".startsWith(Labels.NO_MATCH)) break
+            }
+        }
+        (i as? Int)?.let { return "found: [${it + 1}] ${role(nodes[it])} \"${texts[it]}\"" }
+        val out = "$i"
+        if (" elements match " in out) return "found: " + out.removePrefix("error: ")
+        if (!out.startsWith(Labels.NO_MATCH)) return out
+        (s.refused ?: stop())?.let { return it }
+        val what = out.removePrefix(Labels.NO_MATCH).trim()
+        return when {
+            nodes.isEmpty() -> out
+            nodes[0].windowId != window -> "error: $what not found: another screen came up during the search"
+            s.whole -> "error: $what isn't in this list, searched from end to end"
+            !s.moved && nodes.none { n -> n.isScrollable && n.actionList.any { it == AccessibilityAction.ACTION_SCROLL_FORWARD || it == AccessibilityAction.ACTION_SCROLL_BACKWARD } } -> "$out, and nothing here scrolls"
+            else -> "error: $what not found, but the search stopped before the whole list was read, so it may still be there: use the app's own search"
+        }
     }
 
     // The swipe that brings out a row under the app's own title or bottom bar; a hit on what holds the row tells nothing, as some apps' boxes miss.
@@ -2702,12 +2863,28 @@ class MittenService : AccessibilityService() {
         val n = Regex("r(\\d{1,6})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
         if (n != null) {
             val r = Rules.load(this).firstOrNull { it.id == n } ?: return missing
-            if (Prefs.askFirst(this)) Agent.ask(this, "Delete this rule? ${Wording.spoken(r)}: ${r.task}", 180, run, kind = "delete").let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
-            return Rules.remove(this, r)
+            return cancelHold("rule", "${Wording.spoken(r)}: ${r.task}", run, ", runs when such a notification arrives, at no set time") ?: Rules.remove(this, r)
         }
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
-        if (Prefs.askFirst(this)) Agent.ask(this, "Delete this ${Wording.noun(s)}? ${Wording.spoken(this, s)}: ${s.task}", 180, run, kind = "delete").let { if (it != "approved") return "${AgentLoop.DECLINE} deleting it ($it)" }
-        return Schedules.remove(this, id)
+        // Two parts of the day where people differ on the name.
+        val part = when (Schedules.parse(s.spec)?.time?.hour) {
+            null -> "at a set time"
+            4, 5 -> "at night or early in the morning"
+            in 6..11 -> "in the morning"
+            in 12..15 -> "in the afternoon"
+            16, 17 -> "in the afternoon or evening"
+            18, 19 -> "in the evening"
+            in 20..22 -> "in the evening or at night"
+            else -> "at night"
+        }
+        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}", run, (if (s.note) ", the note about the user's clients" else "") + ", runs $part") ?: Schedules.remove(this, id)
+    }
+
+    // Why this one stays, or null to cancel it. about: what its own words leave out, for the check alone.
+    private fun cancelHold(noun: String, what: String, run: Int, about: String): String? {
+        if (Prefs.askFirst(this)) return Agent.ask(this, "Delete this $noun? $what", 180, run, kind = "delete").let { if (it == "approved") null else "${AgentLoop.DECLINE} deleting it ($it)" }
+        if (Agent.cancelsAnother(this, "$noun, $what$about")) return "not cancelled: the user asked for a different one, and this is \"$what\". Unless another one in `phone saved` is it, say that there is none and name what is saved."
+        return if (Agent.halted()) STOPPED else null
     }
 
     private fun remember(raw: String, replace: String?, run: Int): String {
@@ -2960,6 +3137,7 @@ class MittenService : AccessibilityService() {
             "/longpress" -> then(if (p.containsKey("x")) gestureHold(p.int("x"), p.int("y"), "long-pressed") else pick(p) { longPress(it) })
             "/type" -> then(if (p.containsKey("sel") || p.containsKey("id")) pick(p) { type(it, p["text"]) } else type(null, p["text"]))
             "/swipe" -> swiped(swipe(p["dir"].orEmpty()))
+            "/scroll" -> readOn(scrollTo(p["sel"].orEmpty()) + "\n$shown")
             "/key" -> then(key(p["k"].orEmpty().trim().lowercase()))
             "/open" -> then(openApp(p["app"].orEmpty(), p["fresh"] == "1"))
             "/do" -> batch(steps)
@@ -3000,6 +3178,7 @@ class MittenService : AccessibilityService() {
             "/longpress" -> el().let { if (it.isEmpty()) "pressing and holding" else "holding \u201c$it\u201d" }
             "/type" -> "typing"
             "/swipe" -> "scrolling"
+            "/scroll" -> "looking for \u201c${p["sel"].orEmpty()}\u201d"
             "/key" -> when (val k = p["k"].orEmpty()) {
                 "back", "home" -> "going $k"
                 "recents", "notifications" -> "opening $k"
@@ -5084,7 +5263,7 @@ class MittenService : AccessibilityService() {
         val cx = dm.widthPixels / 2f
         val cy = h / 2f
         val dx = dm.widthPixels * 0.3f
-        val dy = h * 0.22f
+        val dy = h * SWIPE_REACH
         val (x0, y0, x1, y1) = when (dir) {
             "up" -> listOf(cx, cy + dy, cx, cy - dy)
             "down" -> listOf(cx, cy - dy, cx, cy + dy)
@@ -5477,6 +5656,7 @@ class MittenService : AccessibilityService() {
             "expect" -> if (n == 1 || (n == 2 && t[2].first.uppercase() in setOf("ON", "OFF"))) null else "expect needs one target, then ON or OFF for a switch"
             "type" -> if (n in 1..2) null else "type needs \"text\" or a target and \"text\""
             "swipe" -> if (n == 1) null else "swipe needs up, down, left or right"
+            "scroll" -> if (n >= 2 && t[1].first == "to") null else "scroll needs to and the words to look for"
             "back", "home", "recents", "notifications", "quicksettings" -> if (n == 0) null else "$verb takes no arguments"
             "key" -> if (n == 1 && t[1].first.lowercase() in KEY_WORDS) null else "key needs one of ${KEY_WORDS.joinToString(", ")}"
             "open" -> if (n >= 1 && t.drop(1).any { it.first != "--fresh" }) null else "open needs an app name"
@@ -5497,6 +5677,7 @@ class MittenService : AccessibilityService() {
             "longpress" -> el().let { if (it.isEmpty()) "pressing and holding" else "holding \u201c$it\u201d" }
             "type" -> "typing"
             "swipe" -> "scrolling"
+            "scroll" -> "looking for \u201c${sought(t)}\u201d"
             "back", "home" -> "going $verb"
             "recents", "notifications" -> "opening $verb"
             "quicksettings" -> "opening quick settings"
@@ -5514,6 +5695,8 @@ class MittenService : AccessibilityService() {
         }
     }
 
+    private fun sought(t: List<Pair<String, Boolean>>) = t.drop(2).joinToString(" ") { it.first }
+
     private fun step(t: List<Pair<String, Boolean>>): String {
         val verb = t[0].first.lowercase()
         actedAt = SystemClock.uptimeMillis()
@@ -5523,6 +5706,7 @@ class MittenService : AccessibilityService() {
             "longpress" -> waitFor(tgt(1)) { longPress(it) }
             "type" -> if (t.size == 3) waitFor(tgt(1)) { type(it, t[2].first) } else typeFocused(t[1].first)
             "swipe" -> swipe(t[1].first)
+            "scroll" -> return scrollTo(sought(t)).let { if (it.startsWith("error")) it else guard() ?: it }
             "back", "home", "recents", "notifications", "quicksettings" -> key(verb)
             "key" -> key(t[1].first.lowercase())
             "open" -> t.drop(1).map { it.first }.let { w -> if (w.firstOrNull() == "--fresh") openApp(w.drop(1).joinToString(" "), fresh = true) else openApp(w.joinToString(" ")) }
@@ -5627,7 +5811,7 @@ class MittenService : AccessibilityService() {
             batchEnd = 0L
             batchInRun = false
         }
-        return out.append(finalScreen()).toString().let { if (parsed.any { t -> t[0].first.lowercase() == "swipe" }) readOn(it) else it }
+        return out.append(finalScreen()).toString().let { if (parsed.any { t -> t[0].first.lowercase() in setOf("swipe", "scroll") }) readOn(it) else it }
     }
 
     // One per launcher entry, not per label or package: the Oppo has Phone and Contacts as two entries of com.android.contacts.
