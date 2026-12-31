@@ -34,6 +34,8 @@ MESSAGES = "com.google.android.apps.messaging"
 REAL_PHONES = tuple(s.strip() for s in os.environ.get("MITTEN_REAL_PHONES", "").split(",") if s.strip())
 FIXTURE_PORT = 8088
 MODEL_PORT = 8799
+# Said as a user would, since Mitten compares what it is about to cancel with these words.
+CLEAN_UP = "cancel everything the eval saved"
 # The emulator's loopback port that `{"reverse": "alt"}` maps to the fixtures, so a redirect can land on another host than 10.0.2.2.
 ALT_PORT = 8798
 # Debug builds mark the link check's own requests with this header (Links.EVAL_HEADER); they are logged apart from a browser's.
@@ -1281,7 +1283,7 @@ class Case:
             d.adb("reverse", f"tcp:{MODEL_PORT}", f"tcp:{FIX.port}")
             d.write("model-base-url", f"http://127.0.0.1:{MODEL_PORT}/v1\n")
             seen = {r["id"] for r in d.runs()}
-            self.type_task("cancel everything the eval saved", wait=False)
+            self.type_task(CLEAN_UP, wait=False)
             r = self.wait_user_run(seen, 90, answer=False)
             if not isinstance(r, dict) or r.get("outcome") != "DONE":
                 raise EnvError(f"the clean-up run didn't finish: {r if not isinstance(r, dict) else r.get('outcome')}")
@@ -1823,7 +1825,7 @@ class Case:
 
     def score(self):
         d = self.d
-        runs = [r for r in d.runs() if r["id"] not in self.before["runs"] and not r["task"].startswith("clean up eval items")]
+        runs = [r for r in d.runs() if r["id"] not in self.before["runs"] and not r["task"].startswith(CLEAN_UP)]
         users = [r for r in runs if r.get("source") == "USER"]
         rule_runs = [r for r in runs if r.get("source") == "RULE"]
         last = users[0] if users else {}
