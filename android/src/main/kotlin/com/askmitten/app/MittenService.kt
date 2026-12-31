@@ -480,7 +480,7 @@ class MittenService : AccessibilityService() {
     private fun takeUnder(): String? {
         val u = under ?: return null
         under = null
-        if (!Agent.running || SystemClock.elapsedRealtime() - u.at > UNDER_MS) return null
+        if (!Agent.running || Agent.shared || SystemClock.elapsedRealtime() - u.at > UNDER_MS) return null
         u.effects.forEach { it() }
         Agent.sawCodes(u.text, notifs = false)
         return u.text
@@ -2657,6 +2657,9 @@ class MittenService : AccessibilityService() {
 
     private val conditionTold = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
+    // From shared text, the task to save may be its writer's idea, so the user's own words are saved with it.
+    private fun saidWords() = Agent.userWords.takeIf { Agent.fromShared() }
+
     private fun addSchedule(p: Map<String, String>, run: Int, once: Boolean): String {
         val task = p["task"].orEmpty().trim()
         // A task started by a notification could be steered by its text, so only the user's own requests may set up schedules.
@@ -2681,7 +2684,7 @@ class MittenService : AccessibilityService() {
         val q = "Save a $kind that runs by itself? ${plan.text}: $task" + Wording.aloud(say) + (if (reply.isEmpty()) "" else " If $reply writes first, in any app, i'll tell you at once and drop it.")
         val ask = Prefs.askFirst(this)
         if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run, kind = "save").let { if (it != "approved") return "${AgentLoop.DECLINE} this $kind ($it)" }
-        val out = Schedules.add(this, plan, task, say, orders?.let { runCatching { it.get(ORDER_CHECK_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull() })
+        val out = Schedules.add(this, plan, task, say, orders?.let { runCatching { it.get(ORDER_CHECK_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull() }, saidWords())
         if (!out.startsWith("error")) savedIn = run
         if (!ask && !out.startsWith("error")) Schedules.load(this).lastOrNull()?.let { Rules.savedSchedule(this, it) }
         if (reply.isEmpty() || out.startsWith("error")) return out
@@ -2790,14 +2793,14 @@ class MittenService : AccessibilityService() {
             }
             when (val a = Agent.ask(this, warn.replace(Regex("\\s+"), " "), 180, run, picks, title, kind = "rule")) {
                 // The new request says whether to read aloud; turning a paused rule back on keeps what it had.
-                "update" -> return Rules.retask(this, twin, task, if (Features.SPEECH) say else twin.say)
+                "update" -> return Rules.retask(this, twin, task, if (Features.SPEECH) say else twin.say, saidWords())
                 "resume" -> return Rules.resume(this, twin)
                 "add" -> {}
                 else -> return "${AgentLoop.DECLINE} this rule (${if (a == "denied") "cancelled" else a})"
             }
         } else if (ask) Agent.ask(this, q.replace(Regex("\\s+"), " "), 180, run, kind = "rule").let { if (it != "approved") return "${AgentLoop.DECLINE} this rule ($it)" }
         val asleep = Rules.asleep(this)
-        val out = Rules.add(this, app, match, task, from, cond, say)
+        val out = Rules.add(this, app, match, task, from, cond, say, said = saidWords())
         if (!out.startsWith("error")) savedIn = run
         if (!ask && twin == null && !out.startsWith("error")) Rules.load(this).lastOrNull()?.let { Rules.savedRule(this, it) }
         if (out.startsWith("error") || asleep.isEmpty()) return out
@@ -3799,6 +3802,7 @@ class MittenService : AccessibilityService() {
     // model looked again, once tapping WhatsApp's "Forward image"; send-once is about words, so it isn't checked.
     private fun wordless(n: AccessibilityNodeInfo, root: AccessibilityNodeInfo?, pkg: String?): String? {
         if (root == null || !n.isEnabled || !Gate.sendButton(sendLabels(n), n.viewIdResourceName)) return null
+        if (Agent.fromShared() && Agent.recipient(this) !is Agent.Recipient.Named) recipientCheck("", root, pkg)?.let { return it }
         sendChat = sendTo(root, pkg).joinToString(", ")
         return Gate.sendKey(pkg, chatOf(root, pkg), "")
     }
@@ -3883,7 +3887,7 @@ class MittenService : AccessibilityService() {
             val now = windows.firstOrNull { it.id == refusedIn }?.root?.let { r -> Gate.chatKey(chatOf(r, r.packageName?.toString())) }
             if (now != h.chat) return "error: nothing to ask about: you left the chat where the send was held; type the message again in the right chat"
             val t = clip(h.text.replace(Regex("\\s+"), " ").trim(), MAX_SEND_SHOWN)
-            val a = Agent.ask(this, "Send this to ${h.shown}?\n\u201c$t\u201d" + (if (h.who.isEmpty()) "" else "\nyou asked for a message to ${h.who}."), 180, run, kind = "send")
+            val a = Agent.ask(this, "Send this to ${h.shown}?" + (if (t.isEmpty()) "" else "\n\u201c$t\u201d") + (if (h.who.isEmpty()) "" else "\nyou asked for a message to ${h.who}."), 180, run, kind = "send")
             if (Agent.halted()) return STOPPED
             // Words left in the box would meet the next task as text it didn't type.
             if (a != "approved") return "${AgentLoop.DECLINE} sending it in this chat ($a)" + if (clearHeldTo(h)) "; Mitten cleared it from the message box" else ""
@@ -3941,17 +3945,18 @@ class MittenService : AccessibilityService() {
         // a reading that failed holds the send, so it never goes out unchecked.
         val who = when (val r = Agent.recipient(this)) {
             is Agent.Recipient.Named -> r.who
-            Agent.Recipient.Nobody -> if (stranger || near) "" else return null
+            Agent.Recipient.Nobody -> if (stranger || near || Agent.fromShared(text)) "" else return null
             Agent.Recipient.Unknown -> ""
         }
         if (Agent.halted()) return STOPPED
-        if (titles.isEmpty()) {
+        // With shared text, words that name no one are asked about in a chat with no name too.
+        if (titles.isEmpty() && (who.isNotEmpty() || !Agent.fromShared(text))) {
             if (Agent.watched || !Agent.unattended()) return null
             Log.i("mitten", "refused a send nobody watched in a chat with no name on screen")
             return "error: not sent: this screen shows no chat name, so I can't tell who it would go to, and nobody is here to ask. Open the person's own chat, " +
                 "where their name shows at the top, and send it there"
         }
-        val chat = titles.joinToString(", ")
+        val chat = titles.joinToString(", ").ifEmpty { "a chat in ${appName(pkg)}" }
         if (Agent.recipientPassed(ck, who)) return null
         if (stranger) Log.i("mitten", "recipient check: a number from neither")
         else if (near) Log.i("mitten", "recipient check: a name that only sounds like the user's")
@@ -3995,7 +4000,7 @@ class MittenService : AccessibilityService() {
             val key = "$ck\u0000$text"
             (key !in offered.second).also { offered = log to (offered.second + key) }
         }
-        if (first) Agent.holdSend(this, appName(pkg), shown, who, text)
+        if (first) Agent.holdSend(this, appName(pkg), shown, who, text, pkg.takeIf { text.isEmpty() || titles.isEmpty() })
         val cleared = clearBox(root, pkg)
         return "error: not sent: I couldn't confirm that \u201c$shown\u201d is who this task means, and nobody is here to ask, so Mitten told the user in a notification" +
             (if (cleared) " and cleared the message box" else "") + ". Don't send it here again; do the rest of the task, then say in your answer which " +
