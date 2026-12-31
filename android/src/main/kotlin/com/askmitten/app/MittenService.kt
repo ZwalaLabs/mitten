@@ -400,8 +400,9 @@ class MittenService : AccessibilityService() {
         private const val PRIVATE_SCREEN = "The app in front is one the user keeps private, on their own list in Mitten's settings: nothing here is yours to read, picture or tap, and " +
             "don't guess which app it is. If the task is about this screen, say in a short, kind plain reply that this app is on their list of apps you stay out of, and that " +
             "they can change that in Mitten's settings, under \u201capps i stay out of\u201d. For anything else, phone open the app the task needs."
-        private const val PRIVATE_TURN = "error: not done: an app the user keeps private came to the front, so it is their turn: nothing here is yours to read, picture, tap or close. " +
-            "Run phone wait \"finish in this app, then leave it\", or in the task's own words (\"pay, then come back\"): the task goes on by itself once they have left the app"
+        private const val PRIVATE_TURN = "error: not done yet: an app the user keeps private came to the front, so it is their turn: nothing here is yours to read, picture, tap or close. " +
+            "Don't end the task: run phone wait \"finish in this app, then leave it\" now, or in the task's own words (\"pay, then come back\"): the task goes on by itself once they have left the app"
+        private const val LEFT_PRIVATE = "continue: the user has left that app. Go on from the screen below.\n"
         private const val LEFT_TERMUX = "Termux is off limits during a task, so Mitten pressed Home."
         private const val LEFT_TERMUX_MS = 10_000L
     }
@@ -696,6 +697,8 @@ class MittenService : AccessibilityService() {
     private fun startWatch() {
         main.removeCallbacks(watch)
         watchRun = Agent.logId
+        // They didn't start a rule or routine from the private app it finds them in. Off the main thread, where reading Mitten's own window blocks.
+        if (Agent.alone()) watchRun.let { id -> workers.execute { if (privateFront()) cameUp = id } }
         graceUntil = 0L
         // A call the user was already on when the run started is theirs, unless the last run's input just started it;
         // one the last watch already knew as the user's or as approved stays so, however soon this run follows.
@@ -1108,7 +1111,9 @@ class MittenService : AccessibilityService() {
         "/ask" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED
             else if (p.containsKey("pick")) pick(p["q"].orEmpty().trim(), pairs.filter { it.first == "pick" }.map { it.second }, run)
             else ask(p["q"].orEmpty().trim(), p["kind"], p["who"].orEmpty(), run)
-        "/turn" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING else yourTurn(p["text"].orEmpty(), run, p["sel"], hold = p["hold"] != null, next = p["next"] != null,
+        "/turn" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING
+            else if (p["sel"] == null && toldPrivate == Agent.logId && !privateFront()) (LEFT_PRIVATE + freshScreen()).also { endHandBack(run) }
+            else yourTurn(p["text"].orEmpty(), run, p["sel"], hold = p["hold"] != null, next = p["next"] != null,
             done = if (p["sel"] == null && privateFront()) ({ !privateFront() }) else null).also { endHandBack(run) }
         "/point" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else point(p["text"].orEmpty(), p["sel"].orEmpty()).also { endHandBack(run) }
         // pi exits non-zero when it never got going (no key, no network); 124 and 143 are the timeout and the stop, worded already.
@@ -1162,7 +1167,7 @@ class MittenService : AccessibilityService() {
             else typingHold() ?: ringHold() ?: Switches.dark(this, p["to"].orEmpty()) { Agent.note(it) }
                 ?: privateHold() ?: launch("/intent", mapOf("action" to "android.settings.DARK_THEME_SETTINGS"), emptyList(), run).let { Switches.darkFallback(p["to"].orEmpty(), it) }
         "/bright" -> if (p["to"].isNullOrBlank()) Switches.bright(this, "") {} else if (Agent.halted()) STOPPED
-            else typingHold() ?: ringHold() ?: Switches.bright(this, p["to"].orEmpty()) { Agent.note(it) }
+            else typingHold() ?: ringHold() ?: (if (Settings.System.canWrite(this)) null else privateHold()) ?: Switches.bright(this, p["to"].orEmpty()) { Agent.note(it) }
         "/ring" -> if (p["to"].isNullOrBlank()) Switches.ring(this, "") {} else if (Agent.halted()) STOPPED
             else typingHold() ?: ringHold() ?: Switches.ring(this, p["to"].orEmpty()) { Agent.note(it) }
         "/alarm" -> Switches.nextAlarm(this)
@@ -1920,7 +1925,7 @@ class MittenService : AccessibilityService() {
             front = svc.topApp()?.packageName?.toString()
             old = svc.messageBox(pkg)
         }
-        Log.i("mitten", "phone chat: before the link $front was in front, ${if (old == null) "no" else "a"} message box open")
+        Log.i("mitten", "phone chat: before the link ${front.takeUnless(Gate::isPrivate)} was in front, ${if (old == null) "no" else "a"} message box open")
         if (!opened.startsWith("opened")) return opened
         // Oppo: adding "or Telegram is still loading; the screen below says which" made the model search for the username in 10 of 10 runs; this wording, 2 of 7 (each search found nothing).
         val missing = "error: Telegram didn't open a chat for @$handle within ${OPEN_WAIT_MS / 1000} s: the username may be wrong, or it is a channel or a bot not started. " +
@@ -2829,7 +2834,7 @@ class MittenService : AccessibilityService() {
         val detail = if (Build.VERSION.SDK_INT >= 30) Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
             .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, NotifReader::class.java).flattenToString()) else null
         val page = listOfNotNull(detail, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)).firstOrNull { it.resolveActivity(packageManager) != null }
-        if (page == null || runCatching { startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isFailure) return saved
+        if (page == null || privateHold() != null || runCatching { startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isFailure) return saved
         Log.i("mitten", "rule saved: handing notification access to the user")
         val a = Agent.yourTurn(this, "turn on notification access for ${Wording.APP}", NOTIF_ACCESS_S, run)
         return when {
@@ -2873,11 +2878,22 @@ class MittenService : AccessibilityService() {
     @Volatile
     private var cameUp: String? = null
 
+    // The run last told that one is in front, until it reads another screen: they may have left the app before it hands over.
+    @Volatile
+    private var toldPrivate: String? = null
+
+    private fun privateTurn(): String {
+        toldPrivate = Agent.logId
+        Log.i("mitten", "left an app on the user's list to them")
+        return PRIVATE_TURN
+    }
+
     // A window that hides itself, as many bank apps do, or is still being drawn has no root to name its app; the last window event does.
-    private fun privateFront() = Gate.isPrivate(topApp()?.packageName?.toString()?.takeUnless { hiddenApp() } ?: lastApp)
+    // Mitten's own pages send no such event, so behind them it would still name the app before.
+    private fun privateFront() = Gate.isPrivate(topApp()?.packageName?.toString()?.takeUnless { hiddenApp() } ?: lastApp.takeUnless { MittenActivity.visible() })
 
     // They may be paying there, so nothing the run does takes them out of it. An app they started the task from holds nothing.
-    private fun privateHold(): String? = PRIVATE_TURN.takeIf { Agent.running && cameUp == Agent.logId && privateFront() }
+    private fun privateHold(): String? = if (Agent.running && cameUp == Agent.logId && privateFront()) privateTurn() else null
 
     @Volatile
     private var savedIn = -1
@@ -3016,7 +3032,7 @@ class MittenService : AccessibilityService() {
     private fun refused(limit: String) = when (limit) {
         Gate.OFF_LIMITS -> OWN_SCREEN
         Gate.PERMISSION_OFF -> PERMISSION_SCREEN
-        Gate.PRIVATE -> if (cameUp == Agent.logId) PRIVATE_TURN else PRIVATE_SCREEN
+        Gate.PRIVATE -> if (cameUp == Agent.logId) privateTurn() else PRIVATE_SCREEN
         else -> TERMUX_SCREEN
     }
 
@@ -3180,6 +3196,7 @@ class MittenService : AccessibilityService() {
             shown = refused(Gate.PRIVATE)
             return shown
         }
+        toldPrivate = null
         var root = pulled ?: topApp() ?: rootInActiveWindow ?: return (if (hiddenApp()) hiddenScreen() else "screen unavailable (no active window)").also { shown = it }
         if (blocked(root) == Gate.TERMUX_OFF && leaveTermux()) {
             Thread.sleep(SETTLE_MS)

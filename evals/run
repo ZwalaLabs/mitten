@@ -639,6 +639,8 @@ class Fixtures:
                 time.sleep(turn.get("sleep", 0))
                 # Scripted commands name 8088 like case texts, so they follow the port actually served too.
                 cmds = [fix.url(c) for c in turn.get("phone", [])]
+                # A real model takes seconds, in which the user can do something.
+                time.sleep(turn.get("think", 0))
                 usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0}
                 if cmds:
                     calls = [{"index": i, "id": f"call_{i}", "type": "function",

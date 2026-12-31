@@ -128,7 +128,8 @@ object Rules {
         Analytics.capture("saved_task_created", "kind" to "rule", "from" to "agent", "say" to say, "has_sender" to from.isNotBlank(), "has_condition" to cond.isNotBlank())
         val runs = if (cancels.isNotEmpty()) "the first time it matches, its task starts and it deletes itself and one-time task $cancels"
             else if (Prefs.askFirst(ctx)) "each time it matches, the user slides to run its task" else "each time it matches, its task starts by itself"
-        return "saved rule r$id; $runs\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
+        val but = if (pkg == "*" && Gate.privateApps.isNotEmpty()) ", but never for an app on the user's own list of apps you stay out of; tell them so" else ""
+        return "saved rule r$id; $runs$but\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
     }
 
     private val CALLS = Regex(
@@ -360,8 +361,8 @@ object Rules {
                 (if (r.match.isNotEmpty()) "says “${r.match}”" else null),
                 (if (r.cond.isNotEmpty()) "i checked “${r.cond}”" else null),
             ).ifEmpty { listOf("any message from ${r.app}") }.joinToString(" · ")
-            if (r.cond.isEmpty()) return@forEach matched(ctx, r, name, clean(heading), line, raw, by)
-            verdict(ctx, r, name, clean(heading), line, raw, by, now)
+            if (r.cond.isEmpty()) return@forEach matched(ctx, r, pkg, name, clean(heading), line, raw, by)
+            verdict(ctx, r, pkg, name, clean(heading), line, raw, by, now)
         }
     }
 
@@ -372,7 +373,7 @@ object Rules {
     }
     private val asker = Executors.newSingleThreadExecutor()
 
-    private fun verdict(ctx: Context, r: Rule, name: String, title: String, line: String, raw: String, by: String, now: Long) {
+    private fun verdict(ctx: Context, r: Rule, posted: String, name: String, title: String, line: String, raw: String, by: String, now: Long) {
         val o = origin(r)
         val key = r.cond + "\u0000" + line
         // Termux runs use the user's own key through the engine, which has no condition check; sending it to Mitten's server instead would break that promise.
@@ -383,7 +384,7 @@ object Rules {
         }
         fun decide(yes: Boolean?) {
             when (yes) {
-                true -> matched(ctx, r, name, title, line, raw, by)
+                true -> matched(ctx, r, posted, name, title, line, raw, by)
                 false -> skip(o, "didn't match “${r.cond}”", System.currentTimeMillis())
                 null -> skip(o, "couldn't check “${r.cond}”", System.currentTimeMillis())
             }
@@ -400,6 +401,7 @@ object Rules {
         recent.addLast(now)
         val app = ctx.applicationContext
         asker.execute {
+            if (Gate.isPrivate(posted)) return@execute
             val t0 = System.currentTimeMillis()
             val yes = runCatching { Endpoint.yes(app, matcher(r.cond, if (r.pkg == "*") null else name, line), owned = false) }
                 .onFailure { Log.w("mitten", "rule r${r.id} check failed: $it") }.getOrNull()
@@ -425,9 +427,9 @@ object Rules {
             "Does this notification match the condition? Answer yes or no.",
     )
 
-    private fun matched(ctx: Context, r: Rule, name: String, title: String, line: String, raw: String, by: String) {
-        // The app can be made private while the condition is being checked.
-        if (Gate.isPrivate(r.pkg)) return
+    // posted: the app whose notification it is, which can be made private while the condition is being checked.
+    private fun matched(ctx: Context, r: Rule, posted: String, name: String, title: String, line: String, raw: String, by: String) {
+        if (Gate.isPrivate(posted)) return
         val now = System.currentTimeMillis()
         val pkg = r.pkg
         val o = origin(r)
