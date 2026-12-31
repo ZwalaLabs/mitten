@@ -809,7 +809,7 @@ object Agent {
         private set
 
     // The last task the user started, so the next can leave out what it said ("send that to Mei too"). In memory, for as long as a draft.
-    class Last(val task: String, val answer: String, val ended: String, val clients: Set<String>, val untraced: Boolean, val sends: Set<String>, val at: Long = SystemClock.elapsedRealtime())
+    class Last(val task: String, val answer: String, val ended: String, val clients: Set<String>, val untraced: Boolean, val thirdParty: Boolean, val sends: Set<String>, val at: Long = SystemClock.elapsedRealtime())
 
     @Volatile
     private var lastTask: Last? = null
@@ -1533,7 +1533,7 @@ object Agent {
         handedBack = turn
         lastTask = if (source != RunSource.USER || !inApp || lastDraft != null) null else Last(
             userWords, RunLog.plain(text), if (stopped) "the user stopped it" else if (turn != null) "it left a step to the user" else if (resultOk) "done" else "not done",
-            about.toSet(), AgentLoop.untraced(), sent.mapNotNull(Gate::repeatKey).toSet(),
+            about.toSet(), AgentLoop.untraced(), sawThirdParty, sent.mapNotNull(Gate::repeatKey).toSet(),
         )
         val lit = ctx.getSystemService(android.os.PowerManager::class.java).isInteractive
         val hold = turn != null || MittenService.answering()

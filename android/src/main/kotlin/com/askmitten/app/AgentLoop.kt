@@ -800,8 +800,8 @@ object AgentLoop {
     // It stands before the task: after it, a task for later was done at once in 3 of 15 runs. Only LAST_YES comes after: before it, a yes
     // to nothing turned two alarms on.
     fun lastNote(l: Agent.Last): String {
-        // The answer can quote a message or a page, so it is someone else's words as far as links and intents go.
-        Agent.readThirdParty()
+        // The answer can quote what that run read, so links and intents are held as they were there.
+        if (l.thirdParty) Agent.readThirdParty()
         if (l.untraced) untrace()
         val mins = ((SystemClock.elapsedRealtime() - l.at) / 60_000).toInt()
         // Without the tag's own name, nothing quoted can close it.
