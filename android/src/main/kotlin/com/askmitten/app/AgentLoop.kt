@@ -40,7 +40,7 @@ object AgentLoop {
     private const val COMPACT_BYTES = 600 * 1024
     // The model acts on the latest screen; the few turns before it show where it came from. They stay word for word.
     private const val KEEP_TURNS = 4
-    private const val MAX_RESULT = 8000
+    const val MAX_RESULT = 8000
     // Half a minute in all: enough for a host's brief outage or a provider switching over, short enough for someone waiting.
     private val RETRY_MS = longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000)
     // One model turn, its retries included, gives up after this long, and is tried once more: the slowest of 1,513 logged turns took 45 s.

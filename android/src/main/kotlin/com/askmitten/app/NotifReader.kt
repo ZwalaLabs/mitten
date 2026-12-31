@@ -154,15 +154,17 @@ class NotifReader : NotificationListenerService() {
             val all = recent.size <= limit
             val head = if (all) "Everything still in the notification shade, newest first; dismissed ones are gone:"
                 else "The newest $limit of ${recent.size} notifications in the shade; phone notifs ${recent.size} lists them all:"
-            // Without this and the brief's word on it, the agent went on to phone replied, the calendar or a chat in 6 of 11 runs.
-            val end = if (all && !reveal) "\nThat is the whole list. If the task only asks what came in or was missed, this is final: answer from it now, with no other command, and say in a few words that it covers what is still in the shade." else ""
             // By when the news happened, not arrival: Messages re-posts every conversation, so arrival order puts an old text first.
-            "$head\n" + recent.values.reversed().sortedByDescending { it.at }.take(limit).joinToString("\n") {
+            val lines = recent.values.reversed().sortedByDescending { it.at }.take(limit).joinToString("\n") {
                 // Android's own hint sends the reader to the shade, which such a run must not open for a code.
                 if (!mask) (if (reveal) it.line else it.plain ?: if (it.line.endsWith(HIDDEN)) it.line.removeSuffix(HIDDEN) + UNASKED else it.line)
                 else if (it.line.endsWith(HIDDEN) || it.keyed) it.line.substringBefore(" | ") + " | $MASKED"
                 else Memory.hideLinks(it.masked)
-            } + end
+            }
+            // Without this and the brief's word on it, the agent went on to phone replied, the calendar or a chat in 6 of 11 runs.
+            // A list the loop will cut in the middle isn't whole.
+            val end = if (all && !reveal && lines.length < AgentLoop.MAX_RESULT - 1000) "\nThat is the whole list. If the task only asks what came in or was missed, this is final: answer from it now, with no other command, and say in a few words that it covers what is still in the shade." else ""
+            "$head\n$lines$end"
         }
 
         private const val MASKED = "(hidden in a task the user isn't watching: it looks like a one-time code or password)"
