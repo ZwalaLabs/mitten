@@ -40,9 +40,10 @@ class MittenService : AccessibilityService() {
             "`phone ask \"which app?\" --pick \"Spotify\" \"YouTube\"` with the names shown. "
         private const val APPS_NONE = "When none fits: a website only if the task can be done there, saying in your reply that no app for it is installed; otherwise " +
             "`phone fail`, naming the kind of app that's missing. Never install an app unless the task asks."
-        private const val APPS_KEPT = "Asked which apps of a kind they have, your whole reply is one of these two, in their language. Some fit: \u201cI can see X. There may be more on your list of apps " +
-            "I stay out of, in Mitten's settings.\u201d None fits: \u201cI can't see one, but it may be on your list of apps I stay out of, in Mitten's settings.\u201d When none fits a task: a website only " +
-            "if the task can be done there. Never say an app isn't installed: it may be the hidden one. Never install an app unless the task asks."
+        private const val APPS_KEPT = "None fits the task: a website only if it can be done there; else look nowhere else and run this, in their language, KIND being the kind of app (maps, banking): " +
+            "`phone fail \"I can't see a KIND app, but there may be one on your list of apps I stay out of, in Mitten's settings.\"` Never install an app unless the task asks.\n" +
+            "Asked which apps of a kind they have, your plain reply is one of these word for word, in their language, with nothing added: \u201cI can't see a KIND app, but there may be one on your list " +
+            "of apps I stay out of, in Mitten's settings.\u201d If apps above are of that kind: \u201cI can see X. There may be more on your list of apps I stay out of, in Mitten's settings.\u201d"
         // android/device/phone, the server's only client, calls this port.
         private const val PORT = 8766
         private const val WAITING = "error: waiting for the user's answer"
@@ -5658,7 +5659,7 @@ class MittenService : AccessibilityService() {
         val all = launchable().filter { Gate.offLimits(it.pkg) == null }
         fun line(a: Launchable, withPkg: Boolean) = a.label + (if (withPkg) " (${a.pkg})" else "") + (Skills.star(this, a.pkg)?.let { " ★ phone skill $it" }.orEmpty())
         val kept = launchable().map { it.pkg }.distinct().count(Gate::isPrivate)
-        var head = "${all.size} apps on this phone" + (if (kept == 0) "" else ", and $kept more that the user keeps private: an app that isn't here may still be installed") + ". ★ = Mitten has notes on it: read them with the command shown before you work in it."
+        var head = "${all.size} apps on this phone" + (if (kept == 0) "" else ", without the $kept on the user's own list of apps you stay out of: don't look for those anywhere, Settings and the Play Store included") + ". ★ = Mitten has notes on it: read them with the command shown before you work in it."
         var lines = all.map { line(it, true) }
         // Long lists lose the packages of apps without notes first, so every app keeps its line; the count shows a cut further on.
         if (lines.sumOf { it.length + 1 } > APPS_MAX) {
