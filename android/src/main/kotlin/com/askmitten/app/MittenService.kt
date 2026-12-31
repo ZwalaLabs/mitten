@@ -467,6 +467,8 @@ class MittenService : AccessibilityService() {
     private fun snapUnder() = synchronized(nodes) {
         if (Agent.running) return@synchronized
         val t0 = SystemClock.elapsedRealtime()
+        // Before the read below: that can outlast the sheet's wait, and with the sheet up the app beneath names no chat.
+        val open = topApp()?.let { a -> a.packageName?.toString()?.takeIf { Gate.messagingApp(it, smsApp()) }?.let { placeOf(a, it) } }
         val effects = ArrayList<() -> Unit>()
         snapping = effects
         val text = try { screen() } finally { snapping = null }
@@ -474,7 +476,7 @@ class MittenService : AccessibilityService() {
         // lastApp is unknown until a window changes after Mitten starts, so a sheet opened on home right then reads home.
         val ok = blockedScreen == null && pkg != null && pkg != launcher() && !text.startsWith("screen unavailable")
         if (blockedScreen == UNREAD) blockedScreen = null
-        val chat = if (ok && Gate.messagingApp(pkg, smsApp())) topApp()?.takeIf { it.packageName == pkg }?.let { placeOf(it, pkg) } else null
+        val chat = open?.takeIf { ok && it.startsWith("$pkg\u0000") }
         under = if (ok) Under(pkg, text, chat, effects) else null
         Log.i("mitten", "read the screen under the sheet in ${SystemClock.elapsedRealtime() - t0} ms: ${if (ok) "$pkg, ${nodes.size} elements, ${text.lines().size} lines, ${text.length} chars" else "not carried"}")
     }
