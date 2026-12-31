@@ -792,8 +792,10 @@ object Agent {
 
     fun sentBefore(key: String) = running && key in sent
 
-    // The last task sent these words to this chat, and a follow-up read as that task said again would text them twice.
-    fun sentLast(key: String) = Gate.repeatKey(key)?.let { it in last?.sends.orEmpty() && !recipientPassed(it, "") } == true
+    // The key a yes passes when the last task sent these words to this chat and the new ones name no one to message: "ok thanks" typed
+    // over Kenji's chat must not text him twice, while "tell Kenji again" sends as asked.
+    fun sentLast(ctx: Context, key: String): String? =
+        Gate.repeatKey(key)?.takeIf { it in last?.sends.orEmpty() && !recipientPassed(it, "") && replyVerdict(ctx)?.named == null }
 
     // A message a task the user started left typed and unsent, so the next task they start can answer it. In memory, the last one only.
     // forWho: who the user's words asked the message for, as the reply judge read them, so a yes can't send it into someone else's chat.
