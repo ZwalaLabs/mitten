@@ -40,9 +40,9 @@ class MittenService : AccessibilityService() {
             "`phone ask \"which app?\" --pick \"Spotify\" \"YouTube\"` with the names shown. "
         private const val APPS_NONE = "When none fits: a website only if the task can be done there, saying in your reply that no app for it is installed; otherwise " +
             "`phone fail`, naming the kind of app that's missing. Never install an app unless the task asks."
-        private const val APPS_KEPT = "When none fits, or they ask whether they have one, you can't know: it may be one of those left out. So never answer that they have none, " +
-            "don't have one installed, or list the rest; answer like this: \u201cI don't see a banking app here, but one may be on your list of apps I stay out of. You can check that in " +
-            "Mitten's settings, under \u2018apps i stay out of\u2019.\u201d A website only if the task can be done there. Never install an app unless the task asks."
+        private const val APPS_KEPT = "Asked which apps they have, name the ones above that fit, if any, and always end your reply with this, in their language: \u201cI can't see the ones on your list of " +
+            "apps I stay out of. That list is in Mitten's settings.\u201d Never say that they have none, have only one, or that an app isn't installed: it may be on that list. When none fits a task: " +
+            "a website only if the task can be done there. Never install an app unless the task asks."
         // android/device/phone, the server's only client, calls this port.
         private const val PORT = 8766
         private const val WAITING = "error: waiting for the user's answer"
@@ -329,7 +329,7 @@ class MittenService : AccessibilityService() {
             "com.samsung.android.dialer", "com.samsung.android.incallui", "com.android.contacts", "com.google.android.contacts",
             "com.samsung.android.app.contacts",
         )
-        private val IN_CALL_UI = setOf("com.android.incallui", "com.samsung.android.incallui", "com.android.server.telecom")
+        val IN_CALL_UI = setOf("com.android.incallui", "com.samsung.android.incallui", "com.android.server.telecom")
         private const val MAX_CALLEE = 60
         private const val MAX_PICKS = 4
         private const val MAX_QUESTION = 200
@@ -5641,7 +5641,7 @@ class MittenService : AccessibilityService() {
         val all = launchable().filter { Gate.offLimits(it.pkg) == null }
         fun line(a: Launchable, withPkg: Boolean) = a.label + (if (withPkg) " (${a.pkg})" else "") + (Skills.star(this, a.pkg)?.let { " ★ phone skill $it" }.orEmpty())
         val kept = launchable().map { it.pkg }.distinct().count(Gate::isPrivate)
-        var head = "${all.size} apps on this phone" + (if (kept == 0) "" else ", and $kept left out here, on the user's own list of apps you stay out of") + ". ★ = Mitten has notes on it: read them with the command shown before you work in it."
+        var head = "${all.size} apps on this phone" + (if (kept == 0) "" else ", and $kept more that the user keeps private: an app that isn't here may still be installed") + ". ★ = Mitten has notes on it: read them with the command shown before you work in it."
         var lines = all.map { line(it, true) }
         // Long lists lose the packages of apps without notes first, so every app keeps its line; the count shows a cut further on.
         if (lines.sumOf { it.length + 1 } > APPS_MAX) {
@@ -5658,7 +5658,7 @@ class MittenService : AccessibilityService() {
         // `phone apps` prints the launcher's label, which can differ from the app's own ("WA Business" against "WhatsApp Business").
         val want = name.trim().lowercase()
         val pkg = launchable().firstOrNull { it.label.lowercase() == want }?.pkg ?: return card
-        return Skills.card(this, pkg)
+        return if (Gate.isPrivate(pkg)) Gate.PRIVATE else Skills.card(this, pkg)
     }
 
     private fun open(app: String, fresh: Boolean = false): String {

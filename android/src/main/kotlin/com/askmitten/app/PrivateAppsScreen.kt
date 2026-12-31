@@ -56,7 +56,7 @@ class PrivateAppsScreen(app: MittenActivity) : PageScreen(app) {
     }
 
     private fun toggle(a: PrivateApps.App) = Toggle(c).apply {
-        set(Gate.isPrivate(a.pkg))
+        set(a.on)
         contentDescription = a.label
         onChange = { PrivateApps.set(c, a.pkg, it) }
     }

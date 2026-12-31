@@ -9,8 +9,8 @@ import android.util.Log
 class DebugPrivate : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent) {
         val want = i.getStringExtra("pkgs").orEmpty().split(',').filter { it.isNotBlank() }.toSet()
-        (Gate.privateApps - want).forEach { PrivateApps.set(ctx, it, false) }
-        (want - Gate.privateApps).forEach { PrivateApps.set(ctx, it, true) }
-        Log.i("mitten", "private apps: ${Gate.privateApps.size}")
+        (Prefs.privateApps(ctx) - want).forEach { PrivateApps.set(ctx, it, false) }
+        (want - Prefs.privateApps(ctx)).forEach { PrivateApps.set(ctx, it, true) }
+        Log.i("mitten", "private apps: ${Prefs.privateApps(ctx).size}")
     }
 }
