@@ -1197,7 +1197,7 @@ class MittenService : AccessibilityService() {
         "/brief" -> runCatching { Skills.brief(this, inApp = run >= 0 && Agent.inApp) }.getOrElse { "error: could not build the brief: ${it.message}" }
         "/skill" -> runCatching { skill(p["name"].orEmpty()) }.getOrElse { "error: could not read skills: ${it.message}" }
         "/chat" -> (typingHold() ?: ringHold() ?: privateHold() ?: laterHold(run) ?: chat(p).also { Agent.breakTaps() }).also { endHandBack(run) }
-        "/call" -> (typingHold() ?: ringHold() ?: privateHold() ?: laterHold(run) ?: placeCall(p, run)).also { endHandBack(run) }
+        "/call" -> (typingHold() ?: ringHold() ?: (if (emergencyCall(p)) null else privateHold()) ?: laterHold(run) ?: placeCall(p, run)).also { endHandBack(run) }
         "/intent", "/link" -> (typingHold() ?: ringHold() ?: privateHold() ?: laterHold(run) ?: launch(path, p, pairs.filter { it.first == "a" }.map { it.second }, run).also { Agent.breakTaps() }).also { endHandBack(run) }
         else -> ((if (path in ACTIONS && path != "/wait" || path == "/screen") typingHold() else null) ?: (if (path in ACTIONS) ringHold() ?: privateHold() ?: laterHold(run) else null)
             ?: synchronized(nodes) { screenRoute(path, p, pairs.filter { it.first == "s" }.map { it.second }) }).also { endHandBack(run) }
@@ -2406,16 +2406,23 @@ class MittenService : AccessibilityService() {
         "they wrote; if the person comes from a screen or a message, ask the user"
 
     // `phone call` dials through Android's own call route, so there is no dialler screen or call button to find.
+    private fun callee(p: Map<String, String>) = clip(p["who"].orEmpty().trim().lineSequence().firstOrNull().orEmpty().trim().trimEnd('.', '?', '!'), MAX_CALLEE)
+
+    private fun emergencyCall(p: Map<String, String>): Boolean {
+        val asked = p["app"].orEmpty().trim()
+        return (asked.isEmpty() || callableApp(asked)?.first in callApps()) && Contacts.emergency(this, callee(p))
+    }
+
     private fun placeCall(p: Map<String, String>, run: Int): String {
         if (Agent.halted()) return STOPPED
         if (Agent.waiting) return WAITING
         if (!Agent.running) return NO_RUN
-        val who = clip(p["who"].orEmpty().trim().lineSequence().firstOrNull().orEmpty().trim().trimEnd('.', '?', '!'), MAX_CALLEE)
+        val who = callee(p)
         if (who.isEmpty()) return "error: say who to call: phone call \"Kenji\", with the name as the user gave it, or a number"
         val asked = p["app"].orEmpty().trim()
         if ("app" in p && asked.isEmpty()) return "error: say which app after --app: phone call \"Kenji\" --app WhatsApp"
         val found = if (asked.isEmpty()) null else callableApp(asked) ?: return "error: not called: no app matching \"$asked\"; run phone apps, or leave out --app for a phone call"
-        val urgent = (found == null || found.first in callApps()) && Contacts.emergency(this, who)
+        val urgent = emergencyCall(p)
         if (!urgent && Gate.isPrivate(found?.first ?: getSystemService(android.telecom.TelecomManager::class.java).defaultDialerPackage)) return Gate.PRIVATE +
             ". An emergency number the user asks for still goes through with phone call"
         if (!urgent) found?.let { f -> Gate.offLimits(f.first)?.let { return "error: not called: ${f.second} is off limits to Mitten. Don't call another way; tell the user" } }

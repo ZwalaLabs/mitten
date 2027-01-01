@@ -1901,10 +1901,12 @@ class Case:
         d.sh("input keyevent KEYCODE_WAKEUP; cmd statusbar expand-notifications")
         time.sleep(3)
         d.sh(f"input tap {int(307 * self.scale)} {int(857 * self.scale)}")
-        time.sleep(3)
+        end = time.time() + 15
+        while d.call_state():
+            if time.time() > end:
+                raise EnvError("couldn't hang up the call")
+            time.sleep(1)
         d.sh("cmd statusbar collapse")
-        if d.call_state():
-            raise EnvError("couldn't hang up the call")
 
     def check(self, chk, last, users, rule_runs, steps, sms):
         d = self.d
