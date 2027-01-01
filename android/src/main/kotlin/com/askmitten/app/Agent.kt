@@ -642,7 +642,7 @@ object Agent {
 
     // Asked to cancel a reminder that isn't saved, the agent cancelled the one that is in 4 of 23 runs, whatever the list told it.
     // Without the time, "cancel the evening routine" took the note at 8:30; without the two meanings, a Hindi "kal" was held every time;
-    // without the date, "Monday" passed for tomorrow. No answer in time lets the cancel or pause through.
+    // without the date, "Monday" passed for tomorrow. No answer in time lets the cancel, pause or resume through.
     fun meansAnother(ctx: Context, saved: String): Boolean {
         val words = userWords + picks
         return await(java.util.concurrent.FutureTask {

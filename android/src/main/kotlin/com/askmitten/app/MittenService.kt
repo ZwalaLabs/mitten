@@ -2970,11 +2970,9 @@ class MittenService : AccessibilityService() {
         val s = Schedules.load(this).firstOrNull { it.id == id }
         val what = if (rule != null) "${Wording.spoken(Rules.unnamed(rule))}: ${rule.task}" else if (s != null) "${Wording.spoken(this, s)}: ${s.task}"
             else return "error: nothing saved has id $id; run `phone saved`, or `phone media ${if (pause) "pause" else "play"}` for music or a video"
-        // Asked to pause an evening summary that isn't saved, it paused the morning note in 11 of 12 runs, whatever the list told it.
-        if (pause) {
-            notMeant(if (s != null) Wording.noun(s) else "rule", what, if (s != null) runs(s) else RULE_RUNS, "paused")?.let { return it }
-            if (Agent.halted()) return STOPPED
-        }
+        // Asked to pause an evening summary that isn't saved, it paused the morning note in 11 of 12 runs, and woke a paused one in 5 of 5.
+        notMeant(if (s != null) Wording.noun(s) else "rule", what, if (s != null) runs(s) else RULE_RUNS, if (pause) "paused" else "resumed")?.let { return it }
+        if (Agent.halted()) return STOPPED
         if (rule != null) Rules.setPaused(this, rule, pause) else Schedules.setPaused(this, id, pause)
         // Named, as with the list alone it once told the user that another one runs again.
         return (if (pause) "paused \"$what\": it stays saved and won't run until the user asks for it again (`phone resume $id`)\n" else "\"$what\" runs again\n" + if (rule != null) Rules.asleep(this) else "") + SavedTasks.list(this)
