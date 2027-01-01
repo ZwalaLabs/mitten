@@ -4,18 +4,28 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.time.DayOfWeek
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.Month
+import java.time.MonthDay
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 // Stored by name in clients.json: add names, never rename one.
-// OPEN: promised or asked, but by whom is not known.
-enum class NoteKind { OWE, WAIT, WANTS, BUDGET, PRICE, OPEN }
+// OPEN: promised or asked, but by whom is not known. AGREED: a time both said yes to.
+enum class NoteKind { OWE, WAIT, WANTS, BUDGET, PRICE, OPEN, AGREED }
 
 // line is the message it came from, as the chat has it, or what was said on the call with this id.
-data class ClientNote(val kind: NoteKind, val what: String, val quote: String, val line: ChatLine, val call: String? = null)
+// day and time: when it is on, for AGREED alone; no time when none was named.
+data class ClientNote(val kind: NoteKind, val what: String, val quote: String, val line: ChatLine, val call: String? = null, val day: LocalDate? = null, val time: LocalTime? = null) {
+    fun ahead(now: LocalDateTime) = day != null && (time?.let(day::atTime) ?: day.plusDays(1).atStartOfDay()) > now
+}
 
 // A pending item the user marked done or removed. beside: the quotes of the items from the same message that stayed open.
 data class Settled(val note: ClientNote, val done: Boolean, val beside: List<String>)
@@ -59,11 +69,33 @@ object ClientNotes {
 
         Write at most one line each for wants, budget and price, and leave out what nobody said. Then write the promised and asked lines, newest first, at most ${10 + settled} in all, every open one among them, the old ones nobody came back to too.
         If nothing was promised or asked, write the one word none in place of those lines.
+
+        Last, a line for each time the two agreed on that is still to come after the last message, at most 4:
+        number | agreed | what they meet for or bring then | yes | changed by | day | time | quote
+        10 | agreed | see the workshop | 9 | none | Saturday | 11:00 | Saturday at eleven works
+        number: the message that names the day, and the time if one does both. yes: the other one's message that asked for this time or said yes to it. With none, as after "I'll check", write no line. changed by: a later message that moves it or calls it off, or none.
+        day, as that message says it, in English and digits: today, tomorrow, in 3 days, Saturday, Saturday next week, 14 Jan or the 14th. time: like 16:30, or none.
+        To pay, send or tell something by a day is only promised, and stays open. To come or bring something then is both, a line for each.
     """.trimIndent() + if (settled > 0) "\n\n$SETTLED" else ""
 
     // The page hides a settled item by its words; only the model can tell when another message is about the same thing. With 30 settled, a list of them above
     // the chat left Chat.MODEL 9 of 25 open items, a word on each message 39 of 50, and NOTES_MODEL all of 25. The limit grows with them in case it lists settled ones.
     private const val SETTLED = "Where a line says settled after who wrote it, the seller has dealt with that thing. Write no promised or asked line about it, also not from another message, like the request behind a promise. Only a message sent after it that asks for it again is open. If nothing else is open, write the one word none in place of those lines."
+
+    // A time agreed in the chat can be moved on a call, and the other way round, and each is read by itself.
+    private const val ELSEWHERE = "They had also agreed on the times listed last, each with a T. When a message sent after that moves one of them or calls it off, write one more line for it: T1 | off | the number of that message | quote"
+
+    // What is asked and the messages, with the times agreed on in the other sources when there are any.
+    fun asked(rules: String, messages: String, known: List<ClientNote>) = if (known.isEmpty()) listOf(rules, messages) else listOf("$rules\n\n$ELSEWHERE",
+        messages + "\n\n" + known.mapIndexed { i, n -> "T${i + 1} | ${DAY.format(n.day)}${n.time?.let { " $it" }.orEmpty()} | ${n.what}" }.joinToString("\n"))
+
+    // Those of them that a later message here moves or calls off.
+    fun off(said: String, lines: List<ChatLine>, known: List<ClientNote>) = said.lines().mapNotNull { s ->
+        val p = s.trimEnd(' ', '|').split("|", limit = 4).map(::flat)
+        val n = known.getOrNull((p[0].removePrefix("T").toIntOrNull() ?: 0) - 1)
+        val l = lines.getOrNull((p.getOrNull(2)?.toIntOrNull() ?: 0) - 1)
+        n?.takeIf { p.size == 4 && p[1] == "off" && l != null && l.at > it.line.at && clear(p[3]) && holds(flat(l.text), p[3]) }
+    }
 
     // The same for a call's words, which come with their own first paragraph.
     fun rules(settled: Int) = prompt(settled).substringAfter("\n\n")
@@ -92,10 +124,11 @@ object ClientNotes {
             val recent = lines.takeLast(RECENT)
             val p = Clients.find(ctx, id)
             val made = runCatching {
-                val settled = p?.settled.orEmpty().filter { s -> s.note.call == null && recent.any { same(it, s.note.line) } }
-                val said = Endpoint.said(ctx, listOf(prompt(settled.size), numbered(recent, ZoneId.systemDefault(), settled)), MAX_TOKENS, RunSource.USER, whole = true, what = "client notes",
+                val settled = p?.settled.orEmpty().filter { s -> s.note.call == null && s.note.kind != NoteKind.AGREED && recent.any { same(it, s.note.line) } }
+                val known = p?.agreed().orEmpty().filter { it.call != null }
+                val said = Endpoint.said(ctx, asked(prompt(settled.size), numbered(recent, ZoneId.systemDefault(), settled), known), MAX_TOKENS, RunSource.USER, whole = true, what = "client notes",
                     deadlineMs = if (p?.sample == true) SAMPLE_DEADLINE_MS else DEADLINE_MS, owned = false, traced = false, model = Chat.NOTES_MODEL)
-                read(said, recent) ?: error("no usable line in the answer")
+                (read(said, recent) ?: error("no usable line in the answer")).also { off(said, recent, known).forEach { n -> Clients.settle(ctx, id, n, done = false) } }
             }.recoverCatching {
                 if (p?.sample != true) throw it
                 Log.i("mitten", "sample filled without the model: ${it.javaClass.simpleName}")
@@ -139,7 +172,7 @@ object ClientNotes {
     fun merged(old: List<ClientNote>, new: List<ClientNote>, call: String?) = (old.filter { it.call != call } + new).sortedByDescending { it.line.at }
 
     fun numbered(lines: List<ChatLine>, zone: ZoneId, settled: List<Settled> = emptyList()): String {
-        val day = DateTimeFormatter.ofPattern("EEE d MMM yyyy HH:mm", Locale.ENGLISH)
+        val day = DateTimeFormatter.ofPattern("$DATE HH:mm", Locale.ENGLISH)
         return lines.mapIndexed { i, l ->
             val text = when (l.mark) {
                 ChatMark.DELETED -> "(deleted message)"
@@ -155,33 +188,65 @@ object ClientNotes {
 
     // Keeps a line only if its message exists and holds its quote word for word, so nothing made up gets a source. Null when the answer
     // can't be trusted to mean "nothing": no line reads, or it named open items and none held up.
-    fun read(said: String, lines: List<ChatLine>): List<ClientNote>? {
+    fun read(said: String, lines: List<ChatLine>, zone: ZoneId = ZoneId.systemDefault()): List<ClientNote>? {
         val rows = said.lines().mapNotNull(::row)
         // The model settles better which things are over when it must name the message that ended each one.
         val open = rows.filterNot { closed(it, lines.size) }
         if (rows.isEmpty()) return if (said.lines().any { it.trim().trimEnd('.').equals("none", ignoreCase = true) }) emptyList() else null
-        val sent = lines.flatMapTo(HashSet()) { numbers(flat(it.text), POINTS) + numbers(flat(it.text), "$POINTS ") }
-        val kept = open.mapNotNull { (n, word, what, quote) ->
-            val l = lines.getOrNull(n - 1)?.takeUnless { what.isEmpty() || quote.isEmpty() } ?: return@mapNotNull null
-            val kind = kind(word, l.mine) ?: return@mapNotNull null
-            val text = flat(l.text)
+        val texts = lines.map { flat(it.text) }
+        val sent = texts.flatMapTo(HashSet()) { numbers(it, POINTS) + numbers(it, "$POINTS ") }
+        fun date(l: ChatLine) = Instant.ofEpochMilli(l.at).atZone(zone).toLocalDate()
+        val kept = open.mapNotNull { r ->
+            val (n, word, what, quote) = r
+            if (what.isEmpty() || quote.isEmpty()) return@mapNotNull null
             val clear = clear(quote)
+            // The model sometimes gives a question's number with the words of its answer. Words that only one message holds say which it is, and one before it would turn the sides.
+            val i = (n - 1).takeIf { holds(texts.getOrElse(it) { "" }, quote) } ?: texts.indices.singleOrNull { clear && holds(texts[it], quote) }?.takeIf { it >= n } ?: return@mapNotNull null
+            val l = lines[i]
+            val kind = kind(word, l.mine) ?: return@mapNotNull null
             // A figure nobody wrote never reaches the page: the client's own words take the title's place.
             val title = if (sent.containsAll(numbers(what, POINTS))) what else quote.takeIf { clear } ?: return@mapNotNull null
-            if (holds(text, quote) && (clear || bare(quote).equals(bare(text), ignoreCase = true))) n to ClientNote(kind, title.take(MAX_TITLE), quote, l) else null
+            if (!clear && !bare(quote).equals(bare(texts[i]), ignoreCase = true)) return@mapNotNull null
+            val note = ClientNote(kind, title.take(MAX_TITLE), quote, l)
+            if (kind != NoteKind.AGREED) return@mapNotNull i to note
+            // Both said so, unless it isn't known who is who.
+            val yes = lines.getOrNull(r.yes - 1)?.takeIf { it !== l && (it.mine != l.mine || lines.none(ChatLine::mine)) } ?: return@mapNotNull null
+            i to note.copy(day = day(r.day, date(l), minOf(date(l), date(yes))) ?: return@mapNotNull null, time = time(r.time))
         }.distinct().sortedByDescending { it.first }.map { it.second }
         val pending = kept.filter(::pending)
         if (pending.isEmpty() && open.any { it.word in PENDING }) return null
-        return pending + FACTS.values.mapNotNull { k -> kept.firstOrNull { it.kind == k } }
+        return pending + kept.filter { it.kind == NoteKind.AGREED } + FACTS.values.mapNotNull { k -> kept.firstOrNull { it.kind == k } }
     }
+
+    // The day as the prompt has it written. said: when the message was. first: when either of the two first spoke of it, which a weekday counts from,
+    // as a yes can come on the very day. Null when it is written any other way, since what has no day would never leave the page.
+    fun day(s: String, said: LocalDate, first: LocalDate): LocalDate? {
+        val words = s.lowercase(Locale.ROOT).split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+        val numbers = words.mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
+        fun <T : Enum<T>> named(all: List<T>) = words.firstNotNullOfOrNull { w -> all.firstOrNull { w.length > 2 && it.name.startsWith(w.take(3), ignoreCase = true) } }
+        val month = named(Month.entries)
+        val weekday = named(DayOfWeek.entries)
+        return when {
+            month != null && numbers.isNotEmpty() -> runCatching { MonthDay.of(month, numbers[0]) }.getOrNull()?.let { d -> (-1..1).map { d.atYear(said.year + it) }.first { it > said.minusMonths(2) } }
+            "today" in words -> said
+            "tomorrow" in words -> said.plusDays(if ("after" in words) 2 else 1)
+            weekday != null && "week" in words -> first.with(TemporalAdjusters.next(DayOfWeek.MONDAY)).with(TemporalAdjusters.nextOrSame(weekday))
+            weekday != null -> first.with(TemporalAdjusters.next(weekday))
+            words.firstOrNull() == "in" && numbers.isNotEmpty() -> said.plusDays(numbers[0] * if (words.last().startsWith("week")) 7L else 1L)
+            numbers.isNotEmpty() -> (0..2L).map { said.plusMonths(it) }.firstNotNullOfOrNull { m -> runCatching { m.withDayOfMonth(numbers[0]) }.getOrNull()?.takeIf { it >= said } }
+            else -> null
+        }
+    }
+
+    private fun time(s: String) = Regex("(\\d{1,2})[:.](\\d{2})").find(s)?.destructured?.let { (h, m) -> runCatching { LocalTime.of(h.toInt(), m.toInt()) }.getOrNull() }
 
     // What the page shows of a reading: nothing the user settled, and not too much of a chat. A call is read only once, so what is left out of it would never show.
     fun left(notes: List<ClientNote>, settled: List<Settled>): List<ClientNote> {
-        val (pending, facts) = open(notes, settled).partition(::pending)
-        return pending.filterIndexed { i, n -> i < MAX_PENDING || n.call != null } + facts
+        val (pending, rest) = open(notes, settled).partition(::pending)
+        return pending.filterIndexed { i, n -> i < MAX_PENDING || n.call != null } + rest
     }
 
-    private fun open(notes: List<ClientNote>, settled: List<Settled>) = notes.filterNot { n -> pending(n) && settled.any { covers(it, n) } }
+    private fun open(notes: List<ClientNote>, settled: List<Settled>) = notes.filterNot { n -> n.kind !in FACTS.values && settled.any { covers(it, n) } }
 
     fun settle(p: Client, note: ClientNote, done: Boolean): Client {
         if (p.settled.any { covers(it, note) }) return p
@@ -199,6 +264,8 @@ object ClientNotes {
     // By the message and the words in it, since the model's title changes between readings. Other words may be something new, and showing a settled item
     // again costs less than hiding that. When a message held several items, the one whose words the quote shares most.
     private fun covers(s: Settled, n: ClientNote): Boolean {
+        // Another reading can take the same time from another message.
+        if (n.kind == NoteKind.AGREED || s.note.kind == NoteKind.AGREED) return n.kind == s.note.kind && n.call == s.note.call && n.day == s.note.day && (n.time == s.note.time || n.time == null || s.note.time == null)
         // The user may have removed it only because it stood on the wrong side of a call.
         if (n.call != null && !s.done && s.note.kind != n.kind) return false
         val most = shared(n, s.note.quote)
@@ -226,18 +293,23 @@ object ClientNotes {
 
     private fun pending(n: ClientNote) = n.kind == NoteKind.OWE || n.kind == NoteKind.WAIT || n.kind == NoteKind.OPEN
 
-    private data class Row(val n: Int, val word: String, val what: String, val quote: String, val by: String)
+    private data class Row(val n: Int, val word: String, val what: String, val quote: String, val by: String = "", val yes: Int = 0, val day: String = "", val time: String = "")
 
     // The quote comes last because the model sometimes ends a line early. A pending line without it still counts as one that didn't hold up.
     private fun row(s: String): Row? {
         val line = s.trimEnd(' ', '|')
-        val word = line.split('|').getOrNull(1)?.trim()?.lowercase(Locale.ROOT)?.takeIf { it in PENDING || it in FACTS } ?: return null
-        val parts = if (word in PENDING) 7 else 4
+        val word = line.split('|').getOrNull(1)?.trim()?.lowercase(Locale.ROOT)?.takeIf { it in PENDING || it in FACTS || it == AGREED } ?: return null
+        val parts = if (word == AGREED) 8 else if (word in PENDING) 7 else 4
         val p = line.split("|", limit = parts).map { flat(it) }
         val n = p[0].trim('-', '*', '#', '[', ']', ' ').toIntOrNull() ?: return null
         val text = p.getOrElse(parts - 1) { "" }
         val quote = if (text.length > 2 && (text.first() to text.last()) in QUOTES) text.substring(1, text.length - 1).trim() else text
-        return Row(n, word, p.getOrElse(2) { "" }, quote, if (parts == 7) p.getOrElse(5) { "" } else "")
+        val what = p.getOrElse(2) { "" }
+        return when (parts) {
+            8 -> Row(n, word, what, quote, p.getOrElse(4) { "" }, p.getOrElse(3) { "" }.takeWhile(Char::isDigit).toIntOrNull() ?: 0, p.getOrElse(5) { "" }, p.getOrElse(6) { "" })
+            7 -> Row(n, word, what, quote, p.getOrElse(5) { "" })
+            else -> Row(n, word, what, quote)
+        }
     }
 
     private fun closed(r: Row, last: Int) = r.by.startsWith("settled", ignoreCase = true) || r.by.takeWhile(Char::isDigit).toIntOrNull().let { it != null && it in r.n + 1..last }
@@ -247,6 +319,7 @@ object ClientNotes {
     private fun kind(word: String, mine: Boolean): NoteKind? = when (word) {
         "promised" -> if (mine) NoteKind.OWE else NoteKind.WAIT
         "asked" -> if (mine) NoteKind.WAIT else NoteKind.OWE
+        AGREED -> NoteKind.AGREED
         else -> FACTS[word]?.takeIf { mine == (it == NoteKind.PRICE) }
     }
 
@@ -281,6 +354,9 @@ object ClientNotes {
     private fun spaced(c: Char) = c.isLetterOrDigit() && Character.UnicodeScript.of(c.code) !in UNSPACED
 
     private val PENDING = setOf("promised", "asked")
+    private const val AGREED = "agreed"
+    private const val DATE = "EEE d MMM yyyy"
+    private val DAY = DateTimeFormatter.ofPattern(DATE, Locale.ENGLISH)
     private val FACTS = mapOf("wants" to NoteKind.WANTS, "budget" to NoteKind.BUDGET, "price" to NoteKind.PRICE)
     private const val POINTS = ",.٬٫"
     private val UNSPACED = setOf(Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA, Character.UnicodeScript.THAI,

@@ -1,7 +1,11 @@
 package com.askmitten.app
 
 import java.io.File
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -65,6 +69,69 @@ class ClientNotesTest {
         assertEquals("a price of 45,000 for 12", title("2 | asked | a price of 45,000 for 12 | none | none | open | Can you do 45 000"))
         assertEquals("pay 300 on Sunday", title("3 | promised | pay 300 on Sunday | none | none | open | سأدفع ٣٠٠ يوم الأحد"))
         assertEquals(80, title("1 | promised | ${"very ".repeat(200)}long | none | none | open | send you the price list").length)
+    }
+
+    @Test
+    fun wordsOfALaterMessageAloneSayWhichOneItIs() {
+        val chat = listOf("Which door is it?", "I'll ask the owner about the door", "Bring the keys, please", "I will", "I'll ask the owner about the roof").mapIndexed { i, t -> ChatLine(i.toLong(), i % 2 == 1, t) }
+        fun at(n: Int, quote: String) = ClientNotes.read("$n | promised | ask the owner | none | none | open | $quote", chat)?.map { it.kind to it.line.at.toInt() + 1 }
+        assertEquals(listOf(NoteKind.OWE to 2), at(1, "the owner about the door"))
+        assertNull(at(1, "I'll ask the owner"))
+        assertNull(at(4, "Bring the keys"))
+    }
+
+    private val monday = LocalDate.of(2026, 12, 21)
+    private val plan = listOf("Can I see it on Saturday?" to false, "Saturday at eleven works" to true, "Great" to false, "And lunch on Sunday?" to false)
+        .mapIndexed { i, (text, mine) -> ChatLine(monday.atTime(10, i).toInstant(ZoneOffset.UTC).toEpochMilli(), mine, text) }
+
+    private fun agreed(said: String) = ClientNotes.read("$said\nnone", plan, ZoneOffset.UTC)?.map { it.day to it.time }
+
+    @Test
+    fun aTimeIsAgreedOnlyWithAYesFromTheOtherSideAndADay() {
+        val saturday = LocalDate.of(2026, 12, 26)
+        assertEquals(listOf(saturday to LocalTime.of(11, 0)), agreed("2 | agreed | see the flat | 1 | none | Saturday | 11:00 | Saturday at eleven works"))
+        assertEquals(listOf(saturday to null), agreed("1 | agreed | see the flat | 2 | none | Saturday | none | see it on Saturday"))
+        listOf(
+            "4 | agreed | have lunch | none | none | Sunday | none | lunch on Sunday",
+            "4 | agreed | have lunch | 3 | none | Sunday | none | lunch on Sunday",
+            "4 | agreed | have lunch | 4 | none | Sunday | none | lunch on Sunday",
+            "2 | agreed | see the flat | 1 | 4 | Saturday | 11:00 | Saturday at eleven works",
+            "2 | agreed | see the flat | 1 | none | soon | 11:00 | Saturday at eleven works",
+            "2 | agreed | see the flat | 1 | none | Saturday | 11:00 | Saturday at noon works",
+        ).forEach { assertEquals(it, emptyList<Any>(), agreed(it)) }
+    }
+
+    @Test
+    fun theDayIsCountedFromTheMessageThatNamesIt() {
+        fun day(s: String, said: LocalDate = monday, first: LocalDate = said) = ClientNotes.day(s, said, first)?.toString()
+        assertEquals(listOf("2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"), listOf("today", "tomorrow", "day after tomorrow", "in 3 days").map { day(it) })
+        assertEquals(listOf("2026-12-26", "2026-12-28", "2027-01-02", "2026-12-28"), listOf("Saturday", "Monday", "Saturday next week", "Monday next week").map { day(it) })
+        assertEquals(listOf("2027-01-14", "2026-12-24", "2027-01-14", "2026-12-28"), listOf("14 Jan", "Thursday 24 Dec", "the 14th", "28th").map { day(it) })
+        // Said yes to on the Saturday itself, and one that had passed when it was written.
+        assertEquals("2026-12-26", day("Saturday", LocalDate.of(2026, 12, 26), monday))
+        assertEquals("2026-12-30", day("30 Dec", LocalDate.of(2027, 1, 2)))
+        listOf("none", "", "soon", "31 Feb", "after Eid").forEach { assertNull(it, day(it)) }
+    }
+
+    private fun viewing(call: String?, at: LocalDateTime) =
+        ClientNote(NoteKind.AGREED, "see the flat", "Saturday at eleven works", plan[1], call, at.toLocalDate(), at.toLocalTime())
+
+    @Test
+    fun aTimeMovedOrCalledOffLaterElsewhereGoes() {
+        val known = listOf(viewing("c", monday.atTime(11, 0)))
+        fun off(said: String) = ClientNotes.off(said, plan, known).size
+        assertEquals(1, off("none\nT1 | off | 4 | lunch on Sunday"))
+        listOf("T2 | off | 4 | lunch on Sunday", "T1 | off | 1 | see it on Saturday", "T1 | off | 4 | not on Sunday", "T1 | off | none | none", "1 | off | 9 | lunch on Sunday").forEach { assertEquals(it, 0, off(it)) }
+    }
+
+    @Test
+    fun aRemovedTimeStaysAwayWhicheverMessageItIsReadFrom() {
+        val saturday = viewing(null, LocalDate.of(2026, 12, 26).atTime(11, 0))
+        val promise = ClientNote(NoteKind.OWE, "be there on Saturday", saturday.quote, saturday.line)
+        val p = ClientNotes.settle(client(saturday, promise), saturday, done = false)
+        assertEquals(listOf(promise), p.notes)
+        fun left(n: ClientNote) = ClientNotes.left(listOf(n), p.settled).size
+        assertEquals(listOf(0, 0, 1, 1), listOf(saturday.copy(quote = "see it on Saturday", line = plan[0]), saturday.copy(time = null), saturday.copy(day = monday), saturday.copy(call = "c")).map(::left))
     }
 
     @Test

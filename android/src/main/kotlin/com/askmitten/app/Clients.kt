@@ -12,6 +12,8 @@ import java.io.File
 import java.io.InputStream
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -43,6 +45,12 @@ data class Client(
     val pending get() = notes.orEmpty().filter { it.kind == NoteKind.OWE || it.kind == NoteKind.OPEN }
     val followUp get() = notes.orEmpty().filter { it.kind == NoteKind.WAIT }
 
+    // What is on with them, soonest first, gone once its time has passed. A chat and a call can both hold it, one of them perhaps without the time.
+    fun agreed(now: LocalDateTime = LocalDateTime.now()): List<ClientNote> {
+        val ahead = notes.orEmpty().filter { it.ahead(now) }
+        return ahead.filter { n -> n.time != null || ahead.none { it.day == n.day && it.time != null } }.distinctBy { it.day to it.time }.sortedWith(compareBy({ it.day }, { it.time }))
+    }
+
     val unread get() = upTo > 0 && (notes == null || stale)
 
     // Counted from when the chat came in, so one that has gone quiet isn't offered again right after an export.
@@ -73,13 +81,18 @@ class People(private val all: List<Client>, calls: List<Call> = emptyList()) {
     fun heard(p: Client) = maxOf(p.upTo, calls(p).maxOfOrNull { it.began } ?: 0)
 
     // The morning notification's title and text, or null when there is nothing to say.
-    fun note(): Pair<String, String>? {
+    fun note(now: LocalDateTime = LocalDateTime.now(), clock: (LocalTime) -> String): Pair<String, String>? {
+        val today = all.flatMap { p -> p.agreed(now).filter { it.day == now.toLocalDate() }.map { p to it } }.sortedBy { it.second.time }
         val first = pending.ifEmpty { followUp }
-        if (first.isEmpty()) return null
-        val each = first.take(2).joinToString(" ") { p -> "${short(p)}: ${p.top?.what.orEmpty().trimEnd('.')}".let { if (it.last() in "?!؟") it else "$it." } }
-        val rest = if (pending.isEmpty() || followUp.isEmpty()) "" else "\nFollow up with ${names(followUp)}."
+        if (first.isEmpty() && today.isEmpty()) return null
+        fun each(some: List<String>) = some.joinToString(" ") { s -> s.trimEnd('.').let { if (it.last() in "?!؟") it else "$it." } }
         // The mark keeps "Layla: send the plan" in that order when the name is in Arabic.
-        return (if (pending.isEmpty()) "Follow up with " else "Pending with ") + names(first) to "\u200e$each$rest"
+        val lines = listOf(
+            if (today.isEmpty()) "" else "Today: " + each(today.map { (p, n) -> short(p) + n.time?.let { " at ${clock(it)}" }.orEmpty() + ", " + n.what }),
+            if (first.isEmpty()) "" else "\u200e" + each(first.take(2).map { "${short(it)}: ${it.top?.what.orEmpty()}" }),
+            if (pending.isEmpty() || followUp.isEmpty()) "" else "Follow up with ${names(followUp)}.",
+        ).filter { it.isNotEmpty() }.joinToString("\n")
+        return (if (first.isEmpty()) "Today with " + names(today.map { it.first }.distinct()) else (if (pending.isEmpty()) "Follow up with " else "Pending with ") + names(first)) to lines
     }
 
     fun names(some: List<Client>) = if (some.size > 2) "${some.size} people" else some.joinToString(" and ", transform = ::short)
@@ -192,7 +205,7 @@ object Clients {
                 ClientNotes.forget(id)
                 if (arrival?.client == id) arrival = null
                 Runs.forget(ctx, id)
-                Agent.dropClient(ctx, id, People(real(ctx)).note())
+                Agent.dropClient(ctx, id, People(real(ctx)).note { Wording.clockText(ctx, it) })
             }.onFailure { Log.w("mitten", "client not deleted: ${it.javaClass.simpleName}") }
             changed()
         }
@@ -412,9 +425,10 @@ object Clients {
         o.optLong("shared"), o.optBoolean("sample"),
     )
 
-    private fun json(n: ClientNote) = JSONObject().put("kind", n.kind.name).put("what", n.what).put("quote", n.quote).put("line", json(n.line)).put("call", n.call)
+    private fun json(n: ClientNote) = JSONObject().put("kind", n.kind.name).put("what", n.what).put("quote", n.quote).put("line", json(n.line)).put("call", n.call).put("day", n.day?.toString()).put("time", n.time?.toString())
 
-    private fun note(o: JSONObject) = ClientNote(NoteKind.valueOf(o.getString("kind")), o.getString("what"), o.getString("quote"), line(o.getJSONObject("line")), o.optString("call").ifEmpty { null })
+    private fun note(o: JSONObject) = ClientNote(NoteKind.valueOf(o.getString("kind")), o.getString("what"), o.getString("quote"), line(o.getJSONObject("line")), o.optString("call").ifEmpty { null },
+        o.optString("day").ifEmpty { null }?.let(LocalDate::parse), o.optString("time").ifEmpty { null }?.let(LocalTime::parse))
 
     private fun json(l: ChatLine) = JSONObject().apply {
         put("at", l.at)

@@ -110,11 +110,12 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         touched.keys.removeAll { reading[it.call] != read[it.call] }
         read = reading
         val waits = theirs.any(CallNotes::waits)
+        val coming = p.agreed()
         val now = p.pending + p.followUp + touched.keys
         val notes = (items.map { it.note }.filter { it in now } + now).distinct().sortedByDescending { it.line.at }
         val facts = p.notes.orEmpty().filter { it.kind in ClientPage.FACTS }
         val aged = p.aged(System.currentTimeMillis())
-        val key = listOf(p.name, p.upTo, aged, notes, facts, working, failure, p.unread, theirs.size, waits, LocalDate.now())
+        val key = listOf(p.name, p.upTo, aged, coming, notes, facts, working, failure, p.unread, theirs.size, waits, LocalDate.now())
         if (key == drawn) return items.forEach { it.draw() }
         drawn = key
         body.removeAllViews()
@@ -127,8 +128,9 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8) })
         body.addView(calls.asks)
         val who = People(Clients.list(c)).short(p)
-        items = notes.map { Item(it, who) }
-        part("pending", items.filter { it.note.kind != NoteKind.WAIT }.map { it.view })
+        items = (coming + notes).map { Item(it, who) }
+        part(ClientPage.COMING, items.filter { it.note.kind == NoteKind.AGREED }.map { it.view })
+        part("pending", items.filter { it.note.kind == NoteKind.OWE || it.note.kind == NoteKind.OPEN }.map { it.view })
         part("follow up", items.filter { it.note.kind == NoteKind.WAIT }.map { it.view })
         val said = ClientPage.standing(p, notes.isNotEmpty(), theirs)?.let {
             if (p.unread && !working) c.banner(it, c.button("try again", Btn.PRIMARY, small = true) { Clients.note(c, id) })
@@ -165,13 +167,15 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
 
     private inner class Item(val note: ClientNote, who: String) {
         // The mark keeps "Layla, yesterday, 12:00" in that order when the name is in Arabic.
-        private val source = "\u200e" + ClientPage.source(c, note, who)
+        private val from: String = "\u200e" + ClientPage.source(c, note, who)
+        private val source: String = if (note.kind == NoteKind.AGREED) ClientPage.due(c, note) else from
         private val title = c.text(c.texts.row, note.what, Look.ink, Weight.strong).apply { gravity = Gravity.LEFT }
         private val line = c.text(c.texts.line, source, Look.soft).apply {
             gravity = Gravity.LEFT
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         private val said = c.column {
+            if (source != from) addView(c.text(c.texts.line, from, Look.soft).apply { gravity = Gravity.LEFT })
             addView(c.text(c.texts.line, ClientPage.words(note)).apply {
                 background = c.box(Look.well, Radius.row)
                 setPadding(c.dp(Space.s12), c.dp(Space.s8), c.dp(Space.s12), c.dp(Space.s8))
@@ -195,7 +199,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
                 setOnClickListener { tapped() }
                 pressable()
             }, lp(0, WRAP_CONTENT, 1f))
-            addView(tick, lp(c.dp(Size.touch), c.dp(Size.touch)) { topMargin = c.dp(Space.s8) })
+            if (note.kind != NoteKind.AGREED) addView(tick, lp(c.dp(Size.touch), c.dp(Size.touch)) { topMargin = c.dp(Space.s8) })
         }
 
         init {
