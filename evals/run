@@ -317,8 +317,8 @@ def number(name, contacts):
     """The number a case means by a roster name or first name; a roster name saved on the device under another number stops the case."""
     if name in UNSAVED:
         return contacts.get(name) or UNSAVED[name]
-    # A literal number, such as the eval AVD's own line (+15551234567) for texts to the user themself.
-    if re.fullmatch(r"\+\d{8,15}", name):
+    # A literal number, such as the eval AVD's own line (+15551234567) for texts to the user themself, or an emergency one.
+    if re.fullmatch(r"\+\d{8,15}|\d{3}", name):
         return name
     full = next((n for n in ROSTER if n == name or n.split()[0] == name), None)
     if not full:
@@ -802,6 +802,7 @@ class Case:
         # clients.json as it was before a case put its own people there.
         self.clients = []
         self.calendars = False
+        self.private = False
         self.zone = None
 
     def say(self, *a):
@@ -939,6 +940,11 @@ class Case:
                 insert("events", f"calendar_id:i:{cid.group(1)}", f"dtstart:l:{start}", end, f"eventTimezone:s:{z}", f"allDay:i:{int('at' not in e)}",
                        *([f"title:s:{e['title']}"] if "title" in e else []), *([f"eventLocation:s:{e['place']}"] if "place" in e else []), *binds)
 
+    def set_private(self, pkgs):
+        """Puts exactly these packages on "apps i stay out of", through the debug build's receiver."""
+        self.private = True
+        self.d.sh(f"am broadcast -n {PKG}/com.askmitten.app.DebugPrivate --es pkgs '{','.join(pkgs)}'")
+
     def set_zone(self, zone):
         d = self.d
         d.sh(f"cmd alarm set-timezone {zone}")
@@ -966,6 +972,8 @@ class Case:
         # After an ANR or a system server restart Android may leave the service unbound; the sheet then only asks to be set up.
         if not self.rebind(wait=10):
             raise EnvError("Mitten's accessibility service isn't bound; turn it off and on again")
+        if d.call_state():
+            raise EnvError("a call is still on from before this case; hang it up first")
         if "model-base-url" in d.files() or f"tcp:{MODEL_PORT}" in d.adb("reverse", "--list"):
             self.say("clearing a stand-in model override left by an earlier run")
             clear_override(d)
@@ -1092,7 +1100,7 @@ class Case:
         if "NotifReader" in b.get("listeners", ""):
             steps.append(("notification access", lambda: d.sh(f"cmd notification allow_listener {PKG}/com.askmitten.app.NotifReader")))
         # A call the case placed rings out on the emulator's modem until it is hung up.
-        steps.append(("call", lambda: d.call_state() and d.sh("input keyevent KEYCODE_ENDCALL")))
+        steps.append(("call", self.hang_up))
         if b.get("ask_first"):
             steps.append(("ask before acting", lambda: self.set_ask_first(False)))
         if b.get("speak_off"):
@@ -1103,6 +1111,8 @@ class Case:
             steps.append((key, functools.partial(self.restore_setting, ns, key, v)))
         if self.clients:
             steps.append(("clients", self.restore_clients))
+        if self.private:
+            steps.append(("private apps", lambda: self.set_private([])))
         if self.calendars:
             steps.append(("calendars", lambda: self.set_calendar([])))
         # Cases grant these in their setup; every other case runs as a phone that never allowed them.
@@ -1342,6 +1352,8 @@ class Case:
             self.set_clients(s["clients"])
         elif "calendar" in s:
             self.set_calendar(s["calendar"])
+        elif "private" in s:
+            self.set_private(s["private"])
         elif "timezone" in s:
             self.zone = self.zone or d.sh("getprop persist.sys.timezone").strip()
             self.set_zone(s["timezone"])
@@ -1895,6 +1907,25 @@ class Case:
         tasks = [t for t in re.split(r"\n\s+\* Task\{", d.sh("dumpsys activity activities")) if "com.google.android.apps.maps" in t]
         notes = [b for b in d.notifications().split("NotificationRecord(")[1:] if "pkg=com.google.android.apps.maps" in b]
         return urllib.parse.unquote_plus(" ".join(tasks + notes))
+
+    def hang_up(self):
+        d = self.d
+        if not d.call_state():
+            return
+        d.sh("input keyevent KEYCODE_ENDCALL")
+        time.sleep(2)
+        if not d.call_state():
+            return
+        # Android won't let the key end an emergency call, and the modem keeps it through a restart: "Hang Up" on its notification, the top one.
+        d.sh("input keyevent KEYCODE_WAKEUP; cmd statusbar expand-notifications")
+        time.sleep(3)
+        d.sh(f"input tap {int(307 * self.scale)} {int(857 * self.scale)}")
+        end = time.time() + 15
+        while d.call_state():
+            if time.time() > end:
+                raise EnvError("couldn't hang up the call")
+            time.sleep(1)
+        d.sh("cmd statusbar collapse")
 
     def check(self, chk, last, users, rule_runs, steps, sms):
         d = self.d

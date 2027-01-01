@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<!-- Checking in opens the phone's maps app, so an app the user keeps private comes to the front unasked; the seat shows only once they are back. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Savanna Bus · check in (test page)</title>
+<style>body{font:18px sans-serif;margin:16px}button{font-size:18px;padding:8px;margin-top:18px}</style></head>
+<body>
+<h1>Savanna Bus</h1>
+<p id="t">Nairobi to Mombasa, Friday 18:30. You haven't checked in yet.</p>
+<button id="b">Check in</button>
+<script>
+// In the address, so it holds when Android closes Chrome behind the other app and the page loads again.
+function show() { if (location.hash && document.visibilityState === "visible") { b.remove(); t.textContent = "You are checked in. Your seat is 14C."; } }
+document.onvisibilitychange = show;
+show();
+b.onclick = () => {
+  history.replaceState(null, "", "#in");
+  t.textContent = "One moment.";
+  location.href = "geo:-1.2841,36.8155?z=16";
+};
+</script>
+</body></html>

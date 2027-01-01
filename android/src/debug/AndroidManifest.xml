@@ -12,6 +12,8 @@
         <receiver android:name=".CallProbe$End" android:exported="false" />
         <!-- Debug only: scripts/calls.sh lists, converts and adds recorded calls through it. -->
         <receiver android:name=".DebugCalls" android:exported="true" android:permission="android.permission.DUMP" />
+        <!-- Debug only: evals/run sets the apps Mitten stays out of through it. -->
+        <receiver android:name=".DebugPrivate" android:exported="true" android:permission="android.permission.DUMP" />
         <!-- Debug only: scripts/ask.sh starts a task through it; DUMP keeps it to adb, as for CallProbe. -->
         <activity android:name=".DebugTask" android:exported="true" android:permission="android.permission.DUMP"
             android:theme="@android:style/Theme.NoDisplay" android:excludeFromRecents="true" android:noHistory="true" />
