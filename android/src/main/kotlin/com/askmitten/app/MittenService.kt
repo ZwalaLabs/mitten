@@ -668,7 +668,8 @@ class MittenService : AccessibilityService() {
         val own = e.pressure != 0f || e.size != 0f
         android.util.Log.i("mitten", "touch during a run: ${if (finger) "finger" else "not a finger"}, ${if (own) "on Mitten" else "on another app"}, device ${e.deviceId}")
         // A keyboard under Mitten's sheet is another app's window, so its touches are told by the sheet being open.
-        if (finger && !own && aim == null && !AskActivity.open() && !MittenActivity.visible() && Permissions.current() == null && !ringing()) Agent.touch()
+        // An app on the user's list is already left to them, so a finger there, or leaving it, doesn't pause the run as well.
+        if (finger && !own && aim == null && !AskActivity.open() && !MittenActivity.visible() && Permissions.current() == null && !Gate.isPrivate(lastApp) && !ringing()) Agent.touch()
     }
 
     // Pressing power during a scheduled or rule run means "not now": end it rather than act on a dark screen.
@@ -1127,7 +1128,7 @@ class MittenService : AccessibilityService() {
         val run = Agent.live(runKey)
         // A refused change tap can be unlocked only by `phone ask change` as the very next step.
         if (path in ACTIONS || (path == "/ask" && params["kind"] != "change")) Agent.dropChangeRefusal()
-        if (run >= 0 && path in ACTIONS && path != "/wait" && path != "/reply") Agent.onScreen = true
+        if (run >= 0 && path in ACTIONS && path != "/wait" && path != "/reply" && pairs.none { it.first == "a" && "SKIP_UI" in it.second }) Agent.onScreen = true
         return when {
             // An ended run's agent can outlive it by a moment, and outside a run the run-scoped guards are off.
             path in ACTIONS && keyed && runKey != "none" && run < 0 -> ENDED
@@ -1176,7 +1177,7 @@ class MittenService : AccessibilityService() {
             else if (p["touch"] != null) typingHold() ?: paused(run).also { endHandBack(run) }
             else {
                 val inFront = p["sel"] == null && privateFront()
-                (if (p["sel"] == null && toldPrivate == Agent.logId && !inFront) LEFT_PRIVATE + freshScreen()
+                (if (p["sel"] == null && toldPrivate == Agent.logId && !inFront) run { Agent.untouch(); LEFT_PRIVATE + freshScreen() }
                 else yourTurn(p["text"].orEmpty(), run, p["sel"], hold = p["hold"] != null, next = p["next"] != null, done = if (inFront) ({ !privateFront() }) else null)).also { endHandBack(run) }
             }
         "/point" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else point(p["text"].orEmpty(), p["sel"].orEmpty()).also { endHandBack(run) }

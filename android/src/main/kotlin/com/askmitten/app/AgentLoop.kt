@@ -481,7 +481,8 @@ object AgentLoop {
                 var touched = false
                 val out = try {
                     val did = if (Agent.touched && holds(c)) MittenService.TOUCHED else run(r, c)
-                    touched = MittenService.TOUCHED in did
+                    // A page or a message can hold the same words, so there must have been a touch too.
+                    touched = Agent.touched && holds(c) && MittenService.TOUCHED in did
                     // A phone do keeps the steps it did; any other command's screen is from before the pause.
                     val kept = if (did.startsWith(MittenService.TOUCHED)) MittenService.TOUCHED else did
                     clip(if (touched) kept + "\n" + run(r, PhoneCommand.Call.Route("/turn", listOf("touch" to "1"))) else did)

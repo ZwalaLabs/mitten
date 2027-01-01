@@ -2062,6 +2062,10 @@ object Agent {
         Log.i("mitten", "the run pauses before its next step")
     }
 
+    fun untouch() {
+        touchedAt = 0L
+    }
+
     fun ask(ctx: Context, asked: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null, kind: String = "ask", approves: Boolean = false, heading: String = "Mitten needs your OK", refuses: Boolean = true): String = synchronized(askLock) {
         val question = mask(asked)
         var log: String? = null
