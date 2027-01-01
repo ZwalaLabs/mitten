@@ -649,4 +649,19 @@ class GateTest {
         assertNull(NotifReply.ownSpan("नही", "प्रिया को बोलो नहीं"))
         assertEquals("नहीं", NotifReply.ownSpan("नहीं", "प्रिया को बोलो नहीं"))
     }
+
+    // A miss here lets words someone else wrote, carried from the last task, pick where a message goes.
+    @Test
+    fun aFollowUpNamingNoOneSendsOnlyWhereItWasAskedFrom() {
+        val kenji = "com.google.android.apps.messaging\u0000kenji watanabe"
+        assertFalse(Sends.unsure(followUp = true, askedIn = kenji, chat = kenji))
+        assertTrue(Sends.unsure(followUp = true, askedIn = kenji, chat = "com.google.android.apps.messaging\u0000mei lin"))
+        assertTrue(Sends.unsure(followUp = true, askedIn = kenji, chat = "com.whatsapp\u0000kenji watanabe"))
+        assertTrue(Sends.unsure(followUp = true, askedIn = null, chat = kenji))
+        assertTrue(Sends.unsure(followUp = true, askedIn = null, chat = null))
+        assertFalse(Sends.unsure(followUp = false, askedIn = null, chat = kenji))
+        assertEquals("him" to true, Sends.reply("? him").let { it.to to it.vague })
+        assertEquals("Mei Lin" to false, Sends.reply("Mei Lin").let { it.to to it.vague })
+        assertEquals(null to false, Sends.reply("-").let { it.to to it.vague })
+    }
 }

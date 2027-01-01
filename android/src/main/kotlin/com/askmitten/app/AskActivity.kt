@@ -362,6 +362,7 @@ class AskActivity : Activity() {
         if (shared == null) draft = field.text.toString()
         resumed = false
         showing = false
+        MittenService.sheetLeft()
         rendered = false
         stopMic()
     }
