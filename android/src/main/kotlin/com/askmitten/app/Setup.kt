@@ -50,18 +50,18 @@ object Setup {
     fun unfinished(ctx: Context) = !wasDone(ctx)
 
     // An install from before setup existed already has screen access on: it is treated as set up rather than walked through again.
-    // Android's list of enabled services is read too, since the service can still be reconnecting just after a restart.
     fun wasDone(ctx: Context): Boolean {
         val p = prefs(ctx)
         if (p.contains(DONE)) return p.getBoolean(DONE, false)
-        if (MittenService.running || screenEnabled(ctx)) {
+        if (screenOn(ctx)) {
             p.edit().putBoolean(DONE, true).apply()
             return true
         }
         return false
     }
 
-    private fun screenEnabled(ctx: Context) =
+    // Android's list of enabled services is read too, since the service can still be reconnecting just after a restart.
+    fun screenOn(ctx: Context) = MittenService.running ||
         Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':')
             .any { ComponentName.unflattenFromString(it)?.packageName == ctx.packageName }
 

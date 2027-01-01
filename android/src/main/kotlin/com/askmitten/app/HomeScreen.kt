@@ -41,6 +41,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         setOnClickListener { people() }
         pressable()
     }
+    private val later = c.button("set me up", Btn.LINE) { app.push(MittenActivity.Page.SETUP) }
     private val step = c.ellipsized(Type.text16, Look.soft).apply { gravity = Gravity.CENTER }
 
     private val needTitle = c.text(Type.text18, "", Look.ink, Weight.strong).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
@@ -79,6 +80,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         addView(step, lp { topMargin = c.dp(Space.s16) })
         addView(need, lp { topMargin = c.dp(Space.s24) })
         addView(fix, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s24) })
+        addView(later, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s12) })
         addView(stop, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s24) })
     }
     private val scroll = ScrollView(c).apply {
@@ -215,6 +217,8 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         // An old answer is fine here; Settings probes afresh whenever it opens.
         Engine.refresh(c, 10 * 60_000L)
         val off = Checks.firstOff(c)
+        val setup = !MittenService.running && Setup.unfinished(c)
+        val who = People(Clients.real(c))
         val running = Agent.running
         val proposal = if (!running) Agent.proposal() else null
         val memo = if (!running) Agent.memory() else null
@@ -225,11 +229,21 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         visible.clear()
         view.removeCallbacks(expire)
         val state = when {
+            // A client's page needs nothing turned on, so someone new gets one before they are asked for anything.
+            setup && Clients.real(c).isEmpty() -> {
+                eye.mood = PebbleView.Mood.IDLE
+                title.say("let's start with a client.")
+                line.text = "share their WhatsApp chat with me and i'll show you what's pending."
+                offer("show me how") { app.push(MittenActivity.Page.PEOPLE) }
+                visible += later
+                talk = false
+                "start"
+            }
             off != null -> {
                 eye.mood = PebbleView.Mood.ASKING
                 title.say("i need a hand first.")
                 line.text = Checks.blocking(c) ?: off.short
-                val setup = !MittenService.running && Setup.unfinished(c)
+                pending(who)
                 offer(if (setup) "set me up" else "open settings") { app.push(if (setup) MittenActivity.Page.SETUP else MittenActivity.Page.SETTINGS) }
                 talk = false
                 "fix"
@@ -290,13 +304,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
             else -> {
                 eye.mood = PebbleView.Mood.IDLE
                 title.say("what\u00A0should i do?")
-                val who = People(Clients.real(c))
-                if (who.pending.isNotEmpty()) {
-                    val said = "pending with ${who.names(who.pending)}."
-                    open.text = "$said\u00a0›"
-                    open.contentDescription = said
-                    visible += open
-                }
+                pending(who)
                 line.text = when {
                     open in visible -> ""
                     runs.isEmpty() -> "try “set an alarm for 7”, “text Kenji i'm running late” or “what's the weather in Lisbon?”"
@@ -312,7 +320,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
         // Past about three lines, centred words are hard to read.
         listOf(title, line).forEach { it.gravity = if (line.length() > LONG) Gravity.START else Gravity.CENTER }
         // Set once, never hidden and shown again, which would drop TalkBack's focus from stop on every step of a run.
-        listOf(open, step, need, fix, stop).forEach { v -> (if (v in visible) View.VISIBLE else View.GONE).let { if (v.visibility != it) v.visibility = it } }
+        listOf(open, step, need, fix, later, stop).forEach { v -> (if (v in visible) View.VISIBLE else View.GONE).let { if (v.visibility != it) v.visibility = it } }
         // Hidden, never gone, so Mitten doesn't jump when a state takes the mic away.
         controls.visibility = if (talk) View.VISIBLE else View.INVISIBLE
         val problem = Checks.problems(c).firstOrNull()
@@ -336,6 +344,14 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
             it.translationY = 0f
             it.animate().alpha(if (on) 0f else 1f).setStartDelay(0).setDuration(if (on) Motion.fast else Motion.base).setInterpolator(Motion.ease())
         }
+    }
+
+    private fun pending(who: People) {
+        if (who.pending.isEmpty()) return
+        val said = "pending with ${who.names(who.pending)}."
+        open.text = "$said\u00a0›"
+        open.contentDescription = said
+        visible += open
     }
 
     private fun offer(label: String, go: () -> Unit) {

@@ -31,7 +31,10 @@ class ShareActivity : Activity() {
             Clients.receive(this, uris.mapNotNull { u ->
                 runCatching { contentResolver.openInputStream(u) }.onFailure { Log.w("mitten", "a shared file didn't open: ${it.javaClass.simpleName}") }.getOrNull()?.let { listOfNotNull(name(u), subject) to it }
             })
-            runOnUiThread { finish() }
+            runOnUiThread {
+                if (Clients.arrival?.here == true) startActivity(MittenActivity.open(this, MittenActivity.Page.PEOPLE))
+                finish()
+            }
         }
     }
 
