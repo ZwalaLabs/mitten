@@ -1521,7 +1521,7 @@ object Agent {
         last?.clients?.takeIf { it.isNotEmpty() }?.let { readPages(ctx, it.toList()) }
         val session = java.util.UUID.randomUUID().toString()
         Analytics.runStarted(source, loop, session.takeIf { loop })
-        MittenService.keepAwake(unattended())
+        MittenService.watchRun(true, lit = unattended())
         MittenService.watchCalls()
         WorkingTab.poke()
         onChange?.invoke()
@@ -1688,7 +1688,7 @@ object Agent {
         main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, last) }
         main.post { Rules.ended(ctx, from) }
         origin = null
-        MittenService.keepAwake(false)
+        MittenService.watchRun(false)
         interactive = false
         if (watched) {
             watched = false
