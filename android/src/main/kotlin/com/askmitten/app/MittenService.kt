@@ -5779,10 +5779,11 @@ class MittenService : AccessibilityService() {
         return if (t.num > 0 || !out.startsWith("error")) out else "$out\n$shown"
     }
 
-    private fun guard(): String? = when {
+    // acts: whether what follows acts. A touch holds only that: a step that went through isn't called not done, and a wait runs on.
+    private fun guard(acts: Boolean = true): String? = when {
         Agent.halted() -> STOPPED
         Agent.waiting -> WAITING
-        Agent.touched -> TOUCHED
+        acts && Agent.touched -> TOUCHED
         batchInRun && !Agent.running -> "error: the task has ended"
         handedBack() != null -> handedBack()
         batchEnd > 0 && System.currentTimeMillis() > batchEnd -> "error: phone do ran out of time"
@@ -5792,10 +5793,10 @@ class MittenService : AccessibilityService() {
     private fun pause(ms: Long): String? {
         val until = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < until) {
-            guard()?.let { return it }
+            guard(acts = false)?.let { return it }
             Thread.sleep(minOf(POLL_MS, until - System.currentTimeMillis()).coerceAtLeast(0))
         }
-        return guard()
+        return guard(acts = false)
     }
 
     // Only exact matches count while waiting, so `tap "Delete"` can never land on "Delete all".
@@ -5898,7 +5899,7 @@ class MittenService : AccessibilityService() {
             "longpress" -> waitFor(tgt(1)) { longPress(it) }
             "type" -> if (t.size == 3) waitFor(tgt(1)) { type(it, t[2].first) } else typeFocused(t[1].first)
             "swipe" -> swipe(t[1].first)
-            "scroll" -> return scrollTo(sought(t)).let { if (it.startsWith("error")) it else guard() ?: it }
+            "scroll" -> return scrollTo(sought(t)).let { if (it.startsWith("error")) it else guard(acts = false) ?: it }
             "back", "home", "recents", "notifications", "quicksettings" -> key(verb)
             "key" -> key(t[1].first.lowercase())
             "open" -> t.drop(1).map { it.first }.let { w -> if (w.firstOrNull() == "--fresh") openApp(w.drop(1).joinToString(" "), fresh = true) else openApp(w.joinToString(" ")) }
@@ -5912,7 +5913,7 @@ class MittenService : AccessibilityService() {
         if (r.startsWith("error")) return r
         settle()
         if (verb == "swipe" && reading() != null) readOn(screen())
-        return guard() ?: r.takeIf { it.startsWith("typed in the message") } ?: "ok"
+        return guard(acts = false) ?: r.takeIf { it.startsWith("typed in the message") } ?: "ok"
     }
 
     // Right after a tap the focused field can belong to a window that is being replaced, so a failed attempt is retried until the deadline.
@@ -5956,7 +5957,7 @@ class MittenService : AccessibilityService() {
         val word = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(text.trim()) + "(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
         val until = System.currentTimeMillis() + TARGET_WAIT_MS
         while (true) {
-            guard()?.let { return it }
+            guard(acts = false)?.let { return it }
             val shown = screen()
             val miss = if (state == null) {
                 if (word.containsMatchIn(shown.substringAfter('\n', ""))) return "ok"
@@ -5988,7 +5989,7 @@ class MittenService : AccessibilityService() {
         try {
             for ((i, t) in parsed.withIndex()) {
                 // The hold happens before the batch takes the nodes lock; a ring that starts mid-batch ends it here.
-                val r = guard() ?: (if (ringing()) RINGING else null) ?: privateHold() ?: run {
+                val r = guard(acts = t[0].first.lowercase() !in setOf("wait", "expect")) ?: (if (ringing()) RINGING else null) ?: privateHold() ?: run {
                     Agent.note("step ${i + 1} of ${steps.size}: ${spoken(t)}")
                     step(t)
                 }
