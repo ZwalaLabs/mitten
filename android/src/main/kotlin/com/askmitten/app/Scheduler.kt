@@ -45,6 +45,8 @@ object Scheduler {
 
     // Schedules waiting for an unlock, or counting down on a phone in use, by id. Kept in prefs so a process restart can pick them up.
     private val waiting = LinkedHashMap<String, Long>()
+    // What stopped the try on the locked phone, for when the wait runs out.
+    private val why = HashMap<String, String?>()
     private val counting = LinkedHashSet<String>()
     private val waking = HashSet<String>()
     // Schedules waiting out a stop's grace before they start; a run now, skip or settle cancels the retry.
@@ -208,8 +210,9 @@ object Scheduler {
         drain(ctx)
     }
 
-    private fun awaitUnlock(ctx: Context, id: String) {
+    private fun awaitUnlock(ctx: Context, id: String, failed: String? = null) {
         waiting[id] = System.currentTimeMillis()
+        why[id] = failed
         save(ctx)
         main.postDelayed({ expire(ctx) }, UNLOCK_WAIT_MS + 1000)
         notifyWaiting(ctx)
@@ -218,9 +221,9 @@ object Scheduler {
 
     // A run on the locked phone came to something it can't do there.
     @Synchronized
-    fun needsUnlock(ctx: Context, origin: String?) {
+    fun needsUnlock(ctx: Context, origin: String?, failed: String?) {
         val id = origin?.removePrefix(ORIGIN) ?: return
-        if (lateBy(ctx, id) != null) awaitUnlock(ctx, id)
+        if (lateBy(ctx, id) != null) awaitUnlock(ctx, id, failed)
         // Starts it now on a phone unlocked while it ran, and a task that came due since, which planning the wait's alarm passed over.
         fire(ctx)
     }
@@ -380,7 +383,7 @@ object Scheduler {
         if (old.isEmpty()) return
         old.forEach {
             waiting.remove(it)
-            settle(ctx, it, "Missed", "The phone stayed locked for 30 minutes, so it couldn't finish.")
+            settle(ctx, it, "Missed", why.remove(it) ?: "The phone stayed locked for 30 minutes, so it couldn't finish.")
         }
         save(ctx)
         if (waiting.isEmpty() && counting.isEmpty()) Agent.cancel(ctx, Agent.ID_UNLOCK)

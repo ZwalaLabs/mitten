@@ -947,11 +947,11 @@ object Agent {
     var sawThirdParty = false
         private set
 
-    // messages is false for what may be read aloud beside a dark phone all the same: the web's words and the user's own calendar.
-    fun readThirdParty(messages: Boolean = true) {
+    // What the web says may be read aloud beside a dark phone all the same.
+    fun readThirdParty(web: Boolean = false) {
         if (!running) return
         sawThirdParty = true
-        if (messages) readMessages = true
+        if (!web) readPrivate = true
     }
 
     // The user said no to, or didn't answer, a question in this run; its ending is then their choice, not a failure.
@@ -1099,13 +1099,13 @@ object Agent {
     @Volatile
     var locked = false
         private set
-    private var readMessages = false
+    private var readPrivate = false
     private var cpu: android.os.PowerManager.WakeLock? = null
     // Past the 16 minutes a run gets on its own, and its answer read out.
     private const val LOCKED_MS = 20 * 60_000L
 
-    // Nobody may be near a phone that was dark or locked, so a rule's answer and one from messages wait; any other task saved to be read aloud is heard.
-    private fun unheard() = (locked || woken) && (readMessages || source == RunSource.RULE || !aloud)
+    // Nobody may be near a phone that was dark or locked, so a rule's answer and one from messages or the calendar wait; any other task saved to be read aloud is heard.
+    private fun unheard() = (locked || woken) && (readPrivate || source == RunSource.RULE || !aloud)
 
     // When a rule or schedule last woke the screen to start, by origin; a run that starts soon after it is "woken".
     private val wokeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1441,7 +1441,7 @@ object Agent {
         this.interactive = interactive
         this.watched = watched
         this.locked = locked
-        readMessages = false
+        readPrivate = false
         if (locked) {
             val l = cpu ?: ctx.getSystemService(android.os.PowerManager::class.java).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:locked")
                 .apply { setReferenceCounted(false) }.also { cpu = it }
@@ -1495,7 +1495,7 @@ object Agent {
         this.source = source
         val said = if (source == RunSource.USER) null else Shared.said(prompt)
         shared = if (source == RunSource.USER) prompt != display && Shared.attached(prompt) else said != null
-        if (shared) sawThirdParty = true
+        if (shared) readThirdParty()
         val words = said ?: display
         userWords = words
         draftKept = false
@@ -1588,7 +1588,7 @@ object Agent {
     fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, glance: Boolean = false, seen: Boolean = false) {
         if (!running || id != runId) return
         // One that failed on the locked phone, such as with no connection while it slept, tries again once it is unlocked.
-        if (locked && failed && !stopped) return needsUnlock(ctx, runId)
+        if (locked && failed && !stopped) return needsUnlock(ctx, runId, said = said)
         // Replies stay in Activity and show as notifications, so a code read this run never comes back in one.
         val kept = heldSends.takeIf { it.isNotEmpty() }?.let { "\n" + Wording.heldBack(it) }.orEmpty()
         heldSends = emptyList()
@@ -1762,8 +1762,10 @@ object Agent {
 
     // The run came to a command (path) it can't do on the locked phone, or failed there. It leaves nothing behind, and its task starts afresh after the unlock.
     @Synchronized
-    fun needsUnlock(ctx: Context, run: Int, path: String? = null) {
+    fun needsUnlock(ctx: Context, run: Int, path: String? = null, said: String = "") {
         if (!running || !locked || run != runId) return
+        // Without a why the words are the model's, which may quote a message.
+        val failed = if (path == null && AgentLoop.why(run) != null) Memory.maskSeen(said, HashMap(seenCodes)) else null
         if (path != null) {
             Analytics.reason("needs_unlock")
             AgentLoop.endingFor(run, "needs_unlock")
@@ -1782,7 +1784,7 @@ object Agent {
         onChange?.invoke()
         val from = origin
         origin = null
-        main.post { Scheduler.needsUnlock(ctx, from) }
+        main.post { Scheduler.needsUnlock(ctx, from, failed) }
         main.post { Rules.ended(ctx, from) }
         next(ctx)
         letSleep()
