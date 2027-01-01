@@ -26,10 +26,13 @@ object ClientPage {
         else if (p.upTo > 0) "from your chat up to ${at(ctx, p.upTo)}." + (if (p.aged(System.currentTimeMillis())) "\nthings may have changed since." else "") else if (calls.isNotEmpty()) "from your calls." else null
 
     // When something agreed is on: "sat, 11:00 am".
-    fun due(ctx: Context, note: ClientNote) = listOfNotNull(note.day?.let { day(it) }, note.time?.let { Wording.clockText(ctx, it) }).joinToString(", ")
+    fun due(ctx: Context, note: ClientNote) = listOfNotNull(note.day?.let { day(it) }, note.time?.let { Wording.clockText(ctx, it) }, if (note.kind == NoteKind.OFF) "moved or called off" else null).joinToString(", ")
 
-    fun source(ctx: Context, note: ClientNote, who: String) = listOfNotNull(if (note.kind == NoteKind.OPEN) "one of you" else if (note.line.mine) "you" else who, note.call?.let { onCall(ctx, it) },
-        at(ctx, note.call?.let { Calls.find(ctx, it) }?.began ?: note.line.at)).joinToString(", ")
+    fun source(ctx: Context, note: ClientNote, who: String): String {
+        val call = note.call?.let { Calls.find(ctx, it) }
+        val by = if (note.kind == NoteKind.OPEN || note.kind == NoteKind.OFF && note.call != null || call?.both == true) "one of you" else if (note.line.mine) "you" else who
+        return listOfNotNull(by, note.call?.let { onCall(ctx, it) }, at(ctx, call?.began ?: note.line.at)).joinToString(", ")
+    }
 
     fun words(note: ClientNote) = "“${if (note.line.text.length > LONG) "…${note.quote}…" else note.line.text}”"
 

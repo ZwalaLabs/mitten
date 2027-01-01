@@ -45,11 +45,15 @@ data class Client(
     val pending get() = notes.orEmpty().filter { it.kind == NoteKind.OWE || it.kind == NoteKind.OPEN }
     val followUp get() = notes.orEmpty().filter { it.kind == NoteKind.WAIT }
 
-    // What is on with them, soonest first, gone once its time has passed. A chat and a call can both hold it, one of them perhaps without the time.
-    fun agreed(now: LocalDateTime = LocalDateTime.now()): List<ClientNote> {
-        val ahead = notes.orEmpty().filter { it.ahead(now) }
-        return ahead.filter { n -> n.time != null || ahead.none { it.day == n.day && it.time != null } }.distinctBy { it.day to it.time }.sortedWith(compareBy({ it.day }, { it.time }))
-    }
+    // What is on with them, soonest first, gone once its time has passed.
+    fun agreed(now: LocalDateTime = LocalDateTime.now()) = notes.orEmpty().filter { n -> n.kind == NoteKind.AGREED && notes.orEmpty().none { it.ends(n) } }.sortedBy { it.time == null }
+        .fold(emptyList<ClientNote>()) { all, n -> if (all.any { it.twin(n) }) all else all + n }.filter { it.ahead(now) }.sortedWith(compareBy({ it.day }, { it.time }))
+
+    // What was on until a call, or the chat after one, moved it or called it off.
+    fun off(now: LocalDateTime = LocalDateTime.now()) = notes.orEmpty().filter { o -> o.ahead(now) && notes.orEmpty().any(o::ends) && agreed(now).none(o::twin) }
+
+    // What the sources other than this one, the chat or a call, have as agreed.
+    fun elsewhere(source: String?) = copy(notes = notes?.filter { it.call != source }).agreed()
 
     val unread get() = upTo > 0 && (notes == null || stale)
 
@@ -176,10 +180,11 @@ object Clients {
         changed()
     }
 
-    // Puts a call's items on its client's page, in place of those it gave before.
-    fun hear(ctx: Context, call: Call) = edit(ctx, call.client) {
+    // Puts a call's items on its client's page, in place of those it gave before. off: the times it takes off, null when it isn't the reading that changed.
+    fun hear(ctx: Context, call: Call, off: List<ClientNote>? = null) = edit(ctx, call.client) {
+        val gone = if (call.answer == null) emptyList() else off ?: it.notes.orEmpty().filter { n -> n.call == call.id && n.kind == NoteKind.OFF }
         // A page whose chat hasn't been read yet stays marked as such.
-        it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), ClientNotes.left(CallNotes.notes(call), it.settled), call.id), stale = it.stale || it.notes == null)
+        it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), ClientNotes.left(CallNotes.notes(call) + gone, it.settled), call.id), stale = it.stale || it.notes == null)
     }
 
     // What was settled holds the words of its call.

@@ -122,9 +122,14 @@ class ClientNotesTest {
 
     @Test
     fun aTimeMovedOrCalledOffLaterElsewhereGoes() {
-        val known = listOf(viewing("c", monday.atTime(11, 0)))
+        val known = listOf(viewing("c", LocalDate.of(2026, 12, 26).atTime(11, 0)))
         fun off(said: String) = ClientNotes.off(said, plan, known).size
-        assertEquals(1, off("none\nT1 | off | 4 | lunch on Sunday"))
+        val off = ClientNotes.off("none\nT1 | off | 4 | lunch on Sunday", plan, known).single()
+        fun on(vararg more: ClientNote) = client(*known.toTypedArray(), off, *more).let { p -> p.agreed(monday.atStartOfDay()).map { it.call } to p.off(monday.atStartOfDay()).size }
+        assertEquals(emptyList<String>() to 1, on())
+        // Agreed on again after that, on another call.
+        assertEquals(listOf("d") to 0, on(known[0].copy(call = "d", line = ChatLine(plan[3].at + 1, true, "So Saturday at eleven"))))
+        assertEquals(listOf("c") to 0, ClientNotes.settle(client(*known.toTypedArray(), off), off, done = false).let { p -> p.agreed(monday.atStartOfDay()).map { it.call } to p.off(monday.atStartOfDay()).size })
         listOf("T2 | off | 4 | lunch on Sunday", "T1 | off | 1 | see it on Saturday", "T1 | off | 4 | not on Sunday", "T1 | off | none | none", "1 | off | 9 | lunch on Sunday").forEach { assertEquals(it, 0, off(it)) }
     }
 
@@ -136,6 +141,17 @@ class ClientNotesTest {
         assertEquals(listOf(promise), p.notes)
         fun left(n: ClientNote) = ClientNotes.left(listOf(n), p.settled).size
         assertEquals(listOf(0, 0, 1, 1), listOf(saturday.copy(quote = "see it on Saturday", line = plan[0]), saturday.copy(time = null), saturday.copy(day = monday), saturday.copy(call = "c")).map(::left))
+    }
+
+    @Test
+    fun aRemovedTimeTakesItsCopyFromACallAlongButNothingElseOfThatDay() {
+        val saturday = viewing(null, LocalDate.of(2026, 12, 26).atTime(11, 0))
+        val contract = saturday.copy(what = "bring the contract", quote = "bring the contract too", time = null)
+        val p = client(saturday, contract, saturday.copy(what = "view the flat", call = "c", time = null))
+        fun on(p: Client) = p.agreed(monday.atStartOfDay()).map { it.what }
+        assertEquals(listOf("bring the contract", "see the flat"), on(p).sorted())
+        assertEquals(listOf("bring the contract"), on(ClientNotes.settle(p, saturday, done = false)))
+        assertEquals(listOf("see the flat"), on(ClientNotes.settle(p, contract, done = false)))
     }
 
     @Test

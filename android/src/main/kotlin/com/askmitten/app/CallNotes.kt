@@ -55,16 +55,15 @@ object CallNotes {
         failures -= id
         Clients.changed()
         runCatching {
-            val settled = client.settled.filter { it.note.call == id && it.note.kind != NoteKind.AGREED }
-            val known = client.agreed().filter { it.call != id }
+            val settled = client.settled.filter { it.note.call == id && it.note.day == null }
+            val known = if (call.at == null) emptyList() else client.elsewhere(id)
             val said = Endpoint.said(ctx, ClientNotes.asked(INTRO + "\n\n" + ClientNotes.rules(settled.size) + "\n\n" + who(client.name.takeUnless { Contacts.isNumber(Clients.plain(it)) }), numbered(call, settled), known), MAX_TOKENS, RunSource.USER, whole = true, what = "call notes",
                 deadlineMs = DEADLINE_MS, owned = false, traced = false, model = Chat.NOTES_MODEL)
             // Whether the answer can be used doesn't depend on who is who.
             ClientNotes.read(said, lines(call, emptySet())) ?: error("no usable line in the answer")
             // The user may have moved the call to someone else meanwhile.
             Calls.change(ctx, id) { if (it.client == client.id) it.copy(answer = said, me = seller(said, it)) else it }?.let {
-                Clients.hear(ctx, it)
-                if (it.client == client.id) ClientNotes.off(said, lines(call, emptySet()), known).forEach { n -> Clients.settle(ctx, client.id, n, done = false) }
+                Clients.hear(ctx, it, if (it.client == client.id) ClientNotes.off(said, lines(call, emptySet()), known).map { n -> n.copy(call = id) } else null)
             }
         }.onFailure {
             Log.w("mitten", "call notes not made: ${it.javaClass.simpleName}", it.takeIf { BuildConfig.DEBUG })
