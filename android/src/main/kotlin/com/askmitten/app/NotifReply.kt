@@ -84,7 +84,7 @@ object NotifReply {
         val verdict = Agent.replyVerdict(ctx) ?: return if (Agent.halted()) STOPPED else "error: not sent: I couldn't check who the user asked to message; $IN_APP"
         if (Agent.replyJudgedOn() != words) return CHANGED
         if (verdict.self) return "error: not sent: this message is for the user themself, and phone reply only answers other people; $IN_APP"
-        val r = verdict.to ?: return "error: not sent: I couldn't tell from the task who to message; $IN_APP"
+        val r = verdict.named ?: return "error: not sent: I couldn't tell from the task who to message; $IN_APP"
         // The one check on who it goes to: the person the judge read in the user's words, not the name the model passed.
         val chats = matches.filter { forThem(r, it) }
         if (chats.isEmpty()) return notThem(r, matches.first())
@@ -120,7 +120,7 @@ object NotifReply {
         val others = all.filter { !it.group && Names.tokens(it.title).firstOrNull() == first }
         if (others.isNotEmpty()) {
             val who = others.joinToString(" and ") { their(it) }
-            val r = Agent.replyVerdict(ctx)?.to
+            val r = Agent.replyVerdict(ctx)?.named
             if (r != null && others.none { forThem(r, it) }) return "error: not sent: no notification from $to is showing. $who is someone else, " +
                 "so don't message them. Look for $to in the app; if there is no chat with $to, tell the user so"
             if (r != null && !r.equals(to, ignoreCase = true)) return "error: not sent: no notification from $to is showing, and the task reads as addressed to " +

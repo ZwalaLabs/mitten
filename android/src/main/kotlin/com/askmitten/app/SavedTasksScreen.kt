@@ -70,7 +70,7 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
     }
 
     private fun key(schedules: List<Schedules.Schedule>, rules: List<Rules.Rule>) =
-        listOf(schedules.sortedBy { it.id }, rules, Agent.origin, Agent.running, MittenService.running, c.readsNotifications(), java.time.LocalDate.now()).toString()
+        listOf(schedules.sortedBy { it.id }, rules, Gate.privateApps, Agent.origin, Agent.running, MittenService.running, c.readsNotifications(), java.time.LocalDate.now()).toString()
 
     // A flipped switch changes only its own card, so the list stays put and the switch keeps focus.
     // Only that flip is marked as drawn; anything else that changed since still rebuilds the list.
@@ -195,7 +195,7 @@ class SavedTasksScreen(app: MittenActivity) : PageScreen(
         }
         val line = c.text(c.texts.line, "", Look.soft)
         fun paint(paused: Boolean) {
-            val start = if (paused) "paused" else if (Prefs.askFirst(c)) "asks before it starts" else "starts by itself"
+            val start = if (paused) "paused" else if (Gate.isPrivate(r.pkg)) "resting. it's on your list of apps i stay out of" else if (Prefs.askFirst(c)) "asks before it starts" else "starts by itself"
             line.text = listOfNotNull(start, Wording.ALOUD.takeIf { r.say && Features.SPEECH }).joinToString(" · ")
         }
         paint(r.paused)
@@ -224,7 +224,7 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
 
     private fun scheduleKey(s: Schedules.Schedule) = listOf(s, Agent.running, java.time.LocalDate.now(), recent(s).map { listOf(it.id, it.outcome, it.end) }).toString()
 
-    private fun ruleKey(r: Rules.Rule) = listOf(r, Agent.running, Rules.skipped(r)).toString()
+    private fun ruleKey(r: Rules.Rule) = listOf(r, Gate.isPrivate(r.pkg), Agent.running, Rules.skipped(r)).toString()
 
     override fun refresh() {
         when (ref) {
@@ -393,6 +393,9 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
 
     private fun rule(r: Rules.Rule) {
         top(c.tag(Wording.spoken(r), R.drawable.ic_bell), r.task, r.paused)
+        if (Gate.isPrivate(r.pkg)) body.addView(c.banner("resting. ${Wording.appName(r)} is on your list of apps i stay out of.", c.button("open the list", Btn.PRIMARY, small = true) {
+            app.push(MittenActivity.Page.PRIVATE_APPS)
+        }), lp { topMargin = c.dp(Space.s16) })
         facts(listOfNotNull(
             "next" to value("whenever it happens"),
             // A reason can be long; capped, it wraps under itself and leaves the label its room.
