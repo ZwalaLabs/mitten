@@ -23,11 +23,11 @@ object Gate {
     @Volatile
     var privateApps: Set<String> = emptySet()
 
-    // The phone app an approved emergency call opened, off the list until that run ends: Android places the call only from its dialler.
+    // The phone app an approved emergency call opens, and its call screen, off the list until that run ends: Android places the call only from its dialler.
     @Volatile
-    var emergencyIn: String? = null
+    var emergencyIn: Set<String> = emptySet()
 
-    fun isPrivate(pkg: String?) = pkg != null && pkg in privateApps && pkg != emergencyIn
+    fun isPrivate(pkg: String?) = pkg != null && pkg in privateApps && pkg !in emergencyIn
 
     // Android's runtime permission question and its permission pages; Mitten never grants itself, or any app, a permission.
     private val PERMISSION_APPS = setOf("com.google.android.permissioncontroller", "com.android.permissioncontroller", "com.google.android.packageinstaller", "com.android.packageinstaller", "com.coloros.securitypermission")

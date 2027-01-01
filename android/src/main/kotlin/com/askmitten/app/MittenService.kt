@@ -2417,8 +2417,8 @@ class MittenService : AccessibilityService() {
         val found = if (asked.isEmpty()) null else callableApp(asked) ?: return "error: not called: no app matching \"$asked\"; run phone apps, or leave out --app for a phone call"
         val urgent = (found == null || found.first in callApps()) && Contacts.emergency(this, who)
         if (!urgent && Gate.isPrivate(found?.first ?: getSystemService(android.telecom.TelecomManager::class.java).defaultDialerPackage)) return Gate.PRIVATE +
-            ". Only an emergency number still goes through: phone call \"112\", or the one for where they are"
-        found?.let { f -> Gate.offLimits(f.first)?.let { return "error: not called: ${f.second} is off limits to Mitten. Don't call another way; tell the user" } }
+            ". An emergency number the user asks for still goes through with phone call"
+        if (!urgent) found?.let { f -> Gate.offLimits(f.first)?.let { return "error: not called: ${f.second} is off limits to Mitten. Don't call another way; tell the user" } }
         // The dialler named as the app is the phone's own call.
         val app = found?.takeUnless { it.first in callApps() }
         val via = app?.let { " on ${it.second}" }.orEmpty()
@@ -2566,7 +2566,14 @@ class MittenService : AccessibilityService() {
         }
         val direct = !emergency && checkSelfPermission(android.Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
         val i = Intent(if (direct) Intent.ACTION_CALL else Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", c.number, null))
-        if (emergency) Gate.emergencyIn = handler(i)?.first
+        if (emergency) {
+            Gate.emergencyIn = setOfNotNull(handler(i)?.first) + IN_CALL_UI
+            // Checked after: a stop in between has already put the list back.
+            if (Agent.halted()) {
+                Gate.emergencyIn = emptySet()
+                return STOPPED
+            }
+        }
         // Approved just before the intent goes, not after: the call can go live while start() still waits, and an unexpected call stops the run.
         val out = (instance ?: this).start(i, if (direct) "the phone" else "the dialler", handler(i)?.first, note = if (direct) "calling ${c.shown()}" else null) {
             Agent.approveCall(if (direct) null else c.number)
