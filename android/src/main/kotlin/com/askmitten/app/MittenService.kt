@@ -305,8 +305,8 @@ class MittenService : AccessibilityService() {
             "Mitten, as banking and payment apps do: then stop, and tell the user it's their turn on this screen)"
 
         // Each launchable app under its launcher label and its own name, which can differ: WhatsApp Business shows as "WA Business".
-        fun appNames(pm: PackageManager): List<Pair<String, String>> =
-            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0).flatMap { ri ->
+        fun appNames(pm: PackageManager, pkg: String? = null): List<Pair<String, String>> =
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg), 0).flatMap { ri ->
                 listOf(ri.loadLabel(pm).toString(), ri.activityInfo.applicationInfo.loadLabel(pm).toString()).distinct().map { it to ri.activityInfo.packageName }
             }
 
@@ -317,6 +317,10 @@ class MittenService : AccessibilityService() {
             "app", "apps", "application", "android", "google", "the", "my",
         )
         private val NOTIFICATION_ROW = Regex("expandableNotificationRow|^android:id/(?:notification_main_column|app_name_text|header_text|title)$")
+        private const val PLAYER = "qs_media_controls"
+        private val SHADE_CARD = Regex("expandableNotificationRow|$PLAYER")
+        // Recents' own buttons for a picture of the app in the middle.
+        private val PICTURES = Regex("action_(?:screenshot|select)$")
         private val URL_BAR_IDS = setOf(
             "url_bar", "search_box_text", "mozac_browser_toolbar_edit_url_view", "mozac_browser_toolbar_url_view", "urlView", "url_edit",
             "location_bar_edit_text", "sbrowser_url_bar", "url_field", "omnibarTextInput", "addressbarEdit", "search_src_text_url",
@@ -394,6 +398,9 @@ class MittenService : AccessibilityService() {
         // Changes.prompt names this prefix: the guard treats what follows as an unverified description, not a label.
         private const val LOOKED_PREFIX = "unlabelled, drawn; a screenshot reader's unverified description: "
         private const val LOOK_HIDDEN = "error: not looked at: this screen hides itself from Mitten; leave it to the user"
+        private const val LOOK_PRIVATE = "error: not looked at: an app on the user's own list of apps you stay out of shows, or may show, somewhere on the screen; work from phone screen"
+        private const val NOT_TAKEN = "error: not taken: this screen may hold something private, so Mitten doesn't capture it; tell the user to use the phone's own screenshot buttons"
+        private const val LEFT_OUT = "(left out here: something that is, or may be, from an app on the user's own list of apps you stay out of. Say so if the task is about it, and never guess what it was)"
         private const val LOOK_COVERED = "error: not looked at: notifications cover the screen; use phone notifs, or phone back and look again"
         private const val LOOK_HINT = "(much of this screen has no labels; phone look \"question\" can see what is there)"
         // Long enough to find an SMS code, solve a captcha or pay in another app, for someone slow with a phone; about as
@@ -716,7 +723,8 @@ class MittenService : AccessibilityService() {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED != 0) return
         val pkg = event.packageName?.toString()
         if (Gate.offLimits(pkg) == Gate.TERMUX_OFF) leaveTermux()
-        if (pkg != null && pkg != packageName && pkg != SYSTEM_UI && pkg != keyboard()) {
+        // A listed app's half of split screen is passed over (topApp), so it isn't the app in front either.
+        if (pkg != null && pkg != packageName && pkg != SYSTEM_UI && pkg != keyboard() && !(Gate.shut(pkg) && splitScreen())) {
             if (pkg != under?.pkg) under = null
             if (pkg != lastApp && Agent.running && Gate.shut(pkg)) cameUp = Agent.logId
             lastApp = pkg
@@ -968,8 +976,57 @@ class MittenService : AccessibilityService() {
         return if (title.isEmpty() || Gate.privateApps.isNotEmpty()) HIDDEN_SCREEN else "$HIDDEN_SCREEN. Its title: \"${clip(title, 120)}\""
     }
 
-    private fun topApp(): AccessibilityNodeInfo? =
-        windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.firstNotNullOfOrNull { w -> w.root?.takeIf { !own(it) } }
+    private fun topApp(): AccessibilityNodeInfo? {
+        val apps = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        fun first(ok: (AccessibilityWindowInfo, String?) -> Boolean) = apps.firstNotNullOfOrNull { w -> w.root?.takeIf { !own(it) && ok(w, it.packageName?.toString()) } }
+        if (Gate.privateApps.isEmpty()) return first { _, _ -> true }
+        // The app beside a listed one in split screen can still be worked in, and one floating in a corner isn't the app in front.
+        return (if (splitScreen()) first { w, p -> !w.isInPictureInPictureMode && !Gate.shut(p) } else null) ?: first { w, _ -> !w.isInPictureInPictureMode } ?: first { _, p -> !Gate.shut(p) }
+    }
+
+    // The names of the listed apps as the home screen shows them, by the list and the phone's language.
+    private var named: Pair<Any, List<Regex>> = Unit to emptyList()
+
+    private fun names(): List<Regex> {
+        val of = Gate.privateApps.filter(Gate::shut) to resources.configuration.locales
+        if (named.first != of) named = of to of.first.flatMap { appNames(packageManager, it) }.map { Regex("(?<![\\p{L}\\p{N}])${Regex.escape(it.first)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE) }
+        return named.second
+    }
+
+    private fun raw(n: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequenceOf(n) + (0 until n.childCount).asSequence().mapNotNull(n::getChild).flatMap(::raw)
+
+    private fun ownWords(n: AccessibilityNodeInfo) = listOfNotNull(n.text, n.contentDescription).map { it.toString().replace(Regex("\\s+"), " ").trim() }
+
+    // An element of an app on the user's list, on a screen several apps share. Only a widget's elements carry their app's package.
+    private fun apart(n: AccessibilityNodeInfo): Boolean {
+        if (Gate.privateApps.isEmpty()) return false
+        val pkg = n.packageName?.toString()
+        return when {
+            Gate.shut(pkg) -> true
+            pkg == SYSTEM_UI -> n.viewIdResourceName?.takeIf(SHADE_CARD::containsMatchIn)?.let { id ->
+                val card = raw(n).flatMap(::ownWords).toSet()
+                if (id.endsWith(PLAYER)) !Media.open(this, card) else !NotifReader.open(card)
+            } == true
+            // Its icons and the cards of recent apps only name the app, and a widget's frame may.
+            pkg == launcher() -> ownWords(n).let { w -> n.isClickable && w.any { s -> names().any { it.containsMatchIn(s) } } ||
+                w.isNotEmpty() && !n.isScrollable && (0 until n.childCount).any { Gate.shut(n.getChild(it)?.packageName?.toString()) } }
+            else -> false
+        }
+    }
+
+    private fun inPrivate(n: AccessibilityNodeInfo?) = Gate.privateApps.isNotEmpty() && generateSequence(n) { it.parent }.any(::apart)
+
+    // unnamed: what a window counts as that names no app for now, as the other half of split screen and one still opening or closing do.
+    private fun privateWindow(unnamed: Boolean) = Gate.privateApps.isNotEmpty() && windows.any { w ->
+        w.type == AccessibilityWindowInfo.TYPE_APPLICATION && (w.root?.let { Gate.shut(it.packageName?.toString()) } ?: unnamed)
+    }
+
+    // Nothing can be left out of a picture, so one listed app anywhere on the screen stops it.
+    private fun privateShows() = Gate.privateApps.isNotEmpty() && (privateWindow(true) || windows.any { w -> w.root?.let { r -> raw(r).any { it.isVisibleToUser && apart(it) } } == true })
+
+    private fun AccessibilityNodeInfo.kid(i: Int) = getChild(i)?.takeUnless(::apart)
+
+    private var leftOut = false
 
     // The app behind can stay listed after the shade opens, so an open shade is read first. Wide and tall: a side navigation bar isn't one.
     private fun shade(): AccessibilityNodeInfo? {
@@ -1972,6 +2029,7 @@ class MittenService : AccessibilityService() {
     private fun lookable(was: String?): Pair<String?, String?> {
         if (shade() != null || headsUp()) return null to LOOK_COVERED
         if (privateFront()) return null to refused(Gate.PRIVATE)
+        if (privateShows()) return null to LOOK_PRIVATE
         val root = topApp() ?: rootInActiveWindow
         val pkg = root?.packageName?.toString()
         if (root == null || pkg == null || hiddenApp()) return pkg to LOOK_HIDDEN
@@ -3533,6 +3591,7 @@ class MittenService : AccessibilityService() {
         older = false
         newer = false
         days.clear()
+        leftOut = pkg != SYSTEM_UI && privateWindow(splitScreen())
         chatScreen = Gate.messagingApp(pkg, smsApp())
         walk(root, false, lines, ArrayList(), 0)
         bare = lines.isEmpty()
@@ -3541,7 +3600,8 @@ class MittenService : AccessibilityService() {
         val sided = if (chatScreen && pkg != null) sides(root, printed, pkg) else emptyMap()
         for (l in printed) emit(l.n, l.text, sb, sided[l] ?: nodes.lastIndexOf(l.inside).takeIf { it >= 0 }?.let { "in [${it + 1}]" })
         if (nodes.isEmpty()) sb.append(if (lines.isEmpty() && Gate.moneyApp(pkg)) NOTHING_READABLE else "(no readable elements)")
-        if (!Gate.moneyApp(pkg) && thin(dm) && Endpoint.canLook(this)) sb.append('\n').append(LOOK_HINT)
+        if (leftOut) sb.append('\n').append(LEFT_OUT)
+        else if (!Gate.moneyApp(pkg) && thin(dm) && Endpoint.canLook(this)) sb.append('\n').append(LOOK_HINT)
         if (emptySince?.pkg != pkg) emptySince = null
         // The screen read as the sheet opens hands nothing over: one with a secret or a money app simply isn't carried into the run.
         if (snapping != null && pkg != null && pkg != SYSTEM_UI && (Gate.moneyApp(pkg) || Gate.secretPrompt(prompts(pkg, lines), false) != null)) blockedScreen = UNREAD
@@ -3774,7 +3834,9 @@ class MittenService : AccessibilityService() {
             }
         }
         path.add(n)
-        for (i in 0 until n.childCount) walk(n.getChild(i), childAbsorbed, out, path, depth + 1, childRow, childQuoted)
+        for (i in 0 until n.childCount) n.getChild(i)?.let { c ->
+            if (!apart(c)) walk(c, childAbsorbed, out, path, depth + 1, childRow, childQuoted) else if (c.isVisibleToUser) leftOut = true
+        }
         path.removeAt(path.lastIndex)
     }
 
@@ -3782,7 +3844,7 @@ class MittenService : AccessibilityService() {
     private fun collect(n: AccessibilityNodeInfo, pieces: MutableList<String>, depth: Int, described: Boolean = false) {
         if (depth > 12 || pieces.size > MAX_ABSORBED_PIECES) return
         for (i in 0 until n.childCount) {
-            val c = n.getChild(i) ?: continue
+            val c = n.kid(i) ?: continue
             if (!c.isVisibleToUser || c.isClickable || c.isCheckable || c.isEditable) continue
             label(c, described = described).takeIf { it.isNotEmpty() }?.let { pieces.add(it) }
             collect(c, pieces, depth + 1, described)
@@ -4533,7 +4595,9 @@ class MittenService : AccessibilityService() {
             (below?.root ?: rootInActiveWindow)?.let { deepest(it, x, y) }
         } else null
         val root = if (keyboard) w?.root else w?.root ?: rootInActiveWindow
-        return TapAt(root?.let { deepest(it, x, y) }, keyboard, known, under)
+        // The home screen lays a bare pane over its icons, so a listed app's is looked for by its place.
+        val kept = root?.takeIf { Gate.privateApps.isNotEmpty() }?.let { raw(it).firstOrNull { n -> n.isVisibleToUser && run { n.getBoundsInScreen(r); r.contains(x, y) } && apart(n) } }
+        return TapAt(kept ?: root?.let { deepest(it, x, y) }, keyboard, known, under)
     }
 
     private fun deepest(root: AccessibilityNodeInfo, x: Int, y: Int): AccessibilityNodeInfo {
@@ -4595,6 +4659,8 @@ class MittenService : AccessibilityService() {
         pendingTap = null
         checkedTap = false
         handedBack()?.let { return it }
+        if (inPrivate(n)) return Gate.PRIVATE
+        if (n?.viewIdResourceName?.let(PICTURES::containsMatchIn) == true && privateShows()) return NOT_TAKEN
         return (blindTap(n) ?: testGuard(n, ime) ?: callGuard(n) ?: changeGuard(n, printed, ime, lookTap) ?: orderGuard(n) ?: if (ime) keyboardKey(n) else draftGuard(n))
             .also {
                 // A coordinate tap on nothing still changes the screen, so the taps before it are out of date.
@@ -5130,7 +5196,7 @@ class MittenService : AccessibilityService() {
             val own = listOfNotNull(x.text?.toString(), x.contentDescription?.toString()).filter { it.isNotBlank() && it.length <= 200 && !x.isEditable }
             out += own
             if (!cancel && own.any { Gate.cancelButton(it) } && (x.isClickable || x.parent?.isClickable == true)) cancel = true
-            for (i in 0 until x.childCount) x.getChild(i)?.let { todo.add(it) }
+            for (i in 0 until x.childCount) x.kid(i)?.let { todo.add(it) }
         }
         return Scan(out, cancel)
     }
@@ -5279,7 +5345,7 @@ class MittenService : AccessibilityService() {
             val x = queue.removeFirst()
             if (x.isVisibleToUser) short(x)?.let(out::add)
             if (x.collectionInfo != null && x.childCount >= 2) continue
-            for (i in 0 until x.childCount) x.getChild(i)?.let { queue.addLast(it) }
+            for (i in 0 until x.childCount) x.kid(i)?.let { queue.addLast(it) }
         }
         return out.joinToString(" | ").take(AROUND_MAX)
     }
@@ -5357,6 +5423,8 @@ class MittenService : AccessibilityService() {
 
     // A swipe starts on an element like a tap does, and on some phones a sideways swipe on a contact or a chat calls it.
     private fun swipeRule(n: AccessibilityNodeInfo?, sideways: Boolean): String? {
+        // Sideways it throws a notification away, and up a recent app; the other way it scrolls past.
+        if (n != null && inPrivate(n) && sideways == (n.packageName?.toString() == SYSTEM_UI)) return Gate.PRIVATE
         if (n == null || !Agent.running) return null
         val pkg = n.packageName?.toString()
         val apps = callApps()
@@ -5515,8 +5583,8 @@ class MittenService : AccessibilityService() {
         val pkg = seen.lineSequence().first().takeIf { it.startsWith("app: ") }?.removePrefix("app: ")?.substringBefore(" |")
         if (blockedScreen == Gate.PRIVATE) return if (cameUp == Agent.logId) shown else Gate.PRIVATE
         // Fails closed: a screen it couldn't read, the shade's notifications and anything a read would hide stay uncaptured.
-        if (pkg == null || hiddenApp() || pkg == SYSTEM_UI || blockedScreen != null || Gate.moneyApp(pkg)) {
-            return "error: not taken: this screen may hold something private, so Mitten doesn't capture it; tell the user to use the phone's own screenshot buttons"
+        if (pkg == null || hiddenApp() || pkg == SYSTEM_UI || blockedScreen != null || Gate.moneyApp(pkg) || privateShows()) {
+            return NOT_TAKEN
         }
         val app = pkg?.let { Skills.label(this, it) }
         Agent.note("taking a screenshot")
@@ -5538,7 +5606,7 @@ class MittenService : AccessibilityService() {
             "tab" -> return nextField()
             else -> return "error: unknown key $k; use ${KEY_WORDS.joinToString(", ")}"
         }
-        if (k == "back" && shade() == null && privateFront()) return Gate.PRIVATE
+        if (k == "back" && shade() == null && (privateFront() || Gate.shut(rootInActiveWindow?.packageName?.toString()))) return Gate.PRIVATE
         injected()
         val collapse = k == "back" && shadeOpened && shade() != null
         if (!performGlobalAction(action)) return "error: $k failed"
@@ -5672,7 +5740,7 @@ class MittenService : AccessibilityService() {
         while (queue.isNotEmpty() && out.size < FLATTEN_MAX) {
             val n = queue.removeFirst()
             out += n
-            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.addLast(it) }
+            for (i in 0 until n.childCount) n.kid(i)?.let { queue.addLast(it) }
         }
         flattenCapped = queue.isNotEmpty()
         return out

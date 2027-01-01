@@ -269,6 +269,16 @@ class NotifReader : NotificationListenerService() {
             return chat(r, sbn)
         }
 
+        // Whether a row of the shade is sure to be another app's than the user's listed ones. Android names the shade itself as the owner of every row, so its
+        // words are matched with the live notifications; a row that fits none of them may hold words Android hides from this listener.
+        fun open(row: Set<String>): Boolean {
+            val (kept, rest) = (runCatching { reader?.activeNotifications }.getOrNull() ?: return false).partition { Gate.isPrivate(it.packageName) }
+            fun says(sbn: StatusBarNotification, keys: List<String>) = keys.any { sbn.notification.extras.getCharSequence(it)?.let { s -> flat(s.toString()) } in row }
+            fun shows(sbn: StatusBarNotification) = says(sbn, listOf(Notification.EXTRA_TEXT, Notification.EXTRA_BIG_TEXT)) || messages(sbn.notification).orEmpty().any { it.text in row } ||
+                sbn.notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty().any { flat(it.toString()) in row }
+            return kept.isEmpty() || rest.any { says(it, listOf(Notification.EXTRA_TITLE, Notification.EXTRA_CONVERSATION_TITLE)) && shows(it) } && kept.none(::shows)
+        }
+
         fun live(key: String) = reader?.let { r -> runCatching { r.activeNotifications }.getOrNull()?.any { it.key == key } } ?: false
 
         // Whether the notification showing now still holds this message: an app can post again under the same key without the older ones.
