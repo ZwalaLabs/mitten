@@ -895,9 +895,9 @@ object AgentLoop {
             // phone screen polled over and over, waits that change nothing and commands that don't parse.
             const val BRAKE = 2 * STALE
 
-            // Each step is an action, what it printed and the screen a read showed just before it. A circle is a block of 1 to
-            // MAX_PERIOD steps that the tail repeats back to back, all of that identical, so scrolling or reading item by item never
-            // counts. A lone step needs three in a row: a tap repeated once because the first didn't land is ordinary.
+            // Each step is an action, the screen or error it printed and the screen a read showed just before it. A circle is a block
+            // of 1 to MAX_PERIOD steps that the tail repeats back to back, all of that identical, so scrolling or reading item by item
+            // never counts. A lone step needs three in a row: a tap repeated once because the first didn't land is ordinary.
             fun circle(steps: List<String>, scale: Int = 1): Boolean = (1..MAX_PERIOD).any { p ->
                 val times = (if (p == 1) 3 else 2) * scale
                 times * p <= steps.size && (0 until (times - 1) * p).all { steps[steps.size - 1 - it] == steps[steps.size - 1 - it - p] }
@@ -954,7 +954,7 @@ object AgentLoop {
         }
 
         fun action(key: String, out: String): Sign? {
-            steps += key + "\u0000" + out + "\u0000" + seen
+            steps += key + "\u0000" + screen(out) + "\u0000" + seen
             seen = ""
             if (steps.size > 2 * scale * MAX_PERIOD) steps.removeAt(0)
             stale = if (saw(key, out)) 0 else stale + 1
