@@ -16,7 +16,7 @@ metadata:
 - A voice note is the user's: open the chat, `phone highlight "Voice message" --hold --say "hold this, talk, let go to send"`. Never tap it.
 - Their own chat ("myself"): not `phone chat`; `phone open --fresh WhatsApp`, `phone do 'tap N' 'type "Message" "…"'` (N: the "… (You)" row), then "Send" under the sending rules.
 - A group, anyone `phone chat` can't open, or an unlisted own chat: `phone open --fresh WhatsApp`, tap its row, or tap "Search…", type the name by the box's number (not in a `phone do`) and tap its row; then `phone type "Message" "…"`.
-- Chats: unread rows end "· 2 unread messages"; none says who wrote last.
+- Unread rows end "· 2 unread messages"; none says who wrote last.
 - A chat: the lowest row is the newest; a photo shows only its time.
 
 ## Recipes
