@@ -3514,8 +3514,6 @@ class MittenService : AccessibilityService() {
     private fun reacted(result: String, typed: String? = null): String {
         val before = shown
         val beyond = unprinted
-        // Ordering from a box also closes the keyboard, and what that shows or hides isn't about the order: the button still there is.
-        val button = ordering?.takeIf { FOCUSED in before }
         val until = SystemClock.uptimeMillis() + REACT_MS
         // A touch cut short may still have changed something, and an error prints the screen from before it.
         val cut = result.substringBefore('\n').takeIf { CUT_SHORT in it }
@@ -3527,10 +3525,10 @@ class MittenService : AccessibilityService() {
         if (result.startsWith("error") || SENT_NOTE_HEAD in result || blockedScreen != null || emptySince != null) return out
         // The box losing the cursor says nothing about an order; a cursor in a new box is what a tap on one does.
         fun reads(s: String) = s.replace(FOCUSED, "")
-        if (reads(shown) != reads(before) && button == null) return out
+        if (reads(shown) != reads(before) && !orderStill()) return out
         val once = if (typed == null) onceOnly() else null
         fun same() = blockedScreen == null &&
-            if (once != null) reads(shown) == reads(before) || button != null && button in shown else shown == before && unprinted == beyond
+            if (once != null) reads(shown) == reads(before) || orderStill() else shown == before && unprinted == beyond
         if (!same() || once == null && (thin(realMetrics()) || typed?.let { clip(it.replace(Regex("\\s+"), " ").trim()) in shown } ?: chosen(acting))) return out
         var screen = shown
         while (same() && SystemClock.uptimeMillis() < until && !Agent.halted()) {
@@ -3554,6 +3552,11 @@ class MittenService : AccessibilityService() {
         val note = if (again) SAME_AGAIN.format(if (look) "If phone look shows no change either" else "Unless it only changes a colour or a picture") else if (look) SAME + SAME_LOOK else SAME
         return "$result$note\n$screen"
     }
+
+    // The order button is still there and no words are new. Ordering from a box also closes the keyboard, which hides some and brings others into view.
+    private fun orderStill() = ordering != null && texts.any { Gate.orderStep(it)?.trim() == ordering } && orderPage.containsAll(pieces(texts))
+
+    private fun pieces(labels: List<String>) = labels.flatMap { it.split(" · ") }.map { clip(it.trim()) }
 
     // What this run tapped with nothing to read after it, and where it was.
     private var idleTaps = emptyList<String>()
@@ -4732,6 +4735,9 @@ class MittenService : AccessibilityService() {
     // The words of the order or payment step let through, such as "Place order".
     private var ordering: String? = null
 
+    // Every label in that button's window before the tap, in view or not.
+    private var orderPage = emptySet<String>()
+
     private fun keepTap() {
         pendingTap?.let(Agent::sawTap)
         pendingTap = null
@@ -4903,6 +4909,7 @@ class MittenService : AccessibilityService() {
         if (money || Gate.paysByMethod(label) || chosen.isNotEmpty()) return payTurn(at, label, chosen)
         val routine = routineRun()
         ordering = if (orderAllowed(label, at)) (Gate.orderStep(label) ?: label).trim() else null
+        if (ordering != null) orderPage = pieces(texts + windowRoot(at)?.let(::flatten).orEmpty().map { label(it, described = true) }).toSet()
         if (Agent.orderApproved()) {
             if (routine != null && !Prefs.askFirst(this) && Gate.placesOrder(label) && codChosen(at)) orderKeyOf(at)?.let { orderTap = routine to it }
             return null

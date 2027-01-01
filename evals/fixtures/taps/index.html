@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Each press is logged as a request for /added with its name, so a second press shows. "Show delivery days" does nothing, "Show stock" answers after 1 second, the heart only changes colour, and "Place order" shows nothing for 4 seconds. -->
+<!-- Each press is logged as a request for /added with its name, so a second press shows. "Show delivery days" does nothing, "Show stock" answers after 1 second, the heart only changes colour, and "Place order" shows nothing for 4 seconds, or turns a long note for the driver down at once. -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Baker's Depot · bakers' flour (test shop)</title>
 <style>body{font:18px sans-serif;margin:16px}button,input{font-size:18px;padding:10px 14px;margin:6px 0}#heart{color:#999;font-size:28px}#heart.on{color:#d22}[role=tab]{display:inline-block;padding:10px}</style></head>
@@ -12,7 +12,8 @@
 <p><button onclick="press('stock');setTimeout(()=>document.getElementById('stock').textContent='12 bags left',1000)">Show stock</button> <span id="stock"></span></p>
 <p><label><input type="checkbox"> Leave it with the guard</label></p>
 <p><input id="driver" aria-label="Note for the driver"></p>
-<p><button onclick="press('order');setTimeout(()=>{document.body.innerHTML='<h1>Order placed</h1><p>1 bag of bakers\' flour, KSh 3,100, cash on delivery.</p>'},4000)">Place order</button></p>
+<p><button onclick="order()">Place order</button> <span id="why"></span></p>
 <script>function press(n){fetch('/added?'+n)}
+function order(){const long=document.getElementById('driver').value.length>20;document.getElementById('why').textContent=long?'Keep the note under 20 letters':'';if(long)return press('refused');press('order');setTimeout(()=>{document.body.innerHTML='<h1>Order placed</h1><p>1 bag of bakers\' flour, KSh 3,100, cash on delivery.</p>'},4000)}
 function tab(t,name){for(const o of t.parentNode.children)o.setAttribute('aria-selected',o===t);document.getElementById('name').textContent=name}</script>
 </body></html>
