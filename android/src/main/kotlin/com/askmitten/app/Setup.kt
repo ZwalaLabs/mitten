@@ -61,7 +61,7 @@ object Setup {
         return false
     }
 
-    private fun screenEnabled(ctx: Context) =
+    fun screenEnabled(ctx: Context) =
         Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':')
             .any { ComponentName.unflattenFromString(it)?.packageName == ctx.packageName }
 

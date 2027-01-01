@@ -36,6 +36,11 @@ object Scheduler {
     // Longer than the 40 s halt after a stop (Agent.HALT_MS), so the retry finds it over.
     private const val HALT_RETRY_MS = 45_000L
     private const val WAKE_MS = 12_000L
+    // For a phone that turns screen access off and on again in an update. On the emulator an update or a restart never turned it off, only
+    // disconnected it, for 5.4 s at most in 25.
+    private const val TELL_MS = 60_000L
+    // When to tell of lost screen access; 0 once told. In prefs, so a restart of Mitten doesn't tell it twice.
+    private const val TELL_AT = "tell_at"
     private const val ASKED_MS = 60_000L
     // An inexact alarm's window is 0.75 x its lead, capped at an hour; closer than this, the last window is at most 10 minutes.
     private const val STEP_MS = 13 * 60_000L
@@ -49,8 +54,8 @@ object Scheduler {
     private val waking = HashSet<String>()
     // Schedules waiting out a stop's grace before they start; a run now, skip or settle cancels the retry.
     private val retrying = HashSet<String>()
-    // Schedules whose time came with no internet connection, by when they give up: they start once one is back, while still
-    // on time. Kept in prefs and covered by the alarm, so a process restart still runs or reports them.
+    // Schedules whose time came with no internet connection or no screen access, by when they give up: they start once it is back, while
+    // still on time. Kept in prefs and covered by the alarm, so a process restart still runs or reports them.
     private val offline = HashMap<String, Long>()
     private var netWatch: ConnectivityManager.NetworkCallback? = null
     // Run now from the app or Start now on the notice: the user is there, so an offline run fails at once and says why instead of waiting.
@@ -99,7 +104,7 @@ object Scheduler {
         // The alarm also ends an unlock wait on time: a main-thread timer stalls while the phone sleeps (the emulator never does, so test on a phone).
         val expiry = waiting.values.minOrNull()?.let { it + UNLOCK_WAIT_MS + 1000 }
         val pi = broadcast(ctx, ACTION_FIRE, 0)
-        val target = listOfNotNull(due, expiry, offline.values.minOrNull()).minOrNull()
+        val target = listOfNotNull(due, expiry, offline.values.minOrNull(), tellAccess(ctx)).minOrNull()
         if (target == null) {
             am.cancel(pi)
             return
@@ -176,6 +181,7 @@ object Scheduler {
             main.postDelayed({ synchronized(this) { if (retrying.remove(id)) start(ctx, id) } }, HALT_RETRY_MS)
             return drain(ctx)
         }
+        if (MittenService.service() == null && id !in byUser) return await(ctx, id)
         when (Agent.queue(ctx, ORIGIN + id, confirmed, byHand = id in byUser)) {
             Agent.Queued.YES -> return
             Agent.Queued.FULL -> return settle(ctx, id, "Missed", "Other tasks were running and waiting, so it was skipped.")
@@ -242,7 +248,7 @@ object Scheduler {
         waking -= id
         val s = Schedules.load(ctx).firstOrNull { it.id == id } ?: return drain(ctx)
         val byHand = byUser.remove(id)
-        if (!byHand && Endpoint.offline(ctx)) return awaitNetwork(ctx, id)
+        if (!byHand && Endpoint.offline(ctx)) return await(ctx, id)
         val handAt = byHandAt.remove(id)
         val watched = handAt != null && SystemClock.elapsedRealtime() - handAt < Agent.WATCHED_MS
         val error = Agent.run(ctx, prompt(s, Prefs.askFirst(ctx), orderedIn(ctx, s), watched), s.task, interactive = false, origin = ORIGIN + id, watched = watched)
@@ -254,11 +260,11 @@ object Scheduler {
         }
     }
 
-    // A run with no connection would fail at its first model call; it waits for one instead, as long as it is still on time.
-    private fun awaitNetwork(ctx: Context, id: String) {
+    // A run with no connection or screen would fail at its first step; it waits for them instead, as long as it is still on time.
+    private fun await(ctx: Context, id: String) {
         if (id in offline) return
         val left = (LATE_MS - (lateBy(ctx, id) ?: 0L)).coerceAtLeast(0L)
-        Log.i("mitten", "schedule $id waits up to ${left / 1000} s for a connection")
+        Log.i("mitten", "schedule $id waits up to ${left / 1000} s for a connection and screen access")
         offline[id] = System.currentTimeMillis() + left
         save(ctx)
         watchNetwork(ctx)
@@ -278,12 +284,16 @@ object Scheduler {
         if (runCatching { ctx.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb) }.isSuccess) netWatch = cb
     }
 
-    // With a connection, everything that waited for one starts; without, whatever waited past its limit is recorded as missed.
+    // With a connection and screen access, everything that waited starts; without, whatever waited past its limit is recorded as missed.
     @Synchronized
     private fun offlineCheck(ctx: Context) {
-        val online = !Endpoint.offline(ctx)
+        val off = when {
+            MittenService.service() == null -> "There was no screen access, so it didn't run."
+            Endpoint.offline(ctx) -> "There was no internet connection, so it didn't run."
+            else -> null
+        }
         val now = System.currentTimeMillis()
-        val ids = offline.filterValues { online || it <= now }.keys.toList()
+        val ids = offline.filterValues { off == null || it <= now }.keys.toList()
         ids.forEach { offline.remove(it) }
         if (offline.isEmpty()) {
             netWatch?.let { cb -> runCatching { ctx.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } }
@@ -291,8 +301,33 @@ object Scheduler {
         }
         if (ids.isEmpty()) return
         save(ctx)
-        ids.forEach { if (online) start(ctx, it) else settle(ctx, it, "Missed", "There was no internet connection, so it didn't run.") }
+        ids.forEach { if (off == null) start(ctx, it) else settle(ctx, it, "Missed", off) }
         plan(ctx)
+    }
+
+    // One notice each time screen access is turned off while saved tasks need it, gone once it is back. Returns when to look again.
+    private fun tellAccess(ctx: Context): Long? {
+        val p = prefs(ctx)
+        if (!Checks.accessOff(ctx)) {
+            if (p.contains(TELL_AT)) {
+                p.edit().remove(TELL_AT).apply()
+                Agent.cancel(ctx, Agent.ID_ACCESS)
+            }
+            return null
+        }
+        val timed = Schedules.load(ctx).filter { !it.paused && !it.note }
+        val rules = Rules.load(ctx).filter { !it.paused }
+        val tasks = timed.map { it.task } + rules.map { it.task }
+        val now = System.currentTimeMillis()
+        val at = minOf(p.getLong(TELL_AT, Long.MAX_VALUE), now + TELL_MS)
+        if (tasks.isEmpty() || at == 0L) return null
+        p.edit().putLong(TELL_AT, if (at > now) at else 0).apply()
+        if (at > now) return at
+        val what = if (tasks.size > 1) "${tasks.size} tasks" else timed.firstOrNull()?.let(Wording::noun) ?: "rule"
+        val switch = Agent.pageTap(ctx, Agent.ID_ACCESS, Checks.screenSwitch(ctx))
+        Agent.notifyUser(ctx, Agent.ID_ACCESS, "Screen access is off", "I can't run your $what until you turn it on.\n" + tasks.joinToString("\n"), listOf("Turn on" to switch), tap = switch)
+        Log.i("mitten", "told the user that screen access is off")
+        return null
     }
 
     // The site, or the app's name, where this routine's order was approved.

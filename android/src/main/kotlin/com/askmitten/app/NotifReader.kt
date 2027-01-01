@@ -364,6 +364,8 @@ class NotifReader : NotificationListenerService() {
         synchronized(calls) { settle() }
         // Last, so nothing reads the list before what is in the shade has been added to it.
         connected = true
+        // Android starts this again after a force stop, which drops the alarm and turns screen access off.
+        Scheduler.fire(this)
         Setup.handBack(this, Checks.Id.READ_NOTIFS)
     }
 

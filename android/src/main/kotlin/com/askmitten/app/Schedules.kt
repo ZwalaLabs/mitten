@@ -345,7 +345,8 @@ object Schedules {
         if (s.once) Rules.hideSaved(ctx, id)
         // A run reports itself; a schedule that never ran would otherwise vanish without a word.
         if (title == "Missed" || title == "Skipped") {
-            Agent.notifyUser(ctx, Agent.ID_MISSED + (s.id.hashCode() and 0xfff), "$title: ${s.task}", text, emptyList(), shown = "$title: your ${Wording.noun(s)}")
+            // A routine comes round again, and the notice about screen access already speaks for it.
+            if (s.once || !Checks.accessOff(ctx)) Agent.notifyUser(ctx, Agent.ID_MISSED + (s.id.hashCode() and 0xfff), "$title: ${s.task}", text, emptyList(), shown = "$title: your ${Wording.noun(s)}")
             Runs.missed(ctx, if (s.once) RunSource.ONCE else RunSource.ROUTINE, s.id, s.task, text)
         }
         Scheduler.plan(ctx)

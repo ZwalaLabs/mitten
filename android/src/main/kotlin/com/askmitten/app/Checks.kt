@@ -110,6 +110,11 @@ object Checks {
     // AOSP Settings scrolls to and flashes the row with this key; other Settings apps ignore it.
     private const val HIGHLIGHT = ":settings:fragment_args_key"
 
+    // The switch itself is off. Android leaves it on through an update, a restart or a crash, which only disconnect Mitten for a while.
+    fun accessOff(ctx: Context) = MittenService.service() == null && !Setup.screenEnabled(ctx)
+
+    fun screenSwitch(ctx: Context) = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).putExtra(HIGHLIGHT, ComponentName(ctx, MittenService::class.java).flattenToString())
+
     private fun open(a: MittenActivity, vararg intents: Intent) {
         val i = intents.firstOrNull { it.resolveActivity(a.packageManager) != null } ?: intents.last()
         runCatching { a.startActivity(i) }
@@ -124,7 +129,7 @@ object Checks {
             if (on) "on" else "off. i can't do anything without it.", R.drawable.ic_eye,
             short = "i can't see your screen yet.",
             button = "turn on",
-            fix = { open(it, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).putExtra(HIGHLIGHT, ComponentName(it, MittenService::class.java).flattenToString())) },
+            fix = { open(it, screenSwitch(it)) },
             tag = "screen access is off",
         )
     }

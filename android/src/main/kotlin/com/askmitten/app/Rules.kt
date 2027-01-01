@@ -380,6 +380,11 @@ object Rules {
                 }
                 return@forEach
             }
+            // Nothing runs without the screen, and one notice says so for everything saved.
+            if (Checks.accessOff(ctx)) {
+                main.post { Scheduler.plan(ctx) }
+                return@forEach skip(o, "screen access was off", now)
+            }
             val line = line(r, name, heading, text)
             val raw = "$heading\u0000$text"
             val by = listOfNotNull(
