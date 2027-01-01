@@ -259,7 +259,8 @@ object AgentLoop {
         Agent.note("reading the photo")
         val t0 = SystemClock.elapsedRealtime()
         var got: Pair<String?, String>? = null
-        timed(r, "/photo", 60) { got = Endpoint.photo(ctx, photo); "" }
+        // Listed with the run's own requests, so Stop closes this one too.
+        timed(r, "/photo", 60) { got = Endpoint.photo(ctx, photo, r.session) { r.conns += it; check(r) }; "" }
         val (text, why) = got ?: (null to "Reading the photo took too long.")
         Log.i(TAG, "photo ${if (text == null) "not read" else "read"} in ${SystemClock.elapsedRealtime() - t0} ms, ${photo.size / 1024} KB sent")
         if (text == null) {

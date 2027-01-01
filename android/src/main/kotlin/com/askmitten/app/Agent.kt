@@ -1416,7 +1416,7 @@ object Agent {
         if (origin != null) queue.removeAll { it.origin == origin }
         val id = runId + 1
         val key = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-        val loop = photo != null || Prefs.inApp(ctx)
+        val loop = Prefs.inApp(ctx)
         val started = if (loop) "the in-app loop" else try {
             ctx.startForegroundService(termux("bash", arrayOf("-c", runner(ctx), "mitten-run", prompt, id.toString(), key) + listOfNotNull(testModels(ctx))))?.className
         } catch (e: Exception) {

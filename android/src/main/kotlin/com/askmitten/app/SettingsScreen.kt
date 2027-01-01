@@ -541,7 +541,9 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             (if (inApp) " a rule with a condition, like “if it's about rent”, first sends each one that matches its app, person and words to the model, masked, for a quick yes or no."
             else " rules with a condition, like “if it's about rent”, don't run with my engine: checking one needs the built-in engine.")
         listOf(
-            "when you ask" to "$route text or a photo you share with me from another app goes along with what you ask about it, and not before. the photo is made smaller and goes to an AI model that reads pictures, on a host that doesn't keep it, and i keep no copy. while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
+            "when you ask" to "$route text ${if (inApp && ep.proxy) "or a photo " else ""}you share with me from another app goes along with what you ask about it, and not before. " +
+                (if (inApp && ep.proxy) "the photo is made smaller and goes to an AI model that reads pictures, on a host that doesn't keep it, and i keep no copy. " else "a photo isn't sent: i can't read one in this setup. ") +
+                "while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
             "what we keep during the alpha" to kept,
             "apps i stay out of" to "you can pick apps in settings that i don't open, look at or read notifications from, even in the middle of a task. the list stays on this phone. the model is told how many apps are on it and when a task runs into one, never a name you didn't say yourself. " +
                 "i may still read what those apps show in other places, like the home screen, the notification shade or a widget. if your phone app is on the list, i still notice that a call is on, so i don't talk over it, and " +

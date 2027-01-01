@@ -26,6 +26,11 @@ class ShareActivity : Activity() {
             return finish()
         }
         if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            // With the user's own key or the Termux engine, nothing of theirs goes to the proxy, and only it reads photos.
+            if (!Prefs.inApp(this) || !Endpoint.load(this).proxy) {
+                Toast.makeText(applicationContext, "i can't read photos in this setup.", Toast.LENGTH_LONG).show()
+                return finish()
+            }
             thread {
                 val photo = uris.firstOrNull()?.let { Shared.photo(contentResolver, it) }
                 runOnUiThread {

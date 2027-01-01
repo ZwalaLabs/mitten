@@ -229,9 +229,10 @@ object Endpoint {
     }
 
     // What a photo the user shared holds, written out by the proxy, or null and what to tell the user.
-    fun photo(ctx: Context, jpeg: ByteArray): Pair<String?, String> {
+    fun photo(ctx: Context, jpeg: ByteArray, session: String, opened: (HttpURLConnection) -> Unit): Pair<String?, String> {
+        val json = JSONObject().put("image", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)).put("session_id", session)
         // The proxy itself gives up after 45 seconds.
-        val (code, text) = ask(ctx, "photo", JSONObject().put("image", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)), 50_000)
+        val (code, text) = ask(ctx, "photo", json, 50_000, opened)
             ?: return null to "Reading a photo needs Mitten's server, which this setup doesn't use."
         if (code == 0) return null to if (offline(ctx)) "I'm offline, so I couldn't read the photo." else "I couldn't reach the AI model to read the photo."
         // A server from before photos answers 404 for the route.
@@ -272,13 +273,14 @@ object Endpoint {
 
     // POSTs JSON to one of the proxy's own routes with this install's token, renewing it once on a 401. Null when this setup
     // doesn't use the proxy; code 0 when it couldn't be reached.
-    private fun ask(ctx: Context, route: String, json: JSONObject, readTimeout: Int): Pair<Int, String>? {
+    private fun ask(ctx: Context, route: String, json: JSONObject, readTimeout: Int, opened: (HttpURLConnection) -> Unit = {}): Pair<Int, String>? {
         val ep = load(ctx)
         if (!ep.proxy) return null
         val body = json.toString().toByteArray()
         fun post(bearer: String): Pair<Int, String> {
             val c = open(ctx, "${ep.base}/$route")
             try {
+                opened(c)
                 c.requestMethod = "POST"
                 c.instanceFollowRedirects = false
                 c.doOutput = true
