@@ -719,8 +719,9 @@ class MittenService : AccessibilityService() {
             if (event.packageName?.toString() != packageName && !Agent.running && !Agent.injectedWithin(OWN_TAP_MS)) Agent.present(this)
             return
         }
-        // A closing app reports its lists going away up to 1.5 s late, when the next app is already in front.
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED != 0) return
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        // A closing app reports its lists going away up to 1.5 s late, when its window has gone and the next app is in front.
+        if (event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED != 0 && windows.none { it.id == event.windowId }) return
         val pkg = event.packageName?.toString()
         if (Gate.offLimits(pkg) == Gate.TERMUX_OFF) leaveTermux()
         // A listed app's half of split screen is passed over (topApp), so it isn't the app in front either.
@@ -3231,7 +3232,8 @@ class MittenService : AccessibilityService() {
     private fun privateFront(looks: Int = DRAWN_LOOKS): Boolean {
         val hides = hiddenApp()
         val front = topApp()?.packageName?.toString()
-        if (front != null && !hides) return Gate.shut(front)
+        // As split screen comes back from under the sheet, the listed half can stand there alone for a moment.
+        if (front != null && !hides) return Gate.shut(front) && (looks == 0 || Gate.shut(lastApp) || Thread.sleep(SHEET_POLL_MS).let { privateFront(looks - 1) })
         // Till an app just opened is drawn, that event names the one before it: told so, the agent said Clock was on the list when only Maps was.
         if (Gate.shut(lastApp.takeUnless { MittenActivity.visible() && !hides })) return looks == 0 || Thread.sleep(SHEET_POLL_MS).let { privateFront(looks - 1) }
         return hides && front == null && unnamed()
@@ -3563,6 +3565,13 @@ class MittenService : AccessibilityService() {
         }
         toldPrivate = null
         var root = pulled ?: topApp() ?: rootInActiveWindow ?: return (if (hiddenApp()) hiddenScreen() else "screen unavailable (no active window)").also { shown = it }
+        // privateFront has just said no listed app is in front, so this is the listed half of split screen, and the other half isn't named yet.
+        repeat(DRAWN_LOOKS) {
+            if (pulled == null && Gate.shut(root.packageName?.toString())) {
+                Thread.sleep(SHEET_POLL_MS)
+                root = topApp() ?: root
+            }
+        }
         if (blocked(root) == Gate.TERMUX_OFF && leaveTermux()) {
             Thread.sleep(SETTLE_MS)
             root = topApp() ?: rootInActiveWindow ?: return "screen unavailable (no active window)".also { shown = it }
