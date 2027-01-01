@@ -400,6 +400,8 @@ class MittenService : AccessibilityService() {
         private const val LOOKED_PREFIX = "unlabelled, drawn; a screenshot reader's unverified description: "
         private const val LOOK_HIDDEN = "error: not looked at: this screen hides itself from Mitten; leave it to the user"
         private const val LOOK_PRIVATE = "error: not looked at: Mitten can't tell whose all of this screen is, so it takes no picture of it; work from phone screen"
+        private const val NOT_SWIPED = "error: not swiped: it would start on something of an app the user keeps private; use phone open for an app, or phone notifs for notifications"
+        private const val BACK_BESIDE = "error: not pressed: back would act on the other half of the screen, which the user keeps private; tap in this app first, then press back"
         private const val NOT_TAKEN = "error: not taken: this screen may hold something private, so Mitten doesn't capture it; tell the user to use the phone's own screenshot buttons"
         private const val LEFT_OUT = "(left out here: something that is, or may be, from an app on the user's own list of apps you stay out of. Say so if the task is about it, and never guess what it was)"
         private const val LOOK_COVERED = "error: not looked at: notifications cover the screen; use phone notifs, or phone back and look again"
@@ -5478,7 +5480,7 @@ class MittenService : AccessibilityService() {
     // A swipe starts on an element like a tap does, and on some phones a sideways swipe on a contact or a chat calls it.
     private fun swipeRule(n: AccessibilityNodeInfo?, sideways: Boolean): String? {
         // Sideways it throws a notification away, and up a recent app; the other way it scrolls past.
-        if (n != null && inPrivate(n) && sideways == (n.packageName?.toString() == SYSTEM_UI)) return Gate.PRIVATE
+        if (n != null && sideways == (n.packageName?.toString() == SYSTEM_UI) && inPrivate(n) && !shareList(n.packageName?.toString())) return NOT_SWIPED
         if (n == null || !Agent.running) return null
         val pkg = n.packageName?.toString()
         val apps = callApps()
@@ -5535,11 +5537,13 @@ class MittenService : AccessibilityService() {
         }
         val top = kb?.first?.takeIf { it >= dm.heightPixels * MIN_SWIPE_ROOM }
         if (kb != null && top == null) return "error: not swiped: the keyboard covers too much of the screen, and a swipe on it types; close it with phone back, then swipe again"
-        val h = (top ?: dm.heightPixels).toFloat()
-        val cx = dm.widthPixels / 2f
-        val cy = h / 2f
-        val dx = dm.widthPixels * 0.3f
-        val dy = h * SWIPE_REACH
+        val area = Rect(0, 0, dm.widthPixels, top ?: dm.heightPixels)
+        // Beside a listed app in split screen, it stays in the half that is read.
+        if (Gate.privateApps.isNotEmpty() && splitScreen()) topApp()?.window?.let { area.intersect(Rect().also(it::getBoundsInScreen)) }
+        val cx = area.exactCenterX()
+        val cy = area.exactCenterY()
+        val dx = area.width() * 0.3f
+        val dy = area.height() * SWIPE_REACH
         val (x0, y0, x1, y1) = when (dir) {
             "up" -> listOf(cx, cy + dy, cx, cy - dy)
             "down" -> listOf(cx, cy - dy, cx, cy + dy)
@@ -5663,7 +5667,10 @@ class MittenService : AccessibilityService() {
             "tab" -> return nextField()
             else -> return "error: unknown key $k; use ${KEY_WORDS.joinToString(", ")}"
         }
-        if (k == "back" && shade() == null && (privateFront() || Gate.shut(rootInActiveWindow?.packageName?.toString()))) return Gate.PRIVATE
+        if (k == "back" && Gate.privateApps.isNotEmpty() && shade() == null) {
+            if (privateFront()) return Gate.PRIVATE
+            if (Gate.shut(rootInActiveWindow?.packageName?.toString())) return BACK_BESIDE
+        }
         injected()
         val collapse = k == "back" && shadeOpened && shade() != null
         if (!performGlobalAction(action)) return "error: $k failed"
