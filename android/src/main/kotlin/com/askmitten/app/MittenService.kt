@@ -292,6 +292,7 @@ class MittenService : AccessibilityService() {
         private val WORD_SCRIPTS = setOf(Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA, Character.UnicodeScript.HANGUL)
         private const val SCREEN_CHANGED = "error: the screen changed since it was printed; run `phone screen` first"
         private const val NO_BOX = "error: not tapped: no text field has focus, so i can't tell what this key would do; tap the field first, then press the key again"
+        private const val FOCUSED = " focused"
         private const val SAME = "; the screen reads the same as before. It may still be loading, or show the change only as a colour or a picture. " +
             "Before anything else run phone wait 2"
         private const val SAME_LOOK = ", then ask phone look whether it worked"
@@ -488,8 +489,6 @@ class MittenService : AccessibilityService() {
     private var bare = false
     // What the last read saw but doesn't print: the windows, the keyboard's among them, and each element's state, cursor, error and whole text.
     private var unprinted = 0
-    // The keyboard was up at the last read.
-    private var keysUp = false
 
     // Returns once the screen has settled after the action: events quiet for QUIET_MS after one came (OPENED_QUIET_MS once a
     // window came or went, since a new screen fills in by stages), else SETTLE_MS from now.
@@ -3516,7 +3515,7 @@ class MittenService : AccessibilityService() {
         val before = shown
         val beyond = unprinted
         // Ordering from a box also closes the keyboard, and what that shows or hides isn't about the order: the button still there is.
-        val button = ordering?.takeIf { keysUp }
+        val button = ordering?.takeIf { FOCUSED in before }
         val until = SystemClock.uptimeMillis() + REACT_MS
         // A touch cut short may still have changed something, and an error prints the screen from before it.
         val cut = result.substringBefore('\n').takeIf { CUT_SHORT in it }
@@ -3527,7 +3526,7 @@ class MittenService : AccessibilityService() {
         val out = then(result)
         if (result.startsWith("error") || SENT_NOTE_HEAD in result || blockedScreen != null || emptySince != null) return out
         // The box losing the cursor says nothing about an order; a cursor in a new box is what a tap on one does.
-        fun reads(s: String) = s.replace(" focused", "")
+        fun reads(s: String) = s.replace(FOCUSED, "")
         if (reads(shown) != reads(before) && button == null) return out
         val once = if (typed == null) onceOnly() else null
         fun same() = blockedScreen == null &&
@@ -3602,9 +3601,7 @@ class MittenService : AccessibilityService() {
 
     private fun read(): String {
         bare = false
-        val open = windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
-        unprinted = open.map { it.id }.hashCode()
-        keysUp = open.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        unprinted = windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }.map { it.id }.hashCode()
         nodes.clear()
         bounds.clear()
         texts.clear()
@@ -4011,7 +4008,7 @@ class MittenService : AccessibilityService() {
         n.rangeInfo?.let { sb.append(' ').append(Math.round(level(it))).append('%') }
         if (n.isSelected) sb.append(" selected")
         if (n.isScrollable) sb.append(" scrollable")
-        if (n.isEditable && n.isFocused) sb.append(" focused")
+        if (n.isEditable && n.isFocused) sb.append(FOCUSED)
         if (!n.isEnabled) sb.append(" disabled")
         side?.let { sb.append(" (").append(it).append(')') }
         sb.append('\n')
@@ -4905,7 +4902,7 @@ class MittenService : AccessibilityService() {
         val chosen = choices(at, strict = false).filter(Gate::paidBy)
         if (money || Gate.paysByMethod(label) || chosen.isNotEmpty()) return payTurn(at, label, chosen)
         val routine = routineRun()
-        ordering = if (orderAllowed(label, at)) Gate.orderStep(label) ?: label else null
+        ordering = if (orderAllowed(label, at)) (Gate.orderStep(label) ?: label).trim() else null
         if (Agent.orderApproved()) {
             if (routine != null && !Prefs.askFirst(this) && Gate.placesOrder(label) && codChosen(at)) orderKeyOf(at)?.let { orderTap = routine to it }
             return null
