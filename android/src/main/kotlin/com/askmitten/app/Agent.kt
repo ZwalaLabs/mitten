@@ -947,11 +947,11 @@ object Agent {
     var sawThirdParty = false
         private set
 
-    // messages is false for what may be read aloud beside a dark phone all the same: the web's words and the user's own calendar.
-    fun readThirdParty(messages: Boolean = true) {
+    // What the web says may be read aloud beside a dark phone all the same.
+    fun readThirdParty(web: Boolean = false) {
         if (!running) return
         sawThirdParty = true
-        if (messages) readMessages = true
+        if (!web) readPrivate = true
     }
 
     // The user said no to, or didn't answer, a question in this run; its ending is then their choice, not a failure.
@@ -1095,10 +1095,10 @@ object Agent {
     var woken = false
         private set
 
-    private var readMessages = false
+    private var readPrivate = false
 
-    // Nobody may be near a phone that was dark, so a rule's answer and one from messages wait; any other task saved to be read aloud is heard.
-    private fun unheard() = woken && (readMessages || source == RunSource.RULE || !aloud)
+    // Nobody may be near a phone that was dark, so a rule's answer and one from messages or the calendar wait; any other task saved to be read aloud is heard.
+    private fun unheard() = woken && (readPrivate || source == RunSource.RULE || !aloud)
 
     // When a rule or schedule last woke the screen to start, by origin; a run that starts soon after it is "woken".
     private val wokeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1433,7 +1433,7 @@ object Agent {
         steps = listOf(step)
         this.interactive = interactive
         this.watched = watched
-        readMessages = false
+        readPrivate = false
         aloud = readsAloud(ctx, origin)
         val alone = !interactive && !watched && (origin?.startsWith(Rules.ORIGIN) == true || origin?.startsWith(Scheduler.ORIGIN) == true)
         woken = (origin != null && wokeAt.remove(origin)?.let { SystemClock.elapsedRealtime() - it < WOKEN_MS } == true) || (alone && litByUs)
@@ -1482,7 +1482,7 @@ object Agent {
         this.source = source
         val said = if (source == RunSource.USER) null else Shared.said(prompt)
         shared = if (source == RunSource.USER) prompt != display && Shared.attached(prompt) else said != null
-        if (shared) sawThirdParty = true
+        if (shared) readThirdParty()
         val words = said ?: display
         userWords = words
         draftKept = false
