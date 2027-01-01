@@ -10,7 +10,7 @@ import android.util.Log
 import android.widget.Toast
 import kotlin.concurrent.thread
 
-// Where "Export chat" and shared text land. Files are opened while they still may be, and it closes: the agent can't work while a Mitten page is in front.
+// Where "Export chat", shared text and words selected in another app land. Files are opened while they still may be, and it closes: the agent can't work while a Mitten page is in front.
 class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,7 +37,8 @@ class ShareActivity : Activity() {
 
     // A browser shares the address as the text and the page's title as the subject. One character past the limit tells that it was cut.
     private fun text(subject: String?): String {
-        val text = runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT) }.getOrNull()?.toString().orEmpty().trim()
+        val from = if (intent.action == Intent.ACTION_PROCESS_TEXT) Intent.EXTRA_PROCESS_TEXT else Intent.EXTRA_TEXT
+        val text = runCatching { intent.getCharSequenceExtra(from) }.getOrNull()?.toString().orEmpty().trim()
         return listOfNotNull(subject?.trim()?.takeIf { it.isNotEmpty() && it !in text }, text.ifEmpty { null }).joinToString("\n").take(Shared.MAX + 1)
     }
 

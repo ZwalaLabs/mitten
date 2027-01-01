@@ -1335,7 +1335,9 @@ class Case:
             if d.busy():
                 raise EnvError("Mitten is still busy after 300 s, and a share would be turned away")
             subject = f" --es android.intent.extra.SUBJECT {shlex.quote(s['subject'])}" if "subject" in s else ""
-            d.sh(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT {shlex.quote(s['share'])}{subject} -n {PKG}/com.askmitten.app.ShareActivity")
+            # selected: as Android's own menu hands over words selected in another app.
+            how = ("PROCESS_TEXT", "PROCESS_TEXT") if s.get("selected") else ("SEND", "TEXT")
+            d.sh(f"am start -a android.intent.action.{how[0]} -t text/plain --es android.intent.extra.{how[1]} {shlex.quote(s['share'])}{subject} -n {PKG}/com.askmitten.app.ShareActivity")
             self.shared = True
         elif "wait" in s:
             self.idle(s["wait"])
