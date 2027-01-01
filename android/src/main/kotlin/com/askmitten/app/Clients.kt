@@ -46,14 +46,23 @@ data class Client(
     val followUp get() = notes.orEmpty().filter { it.kind == NoteKind.WAIT }
 
     // What is on with them, soonest first, gone once its time has passed.
-    fun agreed(now: LocalDateTime = LocalDateTime.now()) = notes.orEmpty().filter { n -> n.kind == NoteKind.AGREED && notes.orEmpty().none { it.ends(n) } }.sortedBy { it.time == null }
-        .fold(emptyList<ClientNote>()) { all, n -> if (all.any { it.twin(n) }) all else all + n }.filter { it.ahead(now) }.sortedWith(compareBy({ it.day }, { it.time }))
+    fun agreed(now: LocalDateTime = LocalDateTime.now()) = rows(now).map { it.first() }
+
+    // Each of those as the chat and the calls have it. Two things of one source never share a row, so a copy of one, found by its name first, doesn't hide the other.
+    fun rows(now: LocalDateTime = LocalDateTime.now()): List<List<ClientNote>> {
+        val on = notes.orEmpty().filter { n -> n.kind == NoteKind.AGREED && notes.orEmpty().none { it.ends(n) } }
+        return on.sortedWith(compareBy({ it.time == null }, { n -> on.none { it.call != n.call && it.what == n.what && it.meets(n) } }))
+            .fold(emptyList<List<ClientNote>>()) { all, n ->
+                val i = all.indexOfFirst { it.all(n::twin) }
+                if (i < 0) all + listOf(listOf(n)) else all.mapIndexed { j, row -> if (j == i) row + n else row }
+            }.filter { it.first().ahead(now) }.sortedWith(compareBy({ it.first().day }, { it.first().time }))
+    }
 
     // What was on until a call, or the chat after one, moved it or called it off.
-    fun off(now: LocalDateTime = LocalDateTime.now()) = notes.orEmpty().filter { o -> o.ahead(now) && notes.orEmpty().any(o::ends) && agreed(now).none(o::twin) }
+    fun off(now: LocalDateTime = LocalDateTime.now()) = notes.orEmpty().filter { o -> o.ahead(now) && notes.orEmpty().any(o::ends) && agreed(now).none(o::hits) }
 
     // What the sources other than this one, the chat or a call, have as agreed.
-    fun elsewhere(source: String?) = copy(notes = notes?.filter { it.call != source }).agreed()
+    fun elsewhere(source: String?) = copy(notes = notes?.filter { it.call != source }).rows()
 
     val unread get() = upTo > 0 && (notes == null || stale)
 
@@ -187,8 +196,8 @@ object Clients {
         it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), ClientNotes.left(CallNotes.notes(call) + gone, it.settled), call.id), stale = it.stale || it.notes == null)
     }
 
-    // What was settled holds the words of its call.
-    fun forget(ctx: Context, call: String) = list(ctx).forEach { p -> if (p.settled.any { it.note.call == call }) edit(ctx, p.id) { it.copy(settled = it.settled.filter { s -> s.note.call != call }) } }
+    // What was settled or taken off holds the words of its call.
+    fun forget(ctx: Context, call: String) = list(ctx).forEach { p -> if (ClientNotes.forget(p, call) != p) edit(ctx, p.id) { ClientNotes.forget(it, call) } }
 
     fun settle(context: Context, id: String, note: ClientNote, done: Boolean) = edit(context, id) { ClientNotes.settle(it, note, done) }
 
@@ -418,7 +427,7 @@ object Clients {
         put("stale", c.stale)
         put("shared", c.shared)
         if (c.sample) put("sample", true)
-        put("settled", JSONArray(c.settled.map { json(it.note).put("done", it.done).put("beside", JSONArray(it.beside)) }))
+        put("settled", JSONArray(c.settled.map(::json)))
     }
 
     private fun client(o: JSONObject) = Client(
@@ -426,14 +435,19 @@ object Clients {
         if (o.has("theirs")) o.getLong("theirs") else null,
         o.optJSONArray("notes")?.let { a -> (0 until a.length()).map { note(a.getJSONObject(it)) } },
         o.optBoolean("stale"),
-        o.optJSONArray("settled")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { s -> Settled(note(s), s.getBoolean("done"), s.getJSONArray("beside").let { b -> (0 until b.length()).map(b::getString) }) } }.orEmpty(),
+        settled(o.optJSONArray("settled")),
         o.optLong("shared"), o.optBoolean("sample"),
     )
 
-    private fun json(n: ClientNote) = JSONObject().put("kind", n.kind.name).put("what", n.what).put("quote", n.quote).put("line", json(n.line)).put("call", n.call).put("day", n.day?.toString()).put("time", n.time?.toString())
+    private fun json(n: ClientNote): JSONObject = JSONObject().put("kind", n.kind.name).put("what", n.what).put("quote", n.quote).put("line", json(n.line)).put("call", n.call).put("day", n.day?.toString()).put("time", n.time?.toString())
+        .apply { if (n.over.isNotEmpty()) put("over", JSONArray(n.over.map(::json))) }
 
-    private fun note(o: JSONObject) = ClientNote(NoteKind.valueOf(o.getString("kind")), o.getString("what"), o.getString("quote"), line(o.getJSONObject("line")), o.optString("call").ifEmpty { null },
-        o.optString("day").ifEmpty { null }?.let(LocalDate::parse), o.optString("time").ifEmpty { null }?.let(LocalTime::parse))
+    private fun note(o: JSONObject): ClientNote = ClientNote(NoteKind.valueOf(o.getString("kind")), o.getString("what"), o.getString("quote"), line(o.getJSONObject("line")), o.optString("call").ifEmpty { null },
+        o.optString("day").ifEmpty { null }?.let(LocalDate::parse), o.optString("time").ifEmpty { null }?.let(LocalTime::parse), settled(o.optJSONArray("over")))
+
+    private fun json(s: Settled): JSONObject = json(s.note).put("done", s.done).put("beside", JSONArray(s.beside))
+
+    private fun settled(a: JSONArray?): List<Settled> = (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }.map { s -> Settled(note(s), s.getBoolean("done"), s.getJSONArray("beside").let { b -> (0 until b.length()).map(b::getString) }) }
 
     private fun json(l: ChatLine) = JSONObject().apply {
         put("at", l.at)

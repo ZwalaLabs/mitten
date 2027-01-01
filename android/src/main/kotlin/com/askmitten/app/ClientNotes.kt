@@ -22,8 +22,8 @@ import java.util.concurrent.ConcurrentHashMap
 enum class NoteKind { OWE, WAIT, WANTS, BUDGET, PRICE, OPEN, AGREED, OFF }
 
 // line is the message it came from, as the chat has it, or what was said on the call with this id.
-// day and time: when it is on, for AGREED and OFF alone; no time when none was named.
-data class ClientNote(val kind: NoteKind, val what: String, val quote: String, val line: ChatLine, val call: String? = null, val day: LocalDate? = null, val time: LocalTime? = null) {
+// day and time: when it is on, for AGREED and OFF alone; no time when none was named. over: what an OFF took off, as each source had it.
+data class ClientNote(val kind: NoteKind, val what: String, val quote: String, val line: ChatLine, val call: String? = null, val day: LocalDate? = null, val time: LocalTime? = null, val over: List<Settled> = emptyList()) {
     fun ahead(now: LocalDateTime) = day != null && (time?.let(day::atTime) ?: day.plusDays(1).atStartOfDay()) > now
 
     fun meets(o: ClientNote) = day != null && day == o.day && (time == o.time || time == null || o.time == null)
@@ -31,11 +31,16 @@ data class ClientNote(val kind: NoteKind, val what: String, val quote: String, v
     // The chat and a call can both hold it, one of them perhaps without the time. Two from one source are two things, unless they have one name.
     fun twin(o: ClientNote) = meets(o) && (call != o.call || what == o.what)
 
+    // What this took off, however its source tells it by now, or a copy of it elsewhere.
+    fun hits(o: ClientNote) = over.filter { it.note.call == o.call }.let { held ->
+        if (held.isEmpty()) twin(o) else held.any { it.beside.isEmpty() && day == o.day && it.note.time == o.time || ClientNotes.covers(it, o) }
+    }
+
     // Agreed on again after that, it stands.
-    fun ends(o: ClientNote) = kind == NoteKind.OFF && o.kind == NoteKind.AGREED && line.at > o.line.at && twin(o)
+    fun ends(o: ClientNote) = kind == NoteKind.OFF && o.kind == NoteKind.AGREED && line.at > o.line.at && hits(o)
 }
 
-// A pending item the user marked done or removed. beside: the quotes of the items from the same message that stayed open.
+// An item the user marked done or removed. beside: the quotes of the items from the same message, or agreed for the same time, that stayed.
 data class Settled(val note: ClientNote, val done: Boolean, val beside: List<String>)
 
 // What is pending with a client, read out of their chat by one model call.
@@ -94,15 +99,16 @@ object ClientNotes {
     private const val ELSEWHERE = "They had also agreed on the times listed last, each with a T. When a message sent after that moves one of them or calls it off, write one more line for it: T1 | off | the number of that message | quote"
 
     // What is asked and the messages, with the times agreed on in the other sources when there are any.
-    fun asked(rules: String, messages: String, known: List<ClientNote>) = if (known.isEmpty()) listOf(rules, messages) else listOf("$rules\n\n$ELSEWHERE",
-        messages + "\n\n" + known.mapIndexed { i, n -> "T${i + 1} | ${DAY.format(n.day)}${n.time?.let { " $it" }.orEmpty()} | ${n.what}" }.joinToString("\n"))
+    fun asked(rules: String, messages: String, known: List<List<ClientNote>>) = if (known.isEmpty()) listOf(rules, messages) else listOf("$rules\n\n$ELSEWHERE",
+        messages + "\n\n" + known.mapIndexed { i, (n) -> "T${i + 1} | ${DAY.format(n.day)}${n.time?.let { " $it" }.orEmpty()} | ${n.what}" }.joinToString("\n"))
 
     // Those of them that a later message here moves or calls off, as notes of this source, so that they go when it does.
-    fun off(said: String, lines: List<ChatLine>, known: List<ClientNote>) = said.lines().mapNotNull { s ->
+    fun off(said: String, lines: List<ChatLine>, known: List<List<ClientNote>>) = said.lines().mapNotNull { s ->
         val p = s.trimEnd(' ', '|').split("|", limit = 4).map(::flat)
-        val n = known.getOrNull((p[0].removePrefix("T").toIntOrNull() ?: 0) - 1)
+        val row = known.getOrNull((p[0].removePrefix("T").toIntOrNull() ?: 0) - 1) ?: return@mapNotNull null
+        val n = row.first()
         val l = lines.getOrNull((p.getOrNull(2)?.toIntOrNull() ?: 0) - 1)
-        if (n == null || l == null || p.size < 4 || p[1] != "off" || l.at <= n.line.at || !clear(p[3]) || !holds(flat(l.text), p[3])) null else n.copy(kind = NoteKind.OFF, quote = p[3], line = l, call = null)
+        if (l == null || p.size < 4 || p[1] != "off" || l.at <= n.line.at || !clear(p[3]) || !holds(flat(l.text), p[3])) null else n.copy(kind = NoteKind.OFF, quote = p[3], line = l, call = null, over = row.map { Settled(it, false, beside(it, known.flatten())) })
     }
 
     // The same for a call's words, which come with their own first paragraph.
@@ -265,15 +271,17 @@ object ClientNotes {
     private fun open(notes: List<ClientNote>, settled: List<Settled>) = notes.filterNot { n -> n.kind !in FACTS.values && settled.any { covers(it, n) } }
 
     // A time that the chat and a call both hold is one row on the page, and goes as one.
-    fun settle(p: Client, note: ClientNote, done: Boolean) = (p.notes.orEmpty().filter { it.kind == note.kind && it.twin(note) } + note).distinct().fold(p) { q, n -> settled(q, n, done) }
+    fun settle(p: Client, note: ClientNote, done: Boolean) = (p.rows(LocalDateTime.MIN).firstOrNull { note in it } ?: listOf(note)).fold(p) { q, n -> settled(q, n, done) }
 
     private fun settled(p: Client, note: ClientNote, done: Boolean): Client {
         if (p.settled.any { covers(it, note) }) return p
-        val beside = if (note.day != null) p.notes.orEmpty().filter { it.kind == note.kind && it.call == note.call && it.meets(note) && !it.twin(note) }.map { it.quote }
+        val beside = if (note.day != null) beside(note, p.notes.orEmpty())
             else p.notes.orEmpty().filter { pending(it) && same(it, note) && if (it.quote == note.quote) it.what != note.what else !within(it.quote, note.quote) && !within(note.quote, it.quote) }.map { it.quote }
         val settled = p.settled + Settled(note, done, beside)
         return p.copy(notes = p.notes?.let { open(it, settled) }, settled = settled)
     }
+
+    private fun beside(n: ClientNote, all: List<ClientNote>) = all.filter { it.kind == n.kind && it.call == n.call && it.day == n.day && it.time == n.time && it.what != n.what }.map { it.quote }
 
     fun putBack(p: Client, s: Settled): Client {
         if (s !in p.settled) return p
@@ -282,10 +290,13 @@ object ClientNotes {
     }
 
     // By the message and the words in it, since the model's title changes between readings. Other words may be something new, and showing a settled item
-    // again costs less than hiding that. When a message held several items, the one whose words the quote shares most.
-    private fun covers(s: Settled, n: ClientNote): Boolean {
+    // again costs less than hiding that. When there were several items, the one whose words the quote shares most.
+    fun covers(s: Settled, n: ClientNote): Boolean {
+        // Taken off again by a later message, it is off again.
+        if (n.kind == NoteKind.OFF || s.note.kind == NoteKind.OFF) return n.kind == s.note.kind && same(s.note, n) && n.twin(s.note)
+        if (n.day != s.note.day || n.time != s.note.time) return false
         // Another reading can take the same time from another message.
-        if (n.day != null || s.note.day != null) return n.kind == s.note.kind && n.call == s.note.call && n.meets(s.note) && (n.quote == s.note.quote && n.what == s.note.what || n.quote !in s.beside)
+        if (n.time != null && n.call == s.note.call && s.beside.isEmpty()) return true
         // The user may have removed it only because it stood on the wrong side of a call.
         if (n.call != null && !s.done && s.note.kind != n.kind) return false
         val most = shared(n, s.note.quote)
@@ -293,13 +304,20 @@ object ClientNotes {
     }
 
     // from and to are the same messages, before and after a share gave them other times.
-    fun moved(n: ClientNote, from: List<ChatLine>, to: List<ChatLine>) =
-        if (n.call != null) n else from.indexOfFirst { same(it, n.line) }.let { if (it < 0) n else n.copy(line = to[it]) }
+    fun moved(n: ClientNote, from: List<ChatLine>, to: List<ChatLine>): ClientNote {
+        val i = if (n.call != null) -1 else from.indexOfFirst { same(it, n.line) }
+        return n.copy(line = if (i < 0) n.line else to[i], over = n.over.map { it.copy(note = moved(it.note, from, to)) })
+    }
+
+    fun forget(p: Client, call: String): Client {
+        fun rid(n: ClientNote) = n.copy(over = n.over.filter { it.note.call != call })
+        return p.copy(notes = p.notes?.map(::rid), settled = p.settled.filter { it.note.call != call }.map { it.copy(note = rid(it.note)) })
+    }
 
     private fun shared(n: ClientNote, quote: String): Int {
         val text = flat(n.line.text)
         val (a, b) = text.indexOf(n.quote, ignoreCase = true) to text.indexOf(quote, ignoreCase = true)
-        return (minOf(a + n.quote.length, b + quote.length) - maxOf(a, b)).coerceAtLeast(0)
+        return if (b < 0) 0 else (minOf(a + n.quote.length, b + quote.length) - maxOf(a, b)).coerceAtLeast(0)
     }
 
     private fun within(a: String, b: String) = b.contains(a, ignoreCase = true)
