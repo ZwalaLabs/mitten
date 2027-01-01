@@ -166,7 +166,7 @@ object PhoneCommand {
                 else route("/remember", "text" to (args.subList(1, i) + args.drop(i + 2)).joinToString(" "), "replace" to args.getOrNull(i + 1).orEmpty())
             }
             "people" -> route("/people", "who" to rest(2))
-            "calendar" -> route("/calendar", "from" to arg(2), "to" to arg(3))
+            "calendar" -> route("/calendar", "from" to arg(2), "to" to "${arg(3)} ${arg(4)}".trim())
             "client" -> route("/client")
             "search" -> route("/search", "q" to rest(2))
             "look" -> route("/look", "q" to rest(2))
@@ -352,6 +352,7 @@ phone people ["NAME"]   reads you what Mitten's own page on a client says, and o
 phone calendar          what is on the user's own calendars today and the next 14 days, and the days with nothing on,
                         without opening an app; you decide what counts as free
 phone calendar FROM [TO]   the same for other days, as YYYY-MM-DD
+phone calendar code DAY [HH:MM]   the code in the event that starts then, only for a user who asks for it
 phone calendar ask      asks the user to let you read their calendar, if they haven't yet, and reads nothing
 phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; the contact the user named
                         is called at once, and anyone else (a number from a screen, a name that only sounds like theirs) is checked
