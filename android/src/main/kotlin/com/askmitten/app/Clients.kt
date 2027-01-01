@@ -166,7 +166,7 @@ object Clients {
     // Puts a call's items on its client's page, in place of those it gave before.
     fun hear(ctx: Context, call: Call) = edit(ctx, call.client) { p ->
         // A call that turned out to be someone else's kept no promise here.
-        val it = if (call.answer == null) p.settled.filter { s -> s.by == call.id }.fold(p, ClientNotes::putBack) else p
+        val it = if (call.answer == null) p.settled.filter { s -> s.by == call.id }.fold(p) { q, s -> ClientNotes.putBack(q, s.note) } else p
         // A page whose chat hasn't been read yet stays marked as such.
         it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), ClientNotes.left(CallNotes.notes(call), it.settled), call.id), stale = it.stale || it.notes == null)
     }
@@ -176,11 +176,12 @@ object Clients {
 
     fun settle(context: Context, id: String, note: ClientNote, done: Boolean, by: String? = null) = edit(context, id) { ClientNotes.settle(it, note, done, by) }
 
-    fun seen(context: Context, id: String) {
-        if (find(context, id)?.settled?.any { it.by != null && !it.seen } == true) edit(context, id) { p -> p.copy(settled = p.settled.map { it.copy(seen = true) }) }
+    // notes: those a call settled that the page has shown so.
+    fun seen(context: Context, id: String, notes: Set<ClientNote>) {
+        if (notes.isNotEmpty()) edit(context, id) { p -> p.copy(settled = p.settled.map { if (it.note in notes) it.copy(seen = true) else it }) }
     }
 
-    fun putBack(context: Context, id: String, note: ClientNote) = edit(context, id) { p -> p.settled.lastOrNull { it.note == note }?.let { ClientNotes.putBack(p, it) } ?: p }
+    fun putBack(context: Context, id: String, note: ClientNote) = edit(context, id) { ClientNotes.putBack(it, note) }
 
     // The page goes first: a chat, a call or an answer that comes in while the rest goes looks for it, and finds nowhere to be kept.
     fun delete(context: Context, id: String) {

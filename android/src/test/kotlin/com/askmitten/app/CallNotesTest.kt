@@ -124,5 +124,9 @@ class CallNotesTest {
         assertEquals(emptyList<ClientNote>(), ClientNotes.left(listOf(note.copy(what = "ring them")), p.settled))
         assertEquals("c", p.settled.single().by)
         assertEquals(client(listOf(note)), ClientNotes.putBack(p, p.settled.single()))
+        val two = listOf("call tomorrow", "ring about the keys").map { ClientNote(NoteKind.OWE, it, it, ChatLine(1, true, "call tomorrow and ring about the keys")) }
+        val both = two.fold(client(two)) { q, n -> ClientNotes.settle(q, n, done = true, by = "c") }
+        assertEquals(emptyList<ClientNote>() to 2, both.notes to both.settled.size)
+        assertEquals(two.toSet() to 0, both.settled.fold(both) { q, s -> ClientNotes.putBack(q, s.note) }.let { it.notes.orEmpty().toSet() to it.settled.size })
     }
 }

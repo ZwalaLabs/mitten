@@ -196,6 +196,8 @@ object ClientNotes {
         return p.copy(notes = p.notes?.let { open(it, settled) }, settled = settled)
     }
 
+    fun putBack(p: Client, note: ClientNote) = p.settled.lastOrNull { it.note == note }?.let { putBack(p, it) } ?: p
+
     fun putBack(p: Client, s: Settled): Client {
         if (s !in p.settled) return p
         val settled = (p.settled - s).map { if (same(it.note, s.note)) it.copy(beside = it.beside + s.note.quote) else it }

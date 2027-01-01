@@ -93,7 +93,8 @@ private fun openWhatsApp(app: MittenActivity, id: String): View? {
 class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app, openWhatsApp(app, id)) {
     // What was marked done on this visit, or by a call since the last one, and whether it still is: those rows stay until the page is left.
     private val touched = LinkedHashMap<ClientNote, Boolean>()
-    private var kept = emptySet<ClientNote>()
+    // Those a call marked done, as shown here.
+    private val kept = HashSet<ClientNote>()
     private var items = emptyList<Item>()
     private var opened: ClientNote? = null
     private val calls = ClientCalls(app, id)
@@ -103,7 +104,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
     init {
         view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {}
-            override fun onViewDetachedFromWindow(v: View) = Clients.seen(c, id)
+            override fun onViewDetachedFromWindow(v: View) = Clients.seen(c, id, kept)
         })
     }
 
@@ -117,8 +118,10 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         val reading = mapOf<String?, Any>(null to (ClientNotes.turn(id) to p.unread)) + theirs.associate { it.id to listOf(it.answer, it.me, it.both) }
         touched.keys.removeAll { reading[it.call] != read[it.call] }
         read = reading
-        kept = p.settled.filter { it.by != null && !it.seen }.mapTo(HashSet()) { it.note }
-        kept.forEach { touched.putIfAbsent(it, true) }
+        p.settled.filter { it.by != null && !it.seen }.forEach {
+            touched.putIfAbsent(it.note, true)
+            kept += it.note
+        }
         val waits = theirs.any(CallNotes::waits)
         val now = p.pending + p.followUp + touched.keys
         val notes = (items.map { it.note }.filter { it in now } + now).distinct().sortedByDescending { it.line.at }
@@ -228,6 +231,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         private fun mark() {
             val done = touched[note] != true
             touched[note] = done
+            kept -= note
             if (done) Clients.settle(c, id, note, done = true) else Clients.putBack(c, id, note)
             redraw()
         }
