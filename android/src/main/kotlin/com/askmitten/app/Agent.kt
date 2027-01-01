@@ -30,6 +30,7 @@ object Agent {
     private const val ID_ASK = 2
     private const val ID_RESULT = 3
     private const val REOPEN_CODE = 7
+    private const val REPLY_CODE = 8
     private const val ID_ANSWER_BASE = 8000
     private const val RISE_CHECK_MS = 1500L
     private const val HOLD_MS = 3 * 60_000L
@@ -1667,7 +1668,7 @@ object Agent {
         else if (answered) answer(ctx, runId, heading, if (retry) again else null, listOfNotNull(back) + hush, back?.second)
         else post(
             ctx, ID_RESULT, CHANNEL_RUN, heading, result, ongoing = false,
-            actions = retryAction(ctx, if (retry) again else null, ID_RESULT) + listOfNotNull(back) + hush, tap = back?.second, autoCancel = true,
+            actions = retryAction(ctx, if (retry) again else null, ID_RESULT) + listOfNotNull(back ?: if (outcome == RunOutcome.STOPPED) null else reply(ctx)) + hush, tap = back?.second, autoCancel = true,
             clients = about.toSet(),
         )
         if (keep) origin?.let { o ->
@@ -1849,6 +1850,10 @@ object Agent {
     private fun retryAction(ctx: Context, r: Retry?, nid: Int): List<Pair<String, PendingIntent>> =
         if (r == null) emptyList()
         else listOf("Try again" to PendingIntent.getActivity(ctx, 70_000 + nid, AskActivity.retry(ctx, r, nid), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT))
+
+    private fun reply(ctx: Context) = "Reply" to PendingIntent.getActivity(
+        ctx, REPLY_CODE, AskActivity.open(ctx, AskActivity.OPEN_TYPE).putExtra(AskActivity.EXTRA_RESULT, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     private fun answerId(id: Int) = ID_ANSWER_BASE + id % 1000
 

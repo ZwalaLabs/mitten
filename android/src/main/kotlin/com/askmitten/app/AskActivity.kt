@@ -611,7 +611,7 @@ class AskActivity : Activity() {
                 talkMic = round(R.drawable.ic_mic, "talk", Look.accent, Look.face, Size.input) { if (!settling()) listen() }
                 addView(talkMic,
                     FrameLayout.LayoutParams(dp(Size.input), dp(Size.input), Gravity.CENTER))
-                addView(round(R.drawable.ic_keyboard, "type instead") { if (!settling()) { type(null); render() } },
+                addView(round(R.drawable.ic_keyboard, "type instead") { if (!settling()) { type(null, reply = true); render() } },
                     FrameLayout.LayoutParams(dp(Size.round), dp(Size.round), Gravity.END or Gravity.CENTER_VERTICAL))
             }, lp(MATCH_PARENT, dp(Size.input)) { topMargin = dp(Space.s16) })
         }
@@ -684,7 +684,7 @@ class AskActivity : Activity() {
         if (i?.getStringExtra(EXTRA_APP) != MittenActivity.KEY) return
         when (i.getStringExtra(EXTRA_OPEN)) {
             OPEN_LISTEN -> if (!Agent.running && awake()) autoListen()
-            OPEN_TYPE -> type(null)
+            OPEN_TYPE -> type(null, reply = i.getBooleanExtra(EXTRA_RESULT, false))
             OPEN_FILL -> type(i.getStringExtra(EXTRA_TEXT))
             OPEN_SHARED -> attach(i.getStringExtra(EXTRA_TEXT).orEmpty())
             OPEN_FAILED -> if (!Agent.running) {
@@ -694,10 +694,10 @@ class AskActivity : Activity() {
         }
     }
 
-    private fun type(fill: String?) {
+    private fun type(fill: String?, reply: Boolean = false) {
         if (Agent.running) return
         typed = true
-        showResult = false
+        showResult = reply && showResult
         oops = false
         trouble = null
         fill?.let {
@@ -988,8 +988,9 @@ class AskActivity : Activity() {
             stopBtn.relabel("stop reading")
         }
         head.eye.isClickable = Agent.waiting
-        // The question in large text, and the field over a small phone's keyboard, need his room more than he does.
-        val brief = cramped && !approveVisible
+        val replying = typed && state == "result"
+        // The question in large text, the field over a small phone's keyboard, and the answer being replied to need his room more than he does.
+        val brief = (cramped || replying) && !approveVisible
         val asking = approveVisible || memoVisible
         // Over a small phone's keyboard the quote and the field are all that fit, and all the user needs while typing.
         val bare = brief && shared != null && state == "idle"
@@ -998,7 +999,7 @@ class AskActivity : Activity() {
         source.visibility = if (low && (large() || Agent.picking)) View.GONE else View.VISIBLE
         sourceIcon.visibility = source.visibility
         head.eye.visibility = if (brief || large() && (asking || low) || low && (asking || goOnVisible || shared != null)) View.GONE else View.VISIBLE
-        head.line.visibility = if ((brief || shared != null) && state == "idle" || low && asking && !judging && !answering && held == null) View.GONE else View.VISIBLE
+        head.line.visibility = if ((brief || shared != null) && state == "idle" || replying || low && asking && !judging && !answering && held == null) View.GONE else View.VISIBLE
         // On a phone held sideways it would push the question itself off the sheet.
         head.title.visibility = if (low && approveVisible) View.GONE else View.VISIBLE
         head.title.lead = !brief
@@ -1073,7 +1074,7 @@ class AskActivity : Activity() {
         // Empty, its margin would still push everything under it down.
         answers.visibility = askCard.visibility
         resultBox.visibility = if (resultVisible) View.VISIBLE else View.GONE
-        fix.visibility = if (fixVisible) View.VISIBLE else View.GONE
+        fix.visibility = if (fixVisible && !replying) View.VISIBLE else View.GONE
         // Mid-question the only useful controls are yes and no. Mid-run only stop shows, unless steps are shown: then the field
         // stays under stop, so more words can go to the built-in engine's run; Termux's can't take them.
         val inputOk = !(listening || approveVisible || memoVisible || running && (!Agent.inApp || !dev && !typingInRun))
