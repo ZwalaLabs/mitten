@@ -309,6 +309,7 @@ class AskActivity : Activity() {
         Agent.sheet = Agent.Sheet(userOpened = Agent.running, close = closer)
         listenForTests()
         if (!Agent.running) Endpoint.warm(this)
+        NewVersion.check(this)
         recover()
         // Opened during the user's step, it says the step again for someone who can't read it.
         if (Agent.running && Agent.turn != null) Agent.sayTurn(this)
@@ -958,8 +959,8 @@ class AskActivity : Activity() {
                 chipList = if (stopped && mine) listOf(Chip("start over") { asked?.let { if (start(it)) submittedNow(it.display, voice = false, added = false) } }) else emptyList()
                 val again = if (failed) Agent.logId?.let { Agent.retryFor(it) } else null
                 if (again != null) {
-                    fix.relabel("try again")
-                    fixGo = { start(again) }
+                    fix.relabel(again.label)
+                    fixGo = { if (again.tooOld) runCatching { startActivity(NewVersion.page()) }.onSuccess { finish() } else start(again) }
                     fixVisible = true
                 }
                 // The screen handed back is under the sheet, or in an app the user has since left.
@@ -2023,7 +2024,7 @@ class AskActivity : Activity() {
         fun look(ctx: Context): Intent = Intent(ctx, AskActivity::class.java)
 
         // The task goes in the intent, so Try again works even after this app was restarted; the nonce keeps other apps from starting a task this way.
-        fun retry(ctx: Context, r: Agent.Retry, notification: Int = -1): Intent = Intent(ctx, AskActivity::class.java)
+        fun retry(ctx: Context, r: Agent.Retry, notification: Int = -1): Intent = if (r.tooOld) NewVersion.page() else Intent(ctx, AskActivity::class.java)
             .putExtra(EXTRA_RETRY, Prefs.retryNonce(ctx)).putExtra(EXTRA_PROMPT, r.prompt).putExtra(EXTRA_TEXT, r.display)
             .putExtra(EXTRA_ORIGIN, r.origin).putExtra(EXTRA_TRUSTED, r.interactive).putExtra(EXTRA_SOURCE, r.source?.name).putExtra(EXTRA_DRAFT_ONLY, r.draftOnly?.toString()).putExtra(EXTRA_NOTIFICATION, notification)
     }
