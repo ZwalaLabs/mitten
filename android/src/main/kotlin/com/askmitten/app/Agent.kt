@@ -947,10 +947,11 @@ object Agent {
     var sawThirdParty = false
         private set
 
-    fun readThirdParty(notifs: Boolean = false) {
+    // messages is false for what may be read aloud beside a dark phone all the same: the web's words and the user's own calendar.
+    fun readThirdParty(messages: Boolean = true) {
         if (!running) return
         sawThirdParty = true
-        if (notifs) readNotifs = true
+        if (messages) readMessages = true
     }
 
     // The user said no to, or didn't answer, a question in this run; its ending is then their choice, not a failure.
@@ -1098,13 +1099,13 @@ object Agent {
     @Volatile
     var locked = false
         private set
-    private var readNotifs = false
+    private var readMessages = false
     private var cpu: android.os.PowerManager.WakeLock? = null
     // Past the 16 minutes a run gets on its own, and its answer read out.
     private const val LOCKED_MS = 20 * 60_000L
 
-    // Nobody may be near when a rule wakes the phone; a task saved to be read aloud was set for when it should be heard. Messages wait for the unlock.
-    private fun unheard() = locked && readNotifs || woken && (source == RunSource.RULE || !aloud)
+    // Nobody may be near a phone that was dark or locked, so a rule's answer and one from messages wait; any other task saved to be read aloud is heard.
+    private fun unheard() = (locked || woken) && (readMessages || source == RunSource.RULE || !aloud)
 
     // When a rule or schedule last woke the screen to start, by origin; a run that starts soon after it is "woken".
     private val wokeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1440,7 +1441,7 @@ object Agent {
         this.interactive = interactive
         this.watched = watched
         this.locked = locked
-        readNotifs = false
+        readMessages = false
         if (locked) {
             val l = cpu ?: ctx.getSystemService(android.os.PowerManager::class.java).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:locked")
                 .apply { setReferenceCounted(false) }.also { cpu = it }
