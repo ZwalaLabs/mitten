@@ -712,7 +712,8 @@ class MittenService : AccessibilityService() {
             if (event.packageName?.toString() != packageName && !Agent.running && !Agent.injectedWithin(OWN_TAP_MS)) Agent.present(this)
             return
         }
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        // A closing app reports its lists going away up to 1.5 s late, when the next app is already in front.
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED != 0) return
         val pkg = event.packageName?.toString()
         if (Gate.offLimits(pkg) == Gate.TERMUX_OFF) leaveTermux()
         if (pkg != null && pkg != packageName && pkg != SYSTEM_UI && pkg != keyboard()) {
