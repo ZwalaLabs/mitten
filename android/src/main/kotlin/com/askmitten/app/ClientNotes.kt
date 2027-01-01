@@ -18,12 +18,14 @@ enum class NoteKind { OWE, WAIT, WANTS, BUDGET, PRICE, OPEN }
 data class ClientNote(val kind: NoteKind, val what: String, val quote: String, val line: ChatLine, val call: String? = null)
 
 // A pending item the user marked done or removed. beside: the quotes of the items from the same message that stayed open.
-data class Settled(val note: ClientNote, val done: Boolean, val beside: List<String>)
+// by: the call that settled it, when that wasn't the user. seen: the user has had the chance to undo that.
+data class Settled(val note: ClientNote, val done: Boolean, val beside: List<String>, val by: String? = null, val seen: Boolean = false)
 
 // What is pending with a client, read out of their chat by one model call.
 object ClientNotes {
     // At 300, a 328-message chat lost its opening lines, where the client said what they wanted and their budget.
     const val RECENT = 600
+    private const val CALLS = 3
     private const val MAX_TEXT = 1000
     private const val MAX_PENDING = 8
     private const val MAX_TITLE = 80
@@ -101,6 +103,9 @@ object ClientNotes {
                 Log.i("mitten", "sample filled without the model: ${it.javaClass.simpleName}")
                 read(ctx.assets.open(SAMPLE).use { s -> s.reader().readText() }, recent)!!
             }
+            // A chat can come after the call that kept a promise in it. What was on the page then has been asked about already, and the user may have put it back.
+            val new = left(made.getOrNull().orEmpty(), p?.settled.orEmpty()).filter { n -> p?.notes.orEmpty().none { same(it, n) } }
+            val kept = Calls.list(ctx).filter { it.client == id && it.answer != null }.sortedByDescending { it.began }.take(CALLS).flatMap { c -> CallNotes.kept(ctx, new, c).map { it to c.id } }
             Clients.keep(ctx, id, made.getOrNull()) {
                 if (turns[id] != turn) return@keep false
                 made.exceptionOrNull()?.let {
@@ -110,6 +115,7 @@ object ClientNotes {
                 working -= id
                 true
             }
+            if (turns[id] == turn) kept.forEach { (n, call) -> Clients.settle(ctx, id, n, done = true, call) }
         }
     }
 
@@ -183,10 +189,10 @@ object ClientNotes {
 
     private fun open(notes: List<ClientNote>, settled: List<Settled>) = notes.filterNot { n -> pending(n) && settled.any { covers(it, n) } }
 
-    fun settle(p: Client, note: ClientNote, done: Boolean): Client {
+    fun settle(p: Client, note: ClientNote, done: Boolean, by: String? = null): Client {
         if (p.settled.any { covers(it, note) }) return p
         val beside = p.notes.orEmpty().filter { pending(it) && same(it, note) && if (it.quote == note.quote) it.what != note.what else !within(it.quote, note.quote) && !within(note.quote, it.quote) }.map { it.quote }
-        val settled = p.settled + Settled(note, done, beside)
+        val settled = p.settled + Settled(note, done, beside, by)
         return p.copy(notes = p.notes?.let { open(it, settled) }, settled = settled)
     }
 
@@ -224,7 +230,7 @@ object ClientNotes {
     private fun same(a: ChatLine, b: ChatLine) = a.at == b.at && a.mine == b.mine &&
         (a.text == b.text || a.mark == ChatMark.MEDIA && b.mark == ChatMark.MEDIA && (a.text.endsWith("\n" + b.text) || b.text.endsWith("\n" + a.text)))
 
-    private fun pending(n: ClientNote) = n.kind == NoteKind.OWE || n.kind == NoteKind.WAIT || n.kind == NoteKind.OPEN
+    fun pending(n: ClientNote) = n.kind == NoteKind.OWE || n.kind == NoteKind.WAIT || n.kind == NoteKind.OPEN
 
     private data class Row(val n: Int, val word: String, val what: String, val quote: String, val by: String)
 
@@ -251,7 +257,7 @@ object ClientNotes {
     }
 
     // One word is in too many messages to show that this is the right one.
-    private fun clear(quote: String) =
+    fun clear(quote: String) =
         quote.split(' ').count { w -> w.any(Char::isLetterOrDigit) } >= 2 || quote.count { it.isLetterOrDigit() && !spaced(it) } >= 2
 
     private fun bare(s: String) = s.filter(Char::isLetterOrDigit)
@@ -262,7 +268,7 @@ object ClientNotes {
     }.joinToString("").split(' ').filterTo(HashSet()) { it.isNotEmpty() }
 
     // Whole words and numbers only: neither "5,000" nor "305" is in "305,000".
-    private fun holds(text: String, quote: String): Boolean {
+    fun holds(text: String, quote: String): Boolean {
         var at = text.indexOf(quote, ignoreCase = true)
         while (at >= 0) {
             if (!splits(text, at) && !splits(text, at + quote.length)) return true
@@ -288,5 +294,5 @@ object ClientNotes {
     private val QUOTES = setOf('"' to '"', '\'' to '\'', '«' to '»')
 
     // Phones type curly quotes and the model sometimes answers with straight ones.
-    private fun flat(s: String) = s.replace('’', '\'').replace('‘', '\'').replace('“', '"').replace('”', '"').replace("…", "...").split(' ', '\n', '\t', '\r', '\u00a0', '\u202f').filter { it.isNotEmpty() }.joinToString(" ")
+    fun flat(s: String) = s.replace('’', '\'').replace('‘', '\'').replace('“', '"').replace('”', '"').replace("…", "...").split(' ', '\n', '\t', '\r', '\u00a0', '\u202f').filter { it.isNotEmpty() }.joinToString(" ")
 }

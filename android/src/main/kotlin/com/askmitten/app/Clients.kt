@@ -164,7 +164,9 @@ object Clients {
     }
 
     // Puts a call's items on its client's page, in place of those it gave before.
-    fun hear(ctx: Context, call: Call) = edit(ctx, call.client) {
+    fun hear(ctx: Context, call: Call) = edit(ctx, call.client) { p ->
+        // A call that turned out to be someone else's kept no promise here.
+        val it = if (call.answer == null) p.settled.filter { s -> s.by == call.id }.fold(p, ClientNotes::putBack) else p
         // A page whose chat hasn't been read yet stays marked as such.
         it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), ClientNotes.left(CallNotes.notes(call), it.settled), call.id), stale = it.stale || it.notes == null)
     }
@@ -172,7 +174,11 @@ object Clients {
     // What was settled holds the words of its call.
     fun forget(ctx: Context, call: String) = list(ctx).forEach { p -> if (p.settled.any { it.note.call == call }) edit(ctx, p.id) { it.copy(settled = it.settled.filter { s -> s.note.call != call }) } }
 
-    fun settle(context: Context, id: String, note: ClientNote, done: Boolean) = edit(context, id) { ClientNotes.settle(it, note, done) }
+    fun settle(context: Context, id: String, note: ClientNote, done: Boolean, by: String? = null) = edit(context, id) { ClientNotes.settle(it, note, done, by) }
+
+    fun seen(context: Context, id: String) {
+        if (find(context, id)?.settled?.any { it.by != null && !it.seen } == true) edit(context, id) { p -> p.copy(settled = p.settled.map { it.copy(seen = true) }) }
+    }
 
     fun putBack(context: Context, id: String, note: ClientNote) = edit(context, id) { p -> p.settled.lastOrNull { it.note == note }?.let { ClientNotes.putBack(p, it) } ?: p }
 
@@ -400,7 +406,7 @@ object Clients {
         put("stale", c.stale)
         put("shared", c.shared)
         if (c.sample) put("sample", true)
-        put("settled", JSONArray(c.settled.map { json(it.note).put("done", it.done).put("beside", JSONArray(it.beside)) }))
+        put("settled", JSONArray(c.settled.map { json(it.note).put("done", it.done).put("beside", JSONArray(it.beside)).put("by", it.by).put("seen", it.seen) }))
     }
 
     private fun client(o: JSONObject) = Client(
@@ -408,7 +414,7 @@ object Clients {
         if (o.has("theirs")) o.getLong("theirs") else null,
         o.optJSONArray("notes")?.let { a -> (0 until a.length()).map { note(a.getJSONObject(it)) } },
         o.optBoolean("stale"),
-        o.optJSONArray("settled")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { s -> Settled(note(s), s.getBoolean("done"), s.getJSONArray("beside").let { b -> (0 until b.length()).map(b::getString) }) } }.orEmpty(),
+        o.optJSONArray("settled")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { s -> Settled(note(s), s.getBoolean("done"), s.getJSONArray("beside").let { b -> (0 until b.length()).map(b::getString) }, s.optString("by").ifEmpty { null }, s.optBoolean("seen")) } }.orEmpty(),
         o.optLong("shared"), o.optBoolean("sample"),
     )
 

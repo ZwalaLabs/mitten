@@ -100,4 +100,29 @@ class CallNotesTest {
         val many = (1..12).map { ClientNote(NoteKind.OWE, "item $it", "item number $it", ChatLine(it.toLong(), true, "item number $it"), if (it > 6) "c" else null) }
         assertEquals(many.drop(1), ClientNotes.settle(client(many), many[0], done = true).notes)
     }
+
+    @Test
+    fun aPromiseToCallIsDoneOnlyByWordsFromTheCall() {
+        val open = listOf("call tomorrow", "call the bank").mapIndexed { i, w -> ClientNote(NoteKind.OWE, w, w, ChatLine(i.toLong(), true, w)) }
+        fun kept(said: String) = CallNotes.kept(said, open, call(null)).map { it.what }
+        assertEquals(listOf("call tomorrow"), kept("1 | the seller phones the client | nothing | kept | send you the floor plan\n2 | the seller phones the bank | a loan | open | none"))
+        listOf(
+            "1 | the seller phones the client | nothing | kept | send you the contract",
+            "1 | the seller phones the client | nothing | kept | flat",
+            "1 | the seller phones the client | nothing | kept | none",
+            "1 | the seller phones the client | nothing | kept",
+            "1 | the seller phones the client | nothing | open | send you the floor plan",
+            "3 | the seller phones the client | nothing | kept | send you the floor plan",
+            "none",
+        ).forEach { assertEquals(it, emptyList<String>(), kept(it)) }
+    }
+
+    @Test
+    fun aPromiseACallKeptComesBackWithUndoAndStaysAwayWithout() {
+        val note = ClientNote(NoteKind.OWE, "call tomorrow", "I'll call you", ChatLine(1, true, "I'll call you"))
+        val p = ClientNotes.settle(client(listOf(note)), note, done = true, by = "c")
+        assertEquals(emptyList<ClientNote>(), ClientNotes.left(listOf(note.copy(what = "ring them")), p.settled))
+        assertEquals("c", p.settled.single().by)
+        assertEquals(client(listOf(note)), ClientNotes.putBack(p, p.settled.single()))
+    }
 }
