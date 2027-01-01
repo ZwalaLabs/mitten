@@ -72,7 +72,7 @@ object ClientNotes {
 
         Last, a line for each time the two agreed on that is still to come after the last message, at most 4:
         number | agreed | what they meet for or bring then | yes | changed by | day | time | quote
-        10 | agreed | see the workshop | 9 | none | Saturday | 11:00 | Saturday at eleven works
+        10 | agreed | see the workshop | 9 | none | Thursday | 15:45 | Thursday quarter to four suits me
         number: the message that names the day, and the time if one does both. yes: the other one's message that asked for this time or said yes to it. With none, as after "I'll check", write no line. changed by: a later message that moves it or calls it off, or none.
         day, as that message says it, in English and digits: today, tomorrow, in 3 days, Saturday, Saturday next week, 14 Jan or the 14th. time: like 16:30, or none.
         To pay, send or tell something by a day is only promised, and stays open. To come or bring something then is both, a line for each.
@@ -200,8 +200,9 @@ object ClientNotes {
             val (n, word, what, quote) = r
             if (what.isEmpty() || quote.isEmpty()) return@mapNotNull null
             val clear = clear(quote)
-            // The model sometimes gives a question's number with the words of its answer. Words that only one message holds say which it is, and one before it would turn the sides.
-            val i = (n - 1).takeIf { holds(texts.getOrElse(it) { "" }, quote) } ?: texts.indices.singleOrNull { clear && holds(texts[it], quote) }?.takeIf { it >= n } ?: return@mapNotNull null
+            // Asked for agreed times too, the model gave 7 promises in 1,170 lines the number of the message before. Words that only one later message holds say which it is.
+            // Any other line is left out: a question moved like that would change sides.
+            val i = (n - 1).takeIf { holds(texts.getOrElse(it) { "" }, quote) } ?: texts.indices.singleOrNull { clear && holds(texts[it], quote) }?.takeIf { word == "promised" && it >= n && n > 0 } ?: return@mapNotNull null
             val l = lines[i]
             val kind = kind(word, l.mine) ?: return@mapNotNull null
             // A figure nobody wrote never reaches the page: the client's own words take the title's place.
@@ -219,26 +220,33 @@ object ClientNotes {
     }
 
     // The day as the prompt has it written. said: when the message was. first: when either of the two first spoke of it, which a weekday counts from,
-    // as a yes can come on the very day. Null when it is written any other way, since what has no day would never leave the page.
+    // as a yes can come on the very day. Null when it is written any other way or its parts disagree: no day is better than a wrong one.
     fun day(s: String, said: LocalDate, first: LocalDate): LocalDate? {
-        val words = s.lowercase(Locale.ROOT).split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
-        val numbers = words.mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
-        fun <T : Enum<T>> named(all: List<T>) = words.firstNotNullOfOrNull { w -> all.firstOrNull { w.length > 2 && it.name.startsWith(w.take(3), ignoreCase = true) } }
-        val month = named(Month.entries)
+        val words = (s.lowercase(Locale.ROOT).split(Regex("[^a-z0-9]+")) - setOf("", "the", "of", "on", "this", "morning", "afternoon", "evening")).toMutableList()
+        fun <T> take(read: (String) -> T?): T? = words.firstNotNullOfOrNull { w -> read(w)?.also { words -= w } }
+        fun <T : Enum<T>> named(all: List<T>) = take { w -> all.firstOrNull { w.length > 2 && it.name.startsWith(w, ignoreCase = true) } }
         val weekday = named(DayOfWeek.entries)
-        return when {
-            month != null && numbers.isNotEmpty() -> runCatching { MonthDay.of(month, numbers[0]) }.getOrNull()?.let { d -> (-1..1).map { d.atYear(said.year + it) }.first { it > said.minusMonths(2) } }
-            "today" in words -> said
-            "tomorrow" in words -> said.plusDays(if ("after" in words) 2 else 1)
-            weekday != null && "week" in words -> first.with(TemporalAdjusters.next(DayOfWeek.MONDAY)).with(TemporalAdjusters.nextOrSame(weekday))
-            weekday != null -> first.with(TemporalAdjusters.next(weekday))
-            words.firstOrNull() == "in" && numbers.isNotEmpty() -> said.plusDays(numbers[0] * if (words.last().startsWith("week")) 7L else 1L)
-            numbers.isNotEmpty() -> (0..2L).map { said.plusMonths(it) }.firstNotNullOfOrNull { m -> runCatching { m.withDayOfMonth(numbers[0]) }.getOrNull()?.takeIf { it >= said } }
+        val month = named(Month.entries)
+        val number = take { Regex("(\\d{1,2})(?:st|nd|rd|th)?").matchEntire(it)?.groupValues?.get(1)?.toInt() }
+        return when (words.joinToString(" ")) {
+            "today" -> said
+            "tomorrow" -> said.plusDays(1)
+            "day after tomorrow" -> said.plusDays(2)
+            "in day", "in days" -> return number?.takeIf { weekday == null && month == null }?.let { said.plusDays(it.toLong()) }
+            "in week", "in weeks" -> return number?.takeIf { weekday == null && month == null }?.let { said.plusWeeks(it.toLong()) }
+            "next week" -> weekday?.let { first.with(TemporalAdjusters.next(DayOfWeek.MONDAY)).with(TemporalAdjusters.nextOrSame(it)) }
+            "" -> when {
+                number == null -> weekday?.let { first.with(TemporalAdjusters.next(it)) }
+                month != null -> runCatching { MonthDay.of(month, number) }.getOrNull()?.let { d -> (-1..1).map { d.atYear(said.year + it) }.first { it > said.minusMonths(2) } }
+                else -> (0..2L).map { said.plusMonths(it) }.firstNotNullOfOrNull { m -> runCatching { m.withDayOfMonth(number) }.getOrNull()?.takeIf { it >= said } }
+            }
             else -> null
-        }
+        }?.takeIf { (weekday ?: it.dayOfWeek) == it.dayOfWeek && (month ?: it.month) == it.month && (number ?: it.dayOfMonth) == it.dayOfMonth }
     }
 
-    private fun time(s: String) = Regex("(\\d{1,2})[:.](\\d{2})").find(s)?.destructured?.let { (h, m) -> runCatching { LocalTime.of(h.toInt(), m.toInt()) }.getOrNull() }
+    private fun time(s: String) = Regex("(\\d{1,2})[:.](\\d{2})(?: ?([ap])\\.?m)?", RegexOption.IGNORE_CASE).find(s)?.destructured?.let { (h, m, half) ->
+        runCatching { LocalTime.of(if (half.isEmpty()) h.toInt() else h.toInt() % 12 + if (half.equals("p", ignoreCase = true)) 12 else 0, m.toInt()) }.getOrNull()
+    }
 
     // What the page shows of a reading: nothing the user settled, and not too much of a chat. A call is read only once, so what is left out of it would never show.
     fun left(notes: List<ClientNote>, settled: List<Settled>): List<ClientNote> {

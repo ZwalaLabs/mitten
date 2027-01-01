@@ -72,12 +72,14 @@ class ClientNotesTest {
     }
 
     @Test
-    fun wordsOfALaterMessageAloneSayWhichOneItIs() {
+    fun wordsOfALaterMessageAloneSayWhichPromiseItIs() {
         val chat = listOf("Which door is it?", "I'll ask the owner about the door", "Bring the keys, please", "I will", "I'll ask the owner about the roof").mapIndexed { i, t -> ChatLine(i.toLong(), i % 2 == 1, t) }
         fun at(n: Int, quote: String) = ClientNotes.read("$n | promised | ask the owner | none | none | open | $quote", chat)?.map { it.kind to it.line.at.toInt() + 1 }
         assertEquals(listOf(NoteKind.OWE to 2), at(1, "the owner about the door"))
         assertNull(at(1, "I'll ask the owner"))
         assertNull(at(4, "Bring the keys"))
+        assertNull(at(0, "the owner about the door"))
+        assertNull(ClientNotes.read("1 | asked | which door it is | none | none | open | the owner about the door", chat))
     }
 
     private val monday = LocalDate.of(2026, 12, 21)
@@ -91,6 +93,7 @@ class ClientNotesTest {
         val saturday = LocalDate.of(2026, 12, 26)
         assertEquals(listOf(saturday to LocalTime.of(11, 0)), agreed("2 | agreed | see the flat | 1 | none | Saturday | 11:00 | Saturday at eleven works"))
         assertEquals(listOf(saturday to null), agreed("1 | agreed | see the flat | 2 | none | Saturday | none | see it on Saturday"))
+        assertEquals(listOf(saturday to LocalTime.of(16, 30)), agreed("2 | agreed | see the flat | 1 | none | Saturday | 4:30 pm | Saturday at eleven works"))
         listOf(
             "4 | agreed | have lunch | none | none | Sunday | none | lunch on Sunday",
             "4 | agreed | have lunch | 3 | none | Sunday | none | lunch on Sunday",
@@ -107,10 +110,11 @@ class ClientNotesTest {
         assertEquals(listOf("2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"), listOf("today", "tomorrow", "day after tomorrow", "in 3 days").map { day(it) })
         assertEquals(listOf("2026-12-26", "2026-12-28", "2027-01-02", "2026-12-28"), listOf("Saturday", "Monday", "Saturday next week", "Monday next week").map { day(it) })
         assertEquals(listOf("2027-01-14", "2026-12-24", "2027-01-14", "2026-12-28"), listOf("14 Jan", "Thursday 24 Dec", "the 14th", "28th").map { day(it) })
+        assertEquals(listOf("2027-01-02", "2026-12-22", "2027-01-04", "2026-12-26"), listOf("Saturday the 2nd", "tomorrow, Tuesday", "in 2 weeks", "Saturday morning").map { day(it) })
         // Said yes to on the Saturday itself, and one that had passed when it was written.
         assertEquals("2026-12-26", day("Saturday", LocalDate.of(2026, 12, 26), monday))
         assertEquals("2026-12-30", day("30 Dec", LocalDate.of(2027, 1, 2)))
-        listOf("none", "", "soon", "31 Feb", "after Eid").forEach { assertNull(it, day(it)) }
+        listOf("none", "", "soon", "31 Feb", "after Eid", "next month", "the 5th of next month", "in 1 month", "Saturday the 5th", "Saturday or Sunday", "Saturday 3 weeks").forEach { assertNull(it, day(it)) }
     }
 
     private fun viewing(call: String?, at: LocalDateTime) =

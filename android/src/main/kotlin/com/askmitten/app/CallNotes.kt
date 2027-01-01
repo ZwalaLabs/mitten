@@ -99,7 +99,8 @@ object CallNotes {
 
     // Nothing until it is known who is who, as every item takes a side; when one voice is both people, none does.
     fun notes(call: Call): List<ClientNote> {
-        fun read(me: Set<Int>) = call.answer?.let { ClientNotes.read(it, lines(call, me)) }.orEmpty().map { it.copy(call = call.id) }
+        // A call that doesn't say when it was doesn't say which day its "tomorrow" is.
+        fun read(me: Set<Int>) = call.answer?.let { ClientNotes.read(it, lines(call, me)) }.orEmpty().filter { it.day == null || call.at != null }.map { it.copy(call = call.id) }
         if (!call.both) return call.me?.let(::read).orEmpty()
         // What was wanted or can be paid only the client says, and only the seller names a price.
         return read(emptySet()).map { if (it.kind == NoteKind.OWE || it.kind == NoteKind.WAIT) it.copy(kind = NoteKind.OPEN) else it } +
