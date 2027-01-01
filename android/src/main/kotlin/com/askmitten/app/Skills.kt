@@ -163,8 +163,12 @@ object Skills {
     fun card(ctx: Context, key: String): String {
         val k = key.trim()
         if (k.equals(BASICS, ignoreCase = true)) return basics(ctx).card()
-        return on(ctx).firstOrNull { (s, _) -> s.name.equals(k, ignoreCase = true) || s.packages.any { it.equals(k, ignoreCase = true) } }?.first?.card() ?: NOT_ON
+        return find(ctx, k)?.first?.card() ?: NOT_ON
     }
+
+    fun appOf(ctx: Context, key: String): String? = find(ctx, key.trim())?.second
+
+    private fun find(ctx: Context, k: String) = on(ctx).firstOrNull { (s, _) -> s.name.equals(k, ignoreCase = true) || s.packages.any { it.equals(k, ignoreCase = true) } }
 
     // The cards a run starts with, which saves it a turn: those for the apps the user's words name, in the order named.
     fun upFront(ctx: Context, task: String, on: List<Pair<Skill, String>> = on(ctx)): List<Skill> =

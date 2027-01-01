@@ -326,8 +326,8 @@ object Endpoint {
     // One short request outside a run, for a rule's condition check: true for yes, false for no. It goes where runs go,
     // with the same token, so it counts against this install's daily allowance like any model turn.
     // owned: made for the run going on, which pays for it and whose Stop closes it; a rule's condition check belongs to none.
-    fun yes(ctx: Context, prompt: List<String>, source: RunSource = RunSource.RULE, what: String = "rule check", owned: Boolean = true): Boolean {
-        val word = said(ctx, prompt, source = source, what = what, owned = owned).trim().lowercase()
+    fun yes(ctx: Context, prompt: List<String>, source: RunSource = RunSource.RULE, what: String = "rule check", deadlineMs: Int? = null, owned: Boolean = true): Boolean {
+        val word = said(ctx, prompt, source = source, what = what, deadlineMs = deadlineMs, owned = owned).trim().lowercase()
         return when {
             word.startsWith("yes") -> true
             word.startsWith("no") -> false

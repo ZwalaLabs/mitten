@@ -60,7 +60,8 @@ object Permissions {
         Agent.note(line)
         Agent.sayAside(ctx, line)
         val a = try {
-            ctx.startActivity(Intent(ctx, PermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            // Mitten killed while its question was out of sight leaves it in this task, and without CLEAR_TASK Android only brings that one back.
+            ctx.startActivity(Intent(ctx, PermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
             val until = SystemClock.elapsedRealtime() + WAIT_MS
             var got: Answer? = null
             while (got == null) {
@@ -77,7 +78,8 @@ object Permissions {
             Answer.NOT_SHOWN
         } finally {
             wait = null
-            shown?.get()?.let { act -> Handler(Looper.getMainLooper()).post { act.finish() } }
+            // Android's question sits over this screen in the same task and would outlive a plain finish().
+            shown?.get()?.let { act -> Handler(Looper.getMainLooper()).post { act.finishAndRemoveTask() } }
         }
         Log.i("mitten", "asked for $permission: $a")
         Analytics.approval("permission", a.name.lowercase(), 0)
@@ -104,7 +106,7 @@ class PermissionActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val (p, line) = Permissions.current() ?: return finish()
+        val (p, line) = Permissions.current() ?: return finishAndRemoveTask()
         permission = p
         Permissions.opened(this)
         Look.use(this)

@@ -113,24 +113,29 @@ object Rules {
     fun invalid(ctx: Context, app: String, match: String, task: String, from: String): String? {
         if (app.isBlank() || task.isBlank()) return "error: a rule needs an app (or \"any\") and a task"
         val pkg = resolve(ctx, app.trim())?.second ?: return "error: no single app matches \"$app\"; run `phone apps`"
+        if (Gate.isPrivate(pkg)) return Gate.PRIVATE
         if (pkg == "*" && match.isBlank() && from.isBlank()) return "error: a rule for any app needs words or --from to match"
         if (from.isNotBlank() && Names.tokens(from).isEmpty()) return "error: --from needs a name, such as --from \"Dave\""
         return null
     }
 
-    @Synchronized
     fun add(ctx: Context, app: String, match: String, task: String, from: String = "", cond: String = "", say: Boolean = false, sends: Boolean? = null, cancels: String = "", said: String? = null): String {
         invalid(ctx, app, match, task, from)?.let { return it }
         val (label, pkg) = resolve(ctx, app.trim())!!
-        val saved = load(ctx)
-        // Never reused, so an id the agent listed earlier in a run can't come to mean a rule saved since.
-        val id = maxOf(saved.maxOfOrNull { it.id } ?: 0, Prefs.lastRuleId(ctx)) + 1
-        Prefs.setLastRuleId(ctx, id)
-        save(ctx, saved + Rule(label, pkg, match.trim(), task.trim(), from = from.trim(), cond = cond.trim(), say = say, id = id, sends = sends, cancels = cancels, said = said))
+        // Only the save holds the lock: promise may ask the model, and every notification waits on this lock.
+        val id = synchronized(this) {
+            val saved = load(ctx)
+            // Never reused, so an id the agent listed earlier in a run can't come to mean a rule saved since.
+            val next = maxOf(saved.maxOfOrNull { it.id } ?: 0, Prefs.lastRuleId(ctx)) + 1
+            Prefs.setLastRuleId(ctx, next)
+            save(ctx, saved + Rule(label, pkg, match.trim(), task.trim(), from = from.trim(), cond = cond.trim(), say = say, id = next, sends = sends, cancels = cancels, said = said))
+            next
+        }
         Analytics.capture("saved_task_created", "kind" to "rule", "from" to "agent", "say" to say, "has_sender" to from.isNotBlank(), "has_condition" to cond.isNotBlank())
         val runs = if (cancels.isNotEmpty()) "the first time it matches, its task starts and it deletes itself and one-time task $cancels"
             else if (Prefs.askFirst(ctx)) "each time it matches, the user slides to run its task" else "each time it matches, its task starts by itself"
-        return "saved rule r$id; $runs\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
+        val but = if (pkg == "*" && Gate.privateApps.isNotEmpty()) ", but never for an app on the user's own list of apps you stay out of; tell them so" else ""
+        return "saved rule r$id; $runs$but\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
     }
 
     private val CALLS = Regex(
@@ -154,18 +159,31 @@ object Rules {
 
     // "Its task starts by itself" read as "without your approval" once (evals sales-04), but a run nobody started still asks
     // before paying and before ordering (a routine only until the user says yes to its order once), and leaves each call to the
-    // user, so saving a rule, routine or one-time task hands the reply the truth to repeat. Only a hint: "tell me to call the
-    // dentist" mentions a call without making one, and only the model can tell.
+    // user, so saving a rule, routine or one-time task hands the reply the truth to repeat. Only a hint: "tell me to pay the
+    // dentist" mentions a payment without making one, and only the model can tell.
     fun promise(ctx: Context, task: String, routine: Boolean = false): String {
         val ask = Prefs.askFirst(ctx)
         return listOfNotNull(
-            if (CALLS.containsMatchIn(task)) "calls someone" to "I won't call by myself: I'll send you a notification, and a call starts only from your press" else null,
+            if (CALLS.containsMatchIn(task) && calls(ctx, task) != false) "calls someone" to "I won't call by myself: I'll send you a notification, and a call starts only from your press" else null,
             if (PAYS.containsMatchIn(task)) "pays or sends money" to "I'll ask you before paying; card, UPI and wallet payments are yours to finish" else null,
             // A delete nobody can answer ends the run, and Try again asks the user then.
             if (DELETES.containsMatchIn(task)) "deletes something" to (if (ask) "I'll check with you before deleting" else if (routine) "I'll ask you the first time it deletes; after your yes, later runs delete the same kind of thing without asking" else "I'll check with you before deleting a chat, anything that can't be restored or several things") else null,
             if (ORDERS.containsMatchIn(task)) "orders or buys something" to (if (ask || !routine) "I'll ask you before ordering" else "I'll ask you the first time it orders; after your yes, I'll order there again cash on delivery without asking") else null,
         ).joinToString("") { (does, line) -> "if this task itself $does, your reply must say: $line.\n" }
     }
+
+    // Told "if this task itself calls someone", the model put the line in its reply for a task that only mentions a call (8 of 20
+    // saves), so a cheap model call reads the task first. Null when it couldn't answer in time; the time is short because the saved notice and its Undo wait for it.
+    private fun calls(ctx: Context, task: String): Boolean? = if (!Prefs.inApp(ctx)) null else runCatching {
+        Endpoint.yes(ctx, listOf(
+            "You read a task that a phone assistant will run by itself later. Answer with one word, yes or no.\n" +
+                "Say yes only if doing the task places a call to someone. Reminding the user to call, writing a message about a call, or " +
+                "reading out who called or which calls were missed is no. Examples:\n" +
+                "phone the pharmacy and ask for my order: yes\nllama a Lucía por WhatsApp: yes\n" +
+                "tell me to ring the dentist: no\ntext Mei that I'm on a call until 3: no\nread out today's missed calls: no",
+            "Task: $task\n\nYes or no?",
+        ), RunSource.USER, "saved call check", deadlineMs = 5_000)
+    }.getOrNull()
 
     // A saved rule the new one repeats, so adding it warns first.
     @Synchronized
@@ -176,12 +194,13 @@ object Rules {
     }
 
     // Update from the repeat warning: the new task, and turned back on, since the user just asked for it to run.
-    @Synchronized
     fun retask(ctx: Context, r: Rule, task: String, say: Boolean, said: String? = r.said): String {
         if (task.isBlank()) return "error: a rule needs a task"
-        val i = indexOf(ctx, r)
-        if (i < 0) return "error: that rule is gone already\n" + SavedTasks.list(ctx)
-        save(ctx, load(ctx).mapIndexed { j, it -> if (j == i) it.copy(task = task.trim(), paused = false, say = say, said = said) else it })
+        synchronized(this) {
+            val i = indexOf(ctx, r)
+            if (i < 0) return "error: that rule is gone already\n" + SavedTasks.list(ctx)
+            save(ctx, load(ctx).mapIndexed { j, it -> if (j == i) it.copy(task = task.trim(), paused = false, say = say, said = said) else it })
+        }
         if (r.paused) Agent.cancel(ctx, pausedId(r))
         // The notice's Undo finds the rule by its task, so it only stops working when that changes.
         if (task.trim() != r.task) Agent.cancel(ctx, savedId(r))
@@ -225,7 +244,12 @@ object Rules {
 
     private fun pausedId(r: Rule) = ID_PAUSED + (origin(r).hashCode() and 0x3F)
 
-    fun lines(ctx: Context) = load(ctx).map { r -> "r${r.id}. ${describe(r)}: ${r.task}" + (if (r.paused) " (paused)" else "") + Wording.aloud(r.say) }
+    fun lines(ctx: Context) = load(ctx).map { r -> "r${r.id}. ${describe(unnamed(r))}: ${r.task}" + (if (Gate.isPrivate(r.pkg)) RESTING else "") + (if (r.paused) " (paused)" else "") + Wording.aloud(r.say) }
+
+    private const val RESTING = " (resting, as its app is on the user's own list of apps you stay out of)"
+
+    // The server gets a listed app's name only when the user said it. The rest stays: without the sender, the agent said there was no rule about Kenji.
+    fun unnamed(r: Rule) = if (Gate.isPrivate(r.pkg) && !Agent.userWords.contains(r.app, ignoreCase = true)) r.copy(app = "a private app") else r
 
     fun describe(r: Rule) = "when ${r.app}" + (if (r.from.isNotEmpty()) " from \"${r.from}\"" else "") +
         (if (r.match.isNotEmpty()) " says \"${r.match}\"" else "") + (if (r.cond.isNotEmpty()) ", if \"${r.cond}\"" else "")
@@ -363,8 +387,8 @@ object Rules {
                 (if (r.match.isNotEmpty()) "says “${r.match}”" else null),
                 (if (r.cond.isNotEmpty()) "i checked “${r.cond}”" else null),
             ).ifEmpty { listOf("any message from ${r.app}") }.joinToString(" · ")
-            if (r.cond.isEmpty()) return@forEach matched(ctx, r, name, clean(heading), line, raw, by)
-            verdict(ctx, r, name, clean(heading), line, raw, by, now)
+            if (r.cond.isEmpty()) return@forEach matched(ctx, r, pkg, name, clean(heading), line, raw, by)
+            verdict(ctx, r, pkg, name, clean(heading), line, raw, by, now)
         }
     }
 
@@ -375,7 +399,7 @@ object Rules {
     }
     private val asker = Executors.newSingleThreadExecutor()
 
-    private fun verdict(ctx: Context, r: Rule, name: String, title: String, line: String, raw: String, by: String, now: Long) {
+    private fun verdict(ctx: Context, r: Rule, posted: String, name: String, title: String, line: String, raw: String, by: String, now: Long) {
         val o = origin(r)
         val key = r.cond + "\u0000" + line
         // Termux runs use the user's own key through the engine, which has no condition check; sending it to Mitten's server instead would break that promise.
@@ -386,7 +410,7 @@ object Rules {
         }
         fun decide(yes: Boolean?) {
             when (yes) {
-                true -> matched(ctx, r, name, title, line, raw, by)
+                true -> matched(ctx, r, posted, name, title, line, raw, by)
                 false -> skip(o, "didn't match “${r.cond}”", System.currentTimeMillis())
                 null -> skip(o, "couldn't check “${r.cond}”", System.currentTimeMillis())
             }
@@ -403,6 +427,7 @@ object Rules {
         recent.addLast(now)
         val app = ctx.applicationContext
         asker.execute {
+            if (Gate.isPrivate(posted)) return@execute
             val t0 = System.currentTimeMillis()
             val yes = runCatching { Endpoint.yes(app, matcher(r.cond, if (r.pkg == "*") null else name, line), owned = false) }
                 .onFailure { Log.w("mitten", "rule r${r.id} check failed: $it") }.getOrNull()
@@ -428,7 +453,9 @@ object Rules {
             "Does this notification match the condition? Answer yes or no.",
     )
 
-    private fun matched(ctx: Context, r: Rule, name: String, title: String, line: String, raw: String, by: String) {
+    // posted: the app whose notification it is, which can be made private while the condition is being checked.
+    private fun matched(ctx: Context, r: Rule, posted: String, name: String, title: String, line: String, raw: String, by: String) {
+        if (Gate.isPrivate(posted)) return
         val now = System.currentTimeMillis()
         val pkg = r.pkg
         val o = origin(r)
@@ -666,6 +693,22 @@ object Rules {
         val old = pending.filterValues { it.state == State.UNLOCK && now - it.since > UNLOCK_WAIT_MS }.keys
         if (old.isEmpty()) return
         old.toList().forEach { skip(it, "the phone stayed locked", now); drop(ctx, it) }
+    }
+
+    // An app was just made private: a match of its own rules that waits to run goes, and one of an any-app rule that quotes it.
+    @Synchronized
+    fun forget(ctx: Context, pkg: String) {
+        val name = clean(Skills.label(ctx, pkg))
+        answers.clear()
+        for (r in load(ctx)) {
+            val o = origin(r)
+            val quoted = r.pkg == "*" && (seen[o]?.first == name || burst[o]?.lines.orEmpty().any { it.startsWith("$name · ") })
+            if (r.pkg != pkg && !quoted) continue
+            seen.remove(o)
+            held -= o
+            Agent.unqueue(ctx, o)
+            drop(ctx, o)
+        }
     }
 
     private fun drop(ctx: Context, o: String) {
