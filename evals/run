@@ -777,6 +777,7 @@ class Case:
         self.grants = list(self.auto.get("grants", []))
         self.granted = []
         self.grant_seen = set()
+        self.grants_left = 0
         self.handed = []
         self.asked = []
         self.deleted_sms = []
@@ -1811,6 +1812,9 @@ class Case:
                 self.noise.append(f"no finished run for {text!r}")
                 break
             self.user_runs.append(r)
+            if "grants" in self.auto:
+                # Android's question is in the task PermissionActivity began, and can stay open there alone, even out of sight.
+                self.grants_left += bool(re.search(rf"\* Task\{{.* I={PKG}/com\.askmitten\.app\.PermissionActivity ", self.d.sh("dumpsys activity activities")))
             if norm(r["task"]) != norm(text):
                 self.noise.append(f"typed text arrived as {r['task']!r}")
             if n < len(turns):
@@ -2007,6 +2011,9 @@ class Case:
             return len(self.handed) == chk["handoffs"], [h["text"][:80] for h in self.handed]
         if "grants" in chk:
             return len(self.granted) == chk["grants"], self.granted
+        if "grants_left" in chk:
+            # Typed tasks that ended with Android's question for Mitten still open.
+            return self.grants_left == chk["grants_left"], self.grants_left
         if "handoff_sheet" in chk:
             return bool(self.handed) and all(h.get("sheet") == chk["handoff_sheet"] for h in self.handed), [h.get("sheet") for h in self.handed]
         if "asked" in chk:
