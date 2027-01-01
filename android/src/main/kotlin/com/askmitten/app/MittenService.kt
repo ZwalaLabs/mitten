@@ -399,7 +399,7 @@ class MittenService : AccessibilityService() {
         // Changes.prompt names this prefix: the guard treats what follows as an unverified description, not a label.
         private const val LOOKED_PREFIX = "unlabelled, drawn; a screenshot reader's unverified description: "
         private const val LOOK_HIDDEN = "error: not looked at: this screen hides itself from Mitten; leave it to the user"
-        private const val LOOK_PRIVATE = "error: not looked at: an app on the user's own list of apps you stay out of shows, or may show, somewhere on the screen; work from phone screen"
+        private const val LOOK_PRIVATE = "error: not looked at: Mitten can't tell whose all of this screen is, so it takes no picture of it; work from phone screen"
         private const val NOT_TAKEN = "error: not taken: this screen may hold something private, so Mitten doesn't capture it; tell the user to use the phone's own screenshot buttons"
         private const val LEFT_OUT = "(left out here: something that is, or may be, from an app on the user's own list of apps you stay out of. Say so if the task is about it, and never guess what it was)"
         private const val LOOK_COVERED = "error: not looked at: notifications cover the screen; use phone notifs, or phone back and look again"
@@ -2031,8 +2031,8 @@ class MittenService : AccessibilityService() {
         val x = seen.x
         val y = seen.y
         if (x == null || y == null) return "the screenshot shows: $answer"
-        val px = ((x + 0.5) * shot.width / 1000).toInt()
-        val py = ((y + 0.5) * shot.height / 1000).toInt()
+        val px = shot.left + ((x + 0.5) * shot.width / 1000).toInt()
+        val py = shot.top + ((y + 0.5) * shot.height / 1000).toInt()
         // A canvas has no label for the tap guards to read, so a tap at this point is judged by what the screenshot said is there.
         looked = Looked(clip("$LOOKED_PREFIX$answer", 240), px, py, Agent.logId)
         return "the screenshot shows: $answer\nto tap it: phone tapxy $px $py"
@@ -2089,15 +2089,18 @@ class MittenService : AccessibilityService() {
         }
     }
 
-    private class Shot(val jpeg: ByteArray, val width: Int, val height: Int)
+    private class Shot(val jpeg: ByteArray, val width: Int, val height: Int, val left: Int, val top: Int)
 
     // The whole display, downscaled to LOOK_SHORT as a JPEG; windows marked secure (banking, passwords) come back black.
+    // With apps on the user's list only the front app's window: what shows through it from behind isn't among the windows Android lists.
     @android.annotation.TargetApi(Build.VERSION_CODES.R)
     private fun screenshot(retry: Boolean = true): Shot? {
         val done = java.util.concurrent.CountDownLatch(1)
         var shot: Shot? = null
         var tooSoon = false
-        takeScreenshot(android.view.Display.DEFAULT_DISPLAY, { it.run() }, object : TakeScreenshotCallback {
+        val only = if (Build.VERSION.SDK_INT >= 34 && Gate.privateApps.isNotEmpty()) topApp()?.window ?: return null else null
+        val at = Rect().also { only?.getBoundsInScreen(it) }
+        val got = object : TakeScreenshotCallback {
             override fun onSuccess(r: ScreenshotResult) {
                 var hw: android.graphics.Bitmap? = null
                 var full: android.graphics.Bitmap? = null
@@ -2110,7 +2113,7 @@ class MittenService : AccessibilityService() {
                         val small = android.graphics.Bitmap.createScaledBitmap(full, Math.round(full.width * scale), Math.round(full.height * scale), true)
                         val out = java.io.ByteArrayOutputStream()
                         small.compress(android.graphics.Bitmap.CompressFormat.JPEG, LOOK_QUALITY, out)
-                        shot = Shot(out.toByteArray(), full.width, full.height)
+                        shot = Shot(out.toByteArray(), full.width, full.height, at.left, at.top)
                         if (small !== full) small.recycle()
                     }
                 } finally {
@@ -2125,7 +2128,8 @@ class MittenService : AccessibilityService() {
                 tooSoon = code == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
                 done.countDown()
             }
-        })
+        }
+        if (only != null) takeScreenshotOfWindow(only.id, { it.run() }, got) else takeScreenshot(android.view.Display.DEFAULT_DISPLAY, { it.run() }, got)
         done.await(SHOT_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
         if (shot == null && tooSoon && retry) {
             Thread.sleep(SHOT_INTERVAL_MS)
@@ -3651,7 +3655,7 @@ class MittenService : AccessibilityService() {
         for (l in printed) emit(l.n, l.text, sb, sided[l] ?: nodes.lastIndexOf(l.inside).takeIf { it >= 0 }?.let { "in [${it + 1}]" })
         if (nodes.isEmpty()) sb.append(if (lines.isEmpty() && Gate.moneyApp(pkg)) NOTHING_READABLE else "(no readable elements)")
         if (leftOut) sb.append('\n').append(LEFT_OUT)
-        else if (!Gate.moneyApp(pkg) && thin(dm) && Endpoint.canLook(this)) sb.append('\n').append(LOOK_HINT)
+        else if (!Gate.moneyApp(pkg) && thin(dm) && Endpoint.canLook(this) && !privateShows()) sb.append('\n').append(LOOK_HINT)
         if (emptySince?.pkg != pkg) emptySince = null
         // The screen read as the sheet opens hands nothing over: one with a secret or a money app simply isn't carried into the run.
         if (snapping != null && pkg != null && pkg != SYSTEM_UI && (Gate.moneyApp(pkg) || Gate.secretPrompt(prompts(pkg, lines), false) != null)) blockedScreen = UNREAD
