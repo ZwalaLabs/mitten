@@ -170,6 +170,8 @@ class MittenService : AccessibilityService() {
         private const val SETTLE_MS = 700L
         // How long a page gets to react to a tap before the result says the screen reads the same: a second, and the events' own delay.
         private const val REACT_MS = 1_500L
+        // How late the main thread may tell how a gesture ended.
+        private const val GESTURE_LATE_MS = 300L
         private const val MAX_IDLE_TAPS = 20
         private const val UNDER_WAIT_MS = 400L
         // Android holds each kind of event back up to the service's notificationTimeout (100 ms), so quiet means two of those.
@@ -297,9 +299,11 @@ class MittenService : AccessibilityService() {
         private const val SAME_ONCE = "; the screen reads the same as before"
         private const val STILL_THERE = "; it is still on the screen"
         private const val ONCE = ", but it may well have gone through. Don't tap it again, even if nothing changes: "
+        private const val CUT_SHORT = "Android cut the "
         // Android sends the app a cancel in place of the finger's lift, so a click never happens, but an app that acts on the touch itself may have.
-        private const val CUT = "error: not done: Android cut the touch short, as it does when the user touches the screen. Run phone screen before you go on"
-        private const val CUT_ONCE = "error: Android cut the touch short, but it may still have gone through. Don't tap it again: "
+        private const val CUT = "error: not done: ${CUT_SHORT}touch short, as it does when the user touches the screen"
+        private const val CUT_ONCE = "error: ${CUT_SHORT}touch short, but it may still have gone through. Don't tap it again: "
+        private const val CUT_HOLD = "error: ${CUT_SHORT}hold short, but it may still have worked"
         private const val SENT_NOTE_HEAD = "; that sent the message"
         private const val SENT_NOTE_TAIL = ". Don't send it again: read the conversation with phone screen to see it"
         private const val SENT_NOTE = SENT_NOTE_HEAD + SENT_NOTE_TAIL
@@ -3457,8 +3461,9 @@ class MittenService : AccessibilityService() {
         if (!guarded || judged != null && !landsOn(judged, at)) guardAt(at, links = false)?.let { return it }
         else if (at.keyboard && !at.known) keyboardPass(at.node)?.let { return it }
         val out = gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 900, done, "error: long press failed")
-        if (out == done) keepTap()
-        return if (out == CUT) onceOnly()?.let { CUT_ONCE + it } ?: CUT else out
+        // An app's long press fires while the finger is still down, so one cut short may have opened its menu.
+        if (out == done || out == CUT) keepTap()
+        return if (out == CUT) onceOnly()?.let { CUT_ONCE + it } ?: CUT_HOLD else out
     }
 
     // A cold start can take seconds on a stock phone; reading before the app's window is up shows the launcher or nothing.
@@ -3499,6 +3504,12 @@ class MittenService : AccessibilityService() {
         // Ordering from a box also closes the keyboard, and what that shows or hides isn't about the order: the button still there is.
         val button = ordering?.takeIf { keysUp }
         val until = SystemClock.uptimeMillis() + REACT_MS
+        // A touch cut short may still have changed something, and an error prints the screen from before it.
+        val cut = result.substringBefore('\n').takeIf { CUT_SHORT in it }
+        if (cut != null) {
+            settle()
+            return cut + "\n" + finalScreen()
+        }
         val out = then(result)
         if (result.startsWith("error") || SENT_NOTE_HEAD in result || blockedScreen != null || emptySince != null) return out
         // The box losing the cursor says nothing about an order; a cursor in a new box is what a tap on one does.
@@ -5491,13 +5502,19 @@ class MittenService : AccessibilityService() {
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build()
         val cut = java.util.concurrent.atomic.AtomicBoolean()
+        val over = java.util.concurrent.CountDownLatch(1)
         val heard = object : GestureResultCallback() {
-            override fun onCancelled(g: GestureDescription?) = cut.set(true)
+            override fun onCompleted(g: GestureDescription?) = over.countDown()
+            override fun onCancelled(g: GestureDescription?) {
+                cut.set(true)
+                over.countDown()
+            }
         }
         val ok = WorkingTab.aside(android.graphics.RectF().also { path.computeBounds(it, true) }) {
             injected()
             dispatchGesture(g, heard, null).also {
                 Thread.sleep(durationMs + 100)
+                if (it) over.await(GESTURE_LATE_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
                 injected()
             }
         }
