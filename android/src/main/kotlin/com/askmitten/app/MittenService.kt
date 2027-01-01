@@ -1022,8 +1022,15 @@ class MittenService : AccessibilityService() {
         w.type == AccessibilityWindowInfo.TYPE_APPLICATION && (w.root?.let { Gate.shut(it.packageName?.toString()) } ?: unnamed)
     }
 
-    // Nothing can be left out of a picture, so one listed app anywhere on the screen stops it.
-    private fun privateShows() = Gate.privateApps.isNotEmpty() && (privateWindow(true) || windows.any { w -> w.root?.let { r -> raw(r).any { it.isVisibleToUser && apart(it) } } == true })
+    // Nothing can be left out of a picture, so one listed app anywhere on the screen stops it. Android lists no window that is under a dialog or a share list.
+    private fun privateShows(): Boolean {
+        if (Gate.privateApps.isEmpty()) return false
+        val seen = Rect()
+        windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.forEach { seen.union(Rect().also(it::getBoundsInScreen)) }
+        val dm = realMetrics()
+        return seen.width() < dm.widthPixels * 0.9 || seen.height() < dm.heightPixels * 0.8 || shareList(topApp()?.packageName?.toString()) || privateWindow(true) ||
+            windows.any { w -> w.root?.let { r -> raw(r).any { it.isVisibleToUser && apart(it) } } == true }
+    }
 
     private fun AccessibilityNodeInfo.kid(i: Int) = getChild(i)?.takeUnless(::apart)
 
