@@ -3297,7 +3297,7 @@ class MittenService : AccessibilityService() {
             "/longpress" -> reacted(if (p.containsKey("x")) gestureHold(p.int("x"), p.int("y"), "long-pressed") else pick(p) { longPress(it) })
             "/type" -> reacted(if (p.containsKey("sel") || p.containsKey("id")) pick(p) { type(it, p["text"]) } else type(null, p["text"]), typed = p["text"].orEmpty())
             "/swipe" -> swiped(swipe(p["dir"].orEmpty()))
-            "/scroll" -> readOn(scrollTo(p["sel"].orEmpty()) + "\n$shown")
+            "/scroll" -> scrollTo(p["sel"].orEmpty()).let { if (CUT_SHORT in it) then(it) else readOn("$it\n$shown") }
             "/key" -> then(key(p["k"].orEmpty().trim().lowercase()))
             "/open" -> then(openApp(p["app"].orEmpty(), p["fresh"] == "1"))
             "/do" -> batch(steps)
@@ -3504,9 +3504,11 @@ class MittenService : AccessibilityService() {
     }
 
     private fun then(result: String): String {
-        if (result.startsWith("error")) return result
+        // A touch cut short may still have changed something, and an error prints the screen from before it.
+        val cut = result.substringBefore('\n').takeIf { CUT_SHORT in it }
+        if (cut == null && result.startsWith("error")) return result
         settle()
-        return result + "\n" + finalScreen()
+        return (cut ?: result) + "\n" + finalScreen()
     }
 
     // A tap, hold or typing whose screen reads as it did before says so, once the page has had time to react; one that shows a change
@@ -3515,12 +3517,6 @@ class MittenService : AccessibilityService() {
         val before = shown
         val beyond = unprinted
         val until = SystemClock.uptimeMillis() + REACT_MS
-        // A touch cut short may still have changed something, and an error prints the screen from before it.
-        val cut = result.substringBefore('\n').takeIf { CUT_SHORT in it }
-        if (cut != null) {
-            settle()
-            return cut + "\n" + finalScreen()
-        }
         val out = then(result)
         if (result.startsWith("error") || SENT_NOTE_HEAD in result || blockedScreen != null || emptySince != null) return out
         // The box losing the cursor says nothing about an order; a cursor in a new box is what a tap on one does.
