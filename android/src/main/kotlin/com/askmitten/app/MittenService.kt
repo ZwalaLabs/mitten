@@ -155,9 +155,10 @@ class MittenService : AccessibilityService() {
             svc.main.post { svc.startWatch() }
         }
 
-        fun keepAwake(on: Boolean) {
+        // Shown for as long as a run: it hears touches outside Mitten, and keeps the screen on when lit.
+        fun watchRun(on: Boolean, lit: Boolean = false) {
             val svc = instance ?: return
-            android.os.Handler(android.os.Looper.getMainLooper()).post { svc.awake(on) }
+            android.os.Handler(android.os.Looper.getMainLooper()).post { svc.runWindow(on, lit) }
         }
 
         private const val MAX_LABEL = 120
@@ -639,26 +640,39 @@ class MittenService : AccessibilityService() {
         }
     }
 
-    private var awakeView: android.view.View? = null
+    private var runView: android.view.View? = null
 
     private var tab: WorkingTab? = null
 
-    private fun awake(on: Boolean) {
+    private fun runWindow(on: Boolean, lit: Boolean = false) {
         val wm = getSystemService(android.view.WindowManager::class.java)
-        if (on && awakeView == null) {
-            val v = android.view.View(this)
+        runView?.let { runCatching { wm.removeView(it) } }
+        runView = null
+        if (on) {
+            val v = object : android.view.View(this) {
+                override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+                    if (e.actionMasked == android.view.MotionEvent.ACTION_OUTSIDE) touchedOutside(e)
+                    return false
+                }
+            }
             val lp = android.view.WindowManager.LayoutParams(
                 1, 1, android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                    android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                    if (lit) android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0,
                 android.graphics.PixelFormat.TRANSLUCENT,
             )
             lp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
-            if (runCatching { wm.addView(v, lp) }.isSuccess) awakeView = v
-        } else if (!on) {
-            awakeView?.let { runCatching { wm.removeView(it) } }
-            awakeView = null
+            if (runCatching { wm.addView(v, lp) }.isSuccess) runView = v
         }
+    }
+
+    // Gestures made by an accessibility service come from a virtual device, a finger's from the touchscreen. Android hides a touch on
+    // another app, so one with pressure or size was on Mitten's own window. Its place doesn't tell: turned on its side, the screen gives (0, 0) one.
+    private fun touchedOutside(e: android.view.MotionEvent) {
+        val finger = e.device?.isVirtual == false
+        val own = e.pressure != 0f || e.size != 0f
+        android.util.Log.i("mitten", "touch during a run: ${if (finger) "finger" else "not a finger"}, ${if (own) "on Mitten" else "on another app"}, device ${e.deviceId}")
     }
 
     // Pressing power during a scheduled or rule run means "not now": end it rather than act on a dark screen.
@@ -677,7 +691,7 @@ class MittenService : AccessibilityService() {
         watchedSince = System.currentTimeMillis()
         Setup.unlocked(this)
         // The old instance's onDestroy let the screen sleep; a scheduled run still needs it awake.
-        if (Agent.unattended()) awake(true)
+        if (Agent.running) runWindow(true, lit = Agent.unattended())
         registerReceiver(screenOff, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
         registerReceiver(screenOn, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON))
         Agent.reset(this)
@@ -1066,7 +1080,7 @@ class MittenService : AccessibilityService() {
         runCatching { unregisterReceiver(unlocked) }
         runCatching { unregisterReceiver(screenOff) }
         runCatching { unregisterReceiver(screenOn) }
-        awake(false)
+        runWindow(false)
         tab?.end()
         instance = null
         runCatching { server?.close() }
