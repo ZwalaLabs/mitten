@@ -863,7 +863,7 @@ class AskActivity : Activity() {
             running && Agent.turn != null -> {
                 state = "turn"
                 head.eye.mood = PebbleView.Mood.ASKING
-                head.title.say("your turn.")
+                head.title.say(if (Agent.paused) "i paused." else "your turn.")
                 loudLine(true)
                 // Continue sits right under it, so the line is the step alone, in the agent's words.
                 head.line.text = "${Agent.turn}."

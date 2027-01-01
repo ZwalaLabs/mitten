@@ -478,8 +478,13 @@ object AgentLoop {
                 }
                 acted = true
                 val t0 = SystemClock.elapsedRealtime()
+                var touched = false
                 val out = try {
-                    clip(run(r, c))
+                    val did = if (Agent.touched && holds(c)) MittenService.TOUCHED else run(r, c)
+                    touched = MittenService.TOUCHED in did
+                    // A phone do keeps the steps it did; any other command's screen is from before the pause.
+                    val kept = if (did.startsWith(MittenService.TOUCHED)) MittenService.TOUCHED else did
+                    clip(if (touched) kept + "\n" + run(r, PhoneCommand.Call.Route("/turn", listOf("touch" to "1"))) else did)
                 } catch (e: Cancelled) {
                     r.steps += Step(call, t0, SystemClock.elapsedRealtime(), failed = false)
                     throw e
@@ -491,13 +496,14 @@ object AgentLoop {
                 // Recorded before any question below, so a stop or an end there still shows it ran.
                 r.steps += Step(call, t0, t1, out.startsWith("error:"))
                 check(r)
+                if (touched && "\nno answer within" in out) return stop("You touched the screen and didn't tap Continue, so I stopped.", "touched")
                 SCREEN_APP.find(out)?.let { pkg = it.groupValues[1] }
                 if (!reads(c)) unchecked = !confirms(c, out)
                 // A glance stands on the last step, or, when that one failed (an ad's Skip that wasn't there), on a switch or the player read back since.
                 if (c is PhoneCommand.Call.Route && !reads(c) && c.path != "/look" && c.pairs.isNotEmpty()) landed = shows(c, out).also { worked = worked || it }
                 else if (worked && c is PhoneCommand.Call.Route && c.path in SWITCH_READS && !out.startsWith("error:") && !out.startsWith("nothing")) landed = true
                 val sign = when {
-                    out.startsWith(MittenService.TYPING) -> null
+                    touched || out.startsWith(MittenService.TYPING) -> null
                     c is PhoneCommand.Call.Wait || c is PhoneCommand.Call.Route && (c.path == "/wait" || c.path == "/turn" || guides(c)) -> stuck.waited(out)
                     reads(c) -> stuck.read(out)
                     c is PhoneCommand.Call.Route -> {
@@ -529,7 +535,7 @@ object AgentLoop {
                 if (c is PhoneCommand.Call.Route && (c.path == "/ask" && out.trim() != "approved" || no)) refused = true
                 if (!reads(c)) showed = MittenService.tapped(out)
                 // The rest of this reply was planned before the user's own step changed the screen.
-                if (out.startsWith("continue:") && held == null) held = NOT_RUN_TURN
+                if ((touched || out.startsWith("continue:")) && held == null) held = NOT_RUN_TURN
             }
         }
     }
@@ -865,6 +871,9 @@ object AgentLoop {
         if (words.isEmpty()) text else "$text I didn't get to what you added: " + words.joinToString(" ") { "“$it”" } + ". Send it again if you still want it."
 
     fun stopsAfterNo(c: PhoneCommand.Call) = c is PhoneCommand.Call.Route && !reads(c) && c.path != "/wait"
+
+    // What a touch on the screen holds: every step but those that only look, and a hand-off, which waits for the user anyway.
+    private fun holds(c: PhoneCommand.Call) = c is PhoneCommand.Call.Route && stopsAfterNo(c) && !guides(c) && c.path !in setOf("/turn", "/look", "/who", "/search", "/replied")
 
     // Bare `phone media` only says what is playing; with a word it pauses or skips.
     private fun reads(c: PhoneCommand.Call) = c is PhoneCommand.Call.Route && (c.path in READS || c.path in SWITCH_READS && c.pairs.isEmpty())

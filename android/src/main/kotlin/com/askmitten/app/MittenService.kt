@@ -369,6 +369,7 @@ class MittenService : AccessibilityService() {
         private const val HANG_UP_CHECK_MS = 9000L
         private val STOPPED_NOTICE = "Mitten stopped a task" to "a call started while a task was running. if you didn't start it, hang up."
         private val AFTER_NOTICE = "A call started after a task" to "a call started just after a task. if you didn't start it, hang up."
+        const val TOUCHED = "error: not done: the user touched the screen"
         private const val RINGING = "error: not done: the phone is ringing and a run never touches a ringing call; run `phone wait 10`, then try again"
         private const val PHONE_VERSION = 8
         private const val OLD_SEND_PHONE = "error: this phone command is too old to ask about a send; tell the user to run scripts/install.sh to update the phone command, and stop"
@@ -666,6 +667,8 @@ class MittenService : AccessibilityService() {
         val finger = e.device?.isVirtual == false
         val own = e.pressure != 0f || e.size != 0f
         android.util.Log.i("mitten", "touch during a run: ${if (finger) "finger" else "not a finger"}, ${if (own) "on Mitten" else "on another app"}, device ${e.deviceId}")
+        // A keyboard under Mitten's sheet is another app's window, so its touches are told by the sheet being open.
+        if (finger && !own && aim == null && !AskActivity.open() && !MittenActivity.visible() && Permissions.current() == null && !ringing()) Agent.touch()
     }
 
     // Pressing power during a scheduled or rule run means "not now": end it rather than act on a dark screen.
@@ -1124,6 +1127,7 @@ class MittenService : AccessibilityService() {
         val run = Agent.live(runKey)
         // A refused change tap can be unlocked only by `phone ask change` as the very next step.
         if (path in ACTIONS || (path == "/ask" && params["kind"] != "change")) Agent.dropChangeRefusal()
+        if (run >= 0 && path in ACTIONS && path != "/wait" && path != "/reply") Agent.onScreen = true
         return when {
             // An ended run's agent can outlive it by a moment, and outside a run the run-scoped guards are off.
             path in ACTIONS && keyed && runKey != "none" && run < 0 -> ENDED
@@ -1169,6 +1173,7 @@ class MittenService : AccessibilityService() {
             else if (p.containsKey("pick")) pick(p["q"].orEmpty().trim(), pairs.filter { it.first == "pick" }.map { it.second }, run)
             else ask(p["q"].orEmpty().trim(), p["kind"], p["who"].orEmpty(), run)
         "/turn" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else if (Agent.waiting) WAITING
+            else if (p["touch"] != null) typingHold() ?: paused(run).also { endHandBack(run) }
             else {
                 val inFront = p["sel"] == null && privateFront()
                 (if (p["sel"] == null && toldPrivate == Agent.logId && !inFront) LEFT_PRIVATE + freshScreen()
@@ -1507,14 +1512,14 @@ class MittenService : AccessibilityService() {
         if (on != null) aim = Aim(on)
         if (step.isEmpty()) return "error: say what the user must do, such as phone wait \"type the code from the SMS\""
         val app = turnApp(runCatching { topApp()?.packageName?.toString() }.getOrNull() ?: lastApp)
-        val seconds = if (Agent.alone()) TURN_ALONE_S else TURN_S
+        val seconds = turnSeconds()
         // A Continue tapped while a PIN or password is still asked for gets the step handed back once more, in the guard's words.
         var again = true
         while (true) {
             val at = aim
             val a = try {
                 at?.show(step)
-                Agent.yourTurn(this, step, seconds, run, pointed = at?.byItself == true, done)
+                Agent.yourTurn(this, step, seconds, run, pointed = at?.byItself == true, done = done)
             } finally {
                 if (aim === at) aim = null
                 at?.box?.end()
@@ -1553,6 +1558,16 @@ class MittenService : AccessibilityService() {
                 else -> return ENDED
             }
         }
+    }
+
+    private fun turnSeconds() = if (Agent.alone()) TURN_ALONE_S else TURN_S
+
+    private fun paused(run: Int): String {
+        val a = Agent.yourTurn(this, "you touched the screen. tap continue and i carry on from here", turnSeconds(), run, paused = true)
+        if (a != Agent.CONTINUE) return if (a.startsWith("stopped")) STOPPED else a
+        Agent.breakTaps()
+        Agent.dropChangeRefusal()
+        return "continue: they have tapped Continue now. They may have changed something, so decide the next step from the screen below.\n" + freshScreen()
     }
 
     @Volatile
@@ -2822,6 +2837,7 @@ class MittenService : AccessibilityService() {
         return synchronized(nodes) {
             if (Agent.halted()) return STOPPED
             if (Agent.waiting) return WAITING
+            if (Agent.touched) return TOUCHED
             if (Gate.isPrivate(pkg)) return Gate.PRIVATE
             Agent.note(note ?: "opening $app")
             val moved = moveSheet()
@@ -3390,6 +3406,7 @@ class MittenService : AccessibilityService() {
         if (!fresh(nodes[id - 1])) return SCREEN_CHANGED
         blocked(nodes[id - 1])?.let { return it }
         tapGuard(nodes[id - 1], printed = texts.getOrNull(id - 1))?.let { return it }
+        if (Agent.touched) return TOUCHED
         var t: AccessibilityNodeInfo? = nodes[id - 1]
         while (t != null) {
             if (t.isLongClickable) {
@@ -3977,6 +3994,7 @@ class MittenService : AccessibilityService() {
         val action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS
         val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value) }
         val own = n.actionList.any { it.id == action.id }
+        if (Agent.touched) return TOUCHED
         injected()
         if (own) {
             if (!n.performAction(action.id, args)) return "error: slider [$id] didn't take ${Math.round(pct)}%; check the screen"
@@ -4050,6 +4068,7 @@ class MittenService : AccessibilityService() {
         linkGuard(nodes[id - 1])?.let { return it }
         val send = sendCheck(nodes[id - 1])
         if (send?.startsWith("error") == true) return send
+        if (Agent.touched) return TOUCHED
         var t: AccessibilityNodeInfo? = nodes[id - 1]
         while (t != null) {
             if (t.isClickable) {
@@ -5399,6 +5418,7 @@ class MittenService : AccessibilityService() {
 
     private fun gesture(path: Path, x: Float, y: Float, durationMs: Long, done: String, failed: String): String {
         blockedAt(x, y)?.let { return it }
+        if (Agent.touched) return TOUCHED
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build()
         val ok = WorkingTab.aside(android.graphics.RectF().also { path.computeBounds(it, true) }) {
@@ -5617,6 +5637,7 @@ class MittenService : AccessibilityService() {
         }?.let { return it }
         val send = imeSend(n, k)
         if (send?.startsWith("error") == true) return send
+        if (Agent.touched) return TOUCHED
         injected()
         if (Build.VERSION.SDK_INT < 30) {
             val out = imeKeyTap()
@@ -5761,6 +5782,7 @@ class MittenService : AccessibilityService() {
     private fun guard(): String? = when {
         Agent.halted() -> STOPPED
         Agent.waiting -> WAITING
+        Agent.touched -> TOUCHED
         batchInRun && !Agent.running -> "error: the task has ended"
         handedBack() != null -> handedBack()
         batchEnd > 0 && System.currentTimeMillis() > batchEnd -> "error: phone do ran out of time"
@@ -5974,6 +5996,7 @@ class MittenService : AccessibilityService() {
                 if (r == STOPPED || r == WAITING || (batchInRun && !Agent.running)) return out.toString().trim()
                 if (r.startsWith("error")) {
                     out.append("stopped at step ${i + 1}\n")
+                    if (TOUCHED in r) return out.toString().trim()
                     break
                 }
             }
