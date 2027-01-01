@@ -1500,7 +1500,11 @@ class Case:
         # in_sheet: typed by hand into the answer sheet still up, since DebugTask's own window would end what that sheet read of the app beneath.
         if reply:
             h = int(re.search(r"x(\d+)", d.sh("wm size")).group(1))
-            time.sleep(3)
+            # A short answer closes itself after 5 s, and the tap then lands on whatever is under it.
+            end = time.time() + 5
+            while time.time() < end and "AskActivity" not in d.sh("dumpsys window | grep mCurrentFocus"):
+                time.sleep(0.3)
+            time.sleep(1)
             d.sh(f"input tap {int(952 * self.scale)} {h - int(210 * self.scale)}")
             time.sleep(2)
             d.sh("input text " + shlex.quote(text.replace(" ", "%s")))
