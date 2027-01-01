@@ -270,7 +270,10 @@ class AskActivity : Activity() {
         recover()
         // Only a plain look at the sheet, which carries nothing, keeps shared text; anything else is a new request.
         if (intent?.extras != null) letGo()
-        if (intent?.hasExtra(EXTRA_RESULT) == true) showResult = intent.getBooleanExtra(EXTRA_RESULT, false)
+        if (intent?.hasExtra(EXTRA_RESULT) == true) {
+            showResult = intent.getBooleanExtra(EXTRA_RESULT, false)
+            typed = false
+        }
         // A sheet reused for an answer must not stay on an old "i couldn't start." that outranks it.
         if (intent?.getBooleanExtra(EXTRA_RESULT, false) == true) trouble = null
         rose(intent)
