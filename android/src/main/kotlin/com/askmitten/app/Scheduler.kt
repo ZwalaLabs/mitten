@@ -380,7 +380,7 @@ object Scheduler {
         if (old.isEmpty()) return
         old.forEach {
             waiting.remove(it)
-            settle(ctx, it, "Missed", "The phone stayed locked for 30 minutes, so it didn't run.")
+            settle(ctx, it, "Missed", "The phone stayed locked for 30 minutes, so it couldn't finish.")
         }
         save(ctx)
         if (waiting.isEmpty() && counting.isEmpty()) Agent.cancel(ctx, Agent.ID_UNLOCK)

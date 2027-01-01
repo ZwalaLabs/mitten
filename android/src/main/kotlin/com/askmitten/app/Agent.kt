@@ -1587,8 +1587,8 @@ object Agent {
     // seen: the screen already shows the user how it ended (an answer pointed at, their own last tap), so no sheet covers it.
     fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, glance: Boolean = false, seen: Boolean = false) {
         if (!running || id != runId) return
-        // One that couldn't finish on the locked phone may once it is unlocked.
-        if (locked && failed && !stopped) return needsUnlock(ctx, runId, "it couldn't finish without the screen")
+        // One that failed on the locked phone, such as with no connection while it slept, tries again once it is unlocked.
+        if (locked && failed && !stopped) return needsUnlock(ctx, runId)
         // Replies stay in Activity and show as notifications, so a code read this run never comes back in one.
         val kept = heldSends.takeIf { it.isNotEmpty() }?.let { "\n" + Wording.heldBack(it) }.orEmpty()
         heldSends = emptyList()
@@ -1760,18 +1760,20 @@ object Agent {
         main.post { if (!locked) cpu?.takeIf { it.isHeld }?.release() }
     }
 
-    // The run came to something it can't do on the locked phone. It leaves nothing behind, and its task starts afresh after the unlock.
+    // The run came to a command (path) it can't do on the locked phone, or failed there. It leaves nothing behind, and its task starts afresh after the unlock.
     @Synchronized
-    fun needsUnlock(ctx: Context, run: Int, why: String) {
+    fun needsUnlock(ctx: Context, run: Int, path: String? = null) {
         if (!running || !locked || run != runId) return
-        Log.i("mitten", "run $run needs the phone unlocked: $why")
+        if (path != null) {
+            Analytics.reason("needs_unlock")
+            AgentLoop.endingFor(run, "needs_unlock")
+        }
+        Log.i("mitten", "run $run " + (if (path != null) "needs the phone unlocked: $path" else "failed on the locked phone (${AgentLoop.why(run) ?: "it gave up"}); it tries again after the unlock"))
         running = false
         locked = false
         outcome = RunOutcome.STOPPED
         result = ""
-        Analytics.reason("needs_unlock")
         Analytics.runEnded(RunOutcome.DIDNT_FINISH, declined)
-        AgentLoop.endingFor(run, "needs_unlock")
         AgentLoop.ended(run, RunOutcome.DIDNT_FINISH, handedBack = false)
         kill(ctx, run)
         logId?.let { Runs.drop(ctx, it) }

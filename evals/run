@@ -620,7 +620,9 @@ class Fixtures:
                 own = (self.headers.get("X-Mitten-Source") or "user").lower() == "user"
                 plan = fix.plan if own or not fix.unattended else fix.unattended
                 if isinstance(plan, dict):
-                    plan = next((v for k, v in plan.items() if k in json.dumps(body.get("messages"))), [{"text": "no script for this task"}])
+                    # The "Task: …" line that opens the first user message: the brief or a tool's answer may hold another task's words.
+                    task = next((str(m.get("content")) for m in body.get("messages") or [] if m.get("role") == "user"), "").split("\n")[0]
+                    plan = next((v for k, v in plan.items() if k in task), [{"text": "no script for this task"}])
                 first = ((body.get("messages") or [{}])[0].get("content") or "")
                 compaction = not agent and isinstance(first, str) and first.startswith("You compact the history")
                 if compaction:
