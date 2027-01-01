@@ -999,16 +999,27 @@ class MittenService : AccessibilityService() {
         return (if (splitScreen()) first { w, p -> !w.isInPictureInPictureMode && !Gate.shut(p) } else null) ?: first { w, _ -> !w.isInPictureInPictureMode } ?: first { _, p -> !Gate.shut(p) }
     }
 
-    // The names of the listed apps as the home screen shows them, by the list and the phone's language.
-    private var named: Pair<Any, List<Regex>> = Unit to emptyList()
+    // names: the listed apps as the home screen shows them. hosts: whatever draws a screen that several apps share.
+    private class Shared(val of: List<String>, val names: List<Regex>, val hosts: Set<String>)
 
-    private fun names(): List<Regex> {
-        val of = Gate.privateApps.filter(Gate::shut) to resources.configuration.locales
-        if (named.first != of) named = of to of.first.flatMap { appNames(packageManager, it) }.map { Regex("(?<![\\p{L}\\p{N}])${Regex.escape(it.first)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE) }
-        return named.second
+    // Each read asks anew: apps come, go and change their names, and the home app can change.
+    @Volatile
+    private var sharedNow: Shared? = null
+
+    private fun shared(): Shared {
+        val of = Gate.privateApps.filter(Gate::shut)
+        sharedNow?.takeIf { it.of == of }?.let { return it }
+        val names = of.flatMap { appNames(packageManager, it) }.map { Regex("(?<![\\p{L}\\p{N}])${Regex.escape(it.first)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE) }
+        // Recent apps come from the phone maker's home app even when another one is in use. Settings stands in for a home app at a priority below zero.
+        val homes = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0).filter { it.priority >= 0 }.map { it.activityInfo.packageName }
+        return Shared(of, names, SHARE_LISTS + SYSTEM_UI + homes + listOfNotNull(launcher(), chooser())).also { sharedNow = it }
     }
 
     private fun raw(n: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequenceOf(n) + (0 until n.childCount).asSequence().mapNotNull(n::getChild).flatMap(::raw)
+
+    // A row of a share list is named by a text inside it.
+    private fun says(n: AccessibilityNodeInfo): Sequence<String> =
+        ownWords(n).asSequence() + (0 until n.childCount).asSequence().mapNotNull(n::getChild).filterNot { it.isClickable }.flatMap(::says)
 
     private fun ownWords(n: AccessibilityNodeInfo) = listOfNotNull(n.text, n.contentDescription).map { it.toString().replace(Regex("\\s+"), " ").trim() }
 
@@ -1016,18 +1027,18 @@ class MittenService : AccessibilityService() {
     private fun apart(n: AccessibilityNodeInfo): Boolean {
         if (Gate.privateApps.isEmpty()) return false
         val pkg = n.packageName?.toString()
-        return when {
-            Gate.shut(pkg) -> true
-            pkg == SYSTEM_UI -> n.viewIdResourceName?.takeIf(SHADE_CARD::containsMatchIn)?.let { id ->
-                val card = raw(n).flatMap(::ownWords).toSet()
-                if (id.endsWith(PLAYER)) !Media.open(this, card) else !NotifReader.open(card)
-            } == true
-            // Its icons and the cards of recent apps only name the app, and a widget's frame may.
-            pkg == launcher() -> ownWords(n).let { w -> n.isClickable && w.any { s -> names().any { it.containsMatchIn(s) } } ||
-                w.isNotEmpty() && !n.isScrollable && (0 until n.childCount).any { Gate.shut(n.getChild(it)?.packageName?.toString()) } }
-            else -> false
+        if (Gate.shut(pkg)) return true
+        if (pkg !in shared().hosts) return false
+        if (pkg == SYSTEM_UI) n.viewIdResourceName?.takeIf(SHADE_CARD::containsMatchIn)?.let { id ->
+            val card = raw(n).flatMap(::ownWords).toSet()
+            return if (id.endsWith(PLAYER)) !Media.open(this, card) else !NotifReader.open(card)
         }
+        // Its icons, its rows in a share list and the cards of recent apps only name the app, and a widget's frame may.
+        return n.isClickable && says(n).any { s -> shared().names.any { it.containsMatchIn(s) } } ||
+            ownWords(n).isNotEmpty() && !n.isScrollable && (0 until n.childCount).any { Gate.shut(n.getChild(it)?.packageName?.toString()) }
     }
+
+    private fun host(root: AccessibilityNodeInfo) = Gate.privateApps.isNotEmpty() && root.packageName?.toString() in shared().hosts
 
     private fun inPrivate(n: AccessibilityNodeInfo?) = Gate.privateApps.isNotEmpty() && generateSequence(n) { it.parent }.any(::apart)
 
@@ -1043,7 +1054,7 @@ class MittenService : AccessibilityService() {
         windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.forEach { seen.union(Rect().also(it::getBoundsInScreen)) }
         val dm = realMetrics()
         return seen.width() < dm.widthPixels * 0.9 || seen.height() < dm.heightPixels * 0.8 || shareList(topApp()?.packageName?.toString()) || privateWindow(true) ||
-            windows.any { w -> w.root?.let { r -> raw(r).any { it.isVisibleToUser && apart(it) } } == true }
+            leftOut || windows.any { w -> w.root?.takeIf(::host)?.let { r -> raw(r).any { it.isVisibleToUser && apart(it) } } == true }
     }
 
     private fun AccessibilityNodeInfo.kid(i: Int) = getChild(i)?.takeUnless(::apart)
@@ -2352,8 +2363,9 @@ class MittenService : AccessibilityService() {
     }
 
     // A phone maker's own share list is whatever answers ACTION_CHOOSER.
-    private fun shareList(pkg: String?) = pkg != null && (pkg in SHARE_LISTS ||
-        pkg == runCatching { packageManager.resolveActivity(Intent(Intent.ACTION_CHOOSER), 0)?.activityInfo?.packageName }.getOrNull())
+    private fun chooser() = runCatching { packageManager.resolveActivity(Intent(Intent.ACTION_CHOOSER), 0)?.activityInfo?.packageName }.getOrNull()
+
+    private fun shareList(pkg: String?) = pkg != null && (pkg in SHARE_LISTS || pkg == chooser())
 
     // A row says no more than a name, so with another app called the same nothing on the list tells which one is Mitten's.
     private fun namesake(): Boolean {
@@ -3577,6 +3589,7 @@ class MittenService : AccessibilityService() {
         bounds.clear()
         texts.clear()
         blockedScreen = null
+        sharedNow = null
         val pulled = shade()
         if (pulled == null) shadeOpened = false
         if (pulled == null && privateFront()) {
@@ -3622,7 +3635,7 @@ class MittenService : AccessibilityService() {
         older = false
         newer = false
         days.clear()
-        leftOut = pkg != SYSTEM_UI && privateWindow(splitScreen())
+        leftOut = Gate.privateApps.isNotEmpty() && pkg != SYSTEM_UI && privateWindow(splitScreen())
         chatScreen = Gate.messagingApp(pkg, smsApp())
         walk(root, false, lines, ArrayList(), 0)
         bare = lines.isEmpty()
@@ -4627,7 +4640,7 @@ class MittenService : AccessibilityService() {
         } else null
         val root = if (keyboard) w?.root else w?.root ?: rootInActiveWindow
         // The home screen lays a bare pane over its icons, so a listed app's is looked for by its place.
-        val kept = root?.takeIf { Gate.privateApps.isNotEmpty() }?.let { raw(it).firstOrNull { n -> n.isVisibleToUser && run { n.getBoundsInScreen(r); r.contains(x, y) } && apart(n) } }
+        val kept = root?.takeIf(::host)?.let { raw(it).firstOrNull { n -> n.isVisibleToUser && run { n.getBoundsInScreen(r); r.contains(x, y) } && apart(n) } }
         return TapAt(kept ?: root?.let { deepest(it, x, y) }, keyboard, known, under)
     }
 
@@ -4691,7 +4704,7 @@ class MittenService : AccessibilityService() {
         checkedTap = false
         handedBack()?.let { return it }
         if (inPrivate(n)) return Gate.PRIVATE
-        if (n?.viewIdResourceName?.let(PICTURES::containsMatchIn) == true && privateShows()) return NOT_TAKEN
+        if (n?.viewIdResourceName?.let(PICTURES::containsMatchIn) == true && host(n) && privateShows()) return NOT_TAKEN
         return (blindTap(n) ?: testGuard(n, ime) ?: callGuard(n) ?: changeGuard(n, printed, ime, lookTap) ?: orderGuard(n) ?: if (ime) keyboardKey(n) else draftGuard(n))
             .also {
                 // A coordinate tap on nothing still changes the screen, so the taps before it are out of date.
