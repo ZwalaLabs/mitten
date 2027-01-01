@@ -2302,8 +2302,8 @@ object Agent {
     }
 
     // shown is what a lock screen that hides sensitive content may show instead: the title, unless it quotes the task.
-    fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title, tap: PendingIntent? = null, client: String? = null) =
-        post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown, tap = tap, clients = setOfNotNull(client))
+    fun notifyUser(ctx: Context, id: Int, title: String, text: String, actions: List<Pair<String, PendingIntent>>, shown: String = title, tap: PendingIntent? = null, client: String? = null, onSwipe: PendingIntent? = null, quiet: Boolean = false) =
+        post(ctx, id, CHANNEL_ASK, title, text, ongoing = false, actions = actions, shown = shown, tap = tap, clients = setOfNotNull(client), onSwipe = onSwipe, quiet = quiet)
 
     // How a shared chat went: a tap opens the client's page, or the people list when there is none. The lock screen leaves the client's name out.
     fun pageNotice(ctx: Context, client: String?, title: String, text: String) {

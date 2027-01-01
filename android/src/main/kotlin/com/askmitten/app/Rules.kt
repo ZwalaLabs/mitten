@@ -97,6 +97,8 @@ object Rules {
         }
         file(ctx).writeText(a.toString(2))
         cache = rules
+        // The notice about lost screen access names what is saved.
+        main.post { Scheduler.plan(ctx) }
     }
 
     // Rules bind to a package, not a label: any app can call itself "WhatsApp", but it cannot take WhatsApp's package name.
