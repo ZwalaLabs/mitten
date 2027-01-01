@@ -639,7 +639,9 @@ class MittenService : AccessibilityService() {
 
     private fun runWindow(on: Boolean, lit: Boolean = false) {
         val wm = getSystemService(android.view.WindowManager::class.java)
-        if (on && runView == null) {
+        runView?.let { runCatching { wm.removeView(it) } }
+        runView = null
+        if (on) {
             val v = object : android.view.View(this) {
                 override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
                     if (e.actionMasked == android.view.MotionEvent.ACTION_OUTSIDE) touchedOutside(e)
@@ -655,17 +657,14 @@ class MittenService : AccessibilityService() {
             )
             lp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
             if (runCatching { wm.addView(v, lp) }.isSuccess) runView = v
-        } else if (!on) {
-            runView?.let { runCatching { wm.removeView(it) } }
-            runView = null
         }
     }
 
-    // Gestures made by an accessibility service come from a virtual device, a finger's from the touchscreen. Android hides where a touch
-    // on another app landed, so one with a place or pressure was on Mitten's own window.
+    // Gestures made by an accessibility service come from a virtual device, a finger's from the touchscreen. Android hides a touch on
+    // another app, so one with pressure or size was on Mitten's own window. Its place doesn't tell: turned on its side, the screen gives (0, 0) one.
     private fun touchedOutside(e: android.view.MotionEvent) {
         val finger = e.device?.isVirtual == false
-        val own = e.rawX != 0f || e.rawY != 0f || e.pressure != 0f
+        val own = e.pressure != 0f || e.size != 0f
         android.util.Log.i("mitten", "touch during a run: ${if (finger) "finger" else "not a finger"}, ${if (own) "on Mitten" else "on another app"}, device ${e.deviceId}")
     }
 
