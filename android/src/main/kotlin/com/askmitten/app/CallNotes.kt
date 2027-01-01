@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 object CallNotes {
     private const val MAX_TOKENS = 1000
     private const val DEADLINE_MS = 90_000
-    private const val MAX_WORDS = 300
+    private const val MAX_TEXT = 300
 
     private val INTRO = """
         You read a phone call between a seller and one client, written out from a recording, and list what is still open between them.
@@ -81,10 +81,10 @@ object CallNotes {
             // Whether the answer can be used doesn't depend on who is who.
             ClientNotes.read(said, lines(call, emptySet())) ?: error("no usable line in the answer")
             // The user may have moved the call to someone else meanwhile.
-            val kept = kept(ctx, client.notes.orEmpty(), call)
             Calls.change(ctx, id) { if (it.client == client.id) it.copy(answer = said, me = seller(said, it)) else it }?.let {
                 Clients.hear(ctx, it)
-                if (it.client == client.id) kept.forEach { n -> Clients.settle(ctx, client.id, n, done = true, id) }
+                // After what this reading found is kept and told.
+                if (it.client == client.id) CallService.hold(ctx, "Looking for what's pending") { keep(ctx, Clients.find(ctx, client.id)?.notes.orEmpty(), it) }
             }
         }.onFailure {
             Log.w("mitten", "call notes not made: ${it.javaClass.simpleName}", it.takeIf { BuildConfig.DEBUG })
@@ -94,17 +94,22 @@ object CallNotes {
         Clients.changed()
     }
 
-    // The open items that were only waiting for this call. None when it can't be told: a promise taken off wrongly is worse than one that stays.
-    fun kept(ctx: Context, open: List<ClientNote>, call: Call): List<ClientNote> {
-        val before = open.filter { ClientNotes.pending(it) && it.call != call.id && it.line.at < call.began }
-        if (before.isEmpty()) return emptyList()
-        return runCatching {
+    // Marks the open items that were only waiting for this call done. Blocks until the model has answered. None when it can't be told: a promise
+    // taken off wrongly is worse than one that stays. current: false when those items have been read anew.
+    fun keep(ctx: Context, open: List<ClientNote>, call: Call, current: () -> Boolean = { true }) {
+        val before = before(open, call, Calls.list(ctx))
+        if (before.isEmpty() || !current()) return
+        runCatching {
             kept(Endpoint.said(ctx, listOf(KEPT, asked(before, call)), MAX_TOKENS, RunSource.USER, whole = true, what = "promised calls", deadlineMs = DEADLINE_MS, owned = false, traced = false, model = Chat.NOTES_MODEL), before, call)
-        }.getOrElse {
-            Log.w("mitten", "promised calls not looked at: ${it.javaClass.simpleName}", it.takeIf { BuildConfig.DEBUG })
-            emptyList()
-        }
+        }.onSuccess { kept ->
+            // The user may have moved the call to someone else meanwhile.
+            if (current() && Calls.find(ctx, call.id)?.client == call.client) kept.forEach { Clients.settle(ctx, call.client!!, it, done = true, call.id) }
+        }.onFailure { Log.w("mitten", "promised calls not looked at: ${it.javaClass.simpleName}", it.takeIf { BuildConfig.DEBUG }) }
     }
+
+    // What was promised before it. A shared recording may not say when it was, and then neither it nor what was said on it has a place among the rest.
+    fun before(open: List<ClientNote>, call: Call, calls: List<Call>) =
+        open.filter { n -> ClientNotes.pending(n) && n.call != call.id && call.at != null && n.line.at < call.at && (n.call == null || calls.any { it.id == n.call && it.at != null }) }
 
     fun kept(said: String, before: List<ClientNote>, call: Call): List<ClientNote> = said.lines().mapNotNull { l ->
         val p = l.trim(' ', '|').split("|", limit = 5).map { ClientNotes.flat(it) }
@@ -115,7 +120,7 @@ object CallNotes {
     private fun asked(before: List<ClientNote>, call: Call): String {
         val day = DateTimeFormatter.ofPattern("EEE d MMM yyyy HH:mm", Locale.ENGLISH).withZone(ZoneId.systemDefault())
         return before.mapIndexed { i, n ->
-            "${i + 1} | ${day.format(Instant.ofEpochMilli(n.line.at))} | ${if (n.kind == NoteKind.OPEN) "one of them" else if (n.line.mine) "seller" else "client"} | ${n.what} | ${ClientNotes.flat(n.line.text).take(MAX_WORDS)}"
+            "${i + 1} | ${day.format(Instant.ofEpochMilli(n.line.at))} | ${if (n.kind == NoteKind.OPEN) "one of them" else if (n.line.mine) "seller" else "client"} | ${n.what} | ${ClientNotes.flat(n.line.text).take(MAX_TEXT)}"
         }.joinToString("\n") + "\n\nThe call, ${day.format(Instant.ofEpochMilli(call.began))}, ${call.ms / 1000} seconds long:\n" + call.said.joinToString("\n") { "${letter(call, it.speaker)} | ${ClientNotes.flat(it.text)}" }
     }
 

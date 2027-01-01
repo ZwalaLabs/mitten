@@ -103,9 +103,6 @@ object ClientNotes {
                 Log.i("mitten", "sample filled without the model: ${it.javaClass.simpleName}")
                 read(ctx.assets.open(SAMPLE).use { s -> s.reader().readText() }, recent)!!
             }
-            // A chat can come after the call that kept a promise in it. What was on the page then has been asked about already, and the user may have put it back.
-            val new = left(made.getOrNull().orEmpty(), p?.settled.orEmpty()).filter { n -> p?.notes.orEmpty().none { same(it, n) } }
-            val kept = Calls.list(ctx).filter { it.client == id && it.answer != null }.sortedByDescending { it.began }.take(CALLS).flatMap { c -> CallNotes.kept(ctx, new, c).map { it to c.id } }
             Clients.keep(ctx, id, made.getOrNull()) {
                 if (turns[id] != turn) return@keep false
                 made.exceptionOrNull()?.let {
@@ -115,7 +112,9 @@ object ClientNotes {
                 working -= id
                 true
             }
-            if (turns[id] == turn) kept.forEach { (n, call) -> Clients.settle(ctx, id, n, done = true, call) }
+            // A chat can come after the call that kept a promise in it. What was on the page then has been asked about already, and the user may have put it back.
+            val new = left(made.getOrNull().orEmpty(), p?.settled.orEmpty()).filter { n -> p?.notes.orEmpty().none { same(it, n) } }
+            Calls.list(ctx).filter { it.client == id && it.answer != null && it.at != null }.take(CALLS).forEach { CallNotes.keep(ctx, new, it) { turns[id] == turn } }
         }
     }
 

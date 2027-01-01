@@ -118,6 +118,17 @@ class CallNotesTest {
     }
 
     @Test
+    fun aCallKeepsOnlyWhatWasPromisedBeforeIt() {
+        fun note(what: String, at: Long, call: String? = null) = ClientNote(NoteKind.OWE, what, what, ChatLine(at, true, what), call)
+        val timed = call(null).copy(id = "timed", at = 10)
+        val shared = call(null).copy(id = "shared", at = null, added = 90_000)
+        val open = listOf(note("before", 59_999), note("after", 60_000), note("on it", 1, "c"), note("on one before", 11, "timed"), note("on one without a time", 11, "shared"), note("budget", 1).copy(kind = NoteKind.BUDGET))
+        fun before(call: Call) = CallNotes.before(open, call, listOf(call(null), timed, shared)).map { it.what }
+        assertEquals(listOf("before", "on one before"), before(call(null)))
+        assertEquals(emptyList<String>(), before(shared))
+    }
+
+    @Test
     fun aPromiseACallKeptComesBackWithUndoAndStaysAwayWithout() {
         val note = ClientNote(NoteKind.OWE, "call tomorrow", "I'll call you", ChatLine(1, true, "I'll call you"))
         val p = ClientNotes.settle(client(listOf(note)), note, done = true, by = "c")
