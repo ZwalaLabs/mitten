@@ -68,7 +68,7 @@ object Contacts {
 
     private fun latin(s: String) = s.any { it in 'a'..'z' || it in 'A'..'Z' }
 
-    private fun unspaced(s: String) = s.any { Character.UnicodeScript.of(it.code) in UNSPACED }
+    fun unspaced(s: String) = s.any { Character.UnicodeScript.of(it.code) in UNSPACED }
     private val UNSPACED = setOf(
         Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA, Character.UnicodeScript.THAI,
         Character.UnicodeScript.LAO, Character.UnicodeScript.KHMER, Character.UnicodeScript.MYANMAR,

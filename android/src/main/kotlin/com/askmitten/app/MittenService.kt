@@ -5895,15 +5895,17 @@ class MittenService : AccessibilityService() {
         if (want.isEmpty()) return "error: open needs an app name"
         val all = launchable()
         // A launcher label first, then the app's own name, then the one installed app of a card by that name ("WhatsApp" finds
-        // WA Business), then part of a label.
+        // WA Business), then a word of a label.
         val own = appNames(packageManager).groupBy({ it.second }, { it.first.lowercase() })
-        val hits = all.filter { it.label.lowercase() == want || it.pkg.lowercase() == want }
+        val exact = all.filter { it.label.lowercase() == want || it.pkg.lowercase() == want }
             .ifEmpty { all.filter { want in own[it.pkg].orEmpty() } }
             .ifEmpty { Skills.appFor(this, want)?.let { p -> all.filter { it.pkg == p } }.orEmpty() }
-            .ifEmpty { all.filter { want in it.label.lowercase() } }
+        val hits = exact.ifEmpty { all.filter { Labels.startsWord(it.label, want) } }
         if (hits.isEmpty()) return byPackage(app, want)
-        val hit = hits.firstOrNull { Gate.offLimits(it.pkg) == null }
-            ?: return Gate.offLimits(hits[0].pkg) ?: Gate.OFF_LIMITS
+        val free = hits.filter { Gate.offLimits(it.pkg) == null }
+        val hit = free.firstOrNull() ?: return Gate.offLimits(hits[0].pkg) ?: Gate.OFF_LIMITS
+        if (exact.isEmpty() && free.size > 1) return "error: ${free.size} apps match \"$app\": " +
+            free.take(8).joinToString(", ") { "${it.label} (${it.pkg})" } + (if (free.size > 8) " and ${free.size - 8} more in `phone apps`" else "") + "; open the one the user meant by its full name"
         // A name opens that launcher entry: the package's own launch intent opens Phone for "Contacts" on the Oppo.
         val byName = hit.pkg.lowercase() != want
         // During a call its screen opens from its notification; the app's own entry may open its call list instead (Google Phone).
