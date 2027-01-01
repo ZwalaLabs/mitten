@@ -947,8 +947,11 @@ object Agent {
     var sawThirdParty = false
         private set
 
-    fun readThirdParty() {
-        if (running) sawThirdParty = true
+    // messages is false for what may be read aloud beside a dark phone all the same: the web's words and the user's own calendar.
+    fun readThirdParty(messages: Boolean = true) {
+        if (!running) return
+        sawThirdParty = true
+        if (messages) readMessages = true
     }
 
     // The user said no to, or didn't answer, a question in this run; its ending is then their choice, not a failure.
@@ -1092,8 +1095,10 @@ object Agent {
     var woken = false
         private set
 
-    // Nobody may be near when a rule wakes the phone; a task saved to be read aloud was set for when it should be heard.
-    private fun unheard() = woken && (source == RunSource.RULE || !aloud)
+    private var readMessages = false
+
+    // Nobody may be near a phone that was dark, so a rule's answer and one from messages wait; any other task saved to be read aloud is heard.
+    private fun unheard() = woken && (readMessages || source == RunSource.RULE || !aloud)
 
     // When a rule or schedule last woke the screen to start, by origin; a run that starts soon after it is "woken".
     private val wokeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1428,6 +1433,7 @@ object Agent {
         steps = listOf(step)
         this.interactive = interactive
         this.watched = watched
+        readMessages = false
         aloud = readsAloud(ctx, origin)
         val alone = !interactive && !watched && (origin?.startsWith(Rules.ORIGIN) == true || origin?.startsWith(Scheduler.ORIGIN) == true)
         woken = (origin != null && wokeAt.remove(origin)?.let { SystemClock.elapsedRealtime() - it < WOKEN_MS } == true) || (alone && litByUs)
