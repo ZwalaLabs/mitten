@@ -216,7 +216,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
             val done = touched[note] == true
             title.setTextColor(if (done) Look.soft else Look.ink)
             title.paintFlags = if (done) title.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG else title.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
-            line.say(if (!done) source else if (note in kept) "done on your call. tap again to undo." else "done. tap again to undo.")
+            line.say(if (!done) source else if (note in kept) "done on your call. tap to undo." else "done. tap again to undo.")
             said.visibility = if (opened == note && !done) View.VISIBLE else View.GONE
             check.visibility = if (done) View.VISIBLE else View.INVISIBLE
             circle.background = Look.pill(if (done) Look.good else 0, c.dp(Radius.pill(Size.icon)).toFloat(), if (done) 0 else c.dp(Border.strong), Look.soft)
