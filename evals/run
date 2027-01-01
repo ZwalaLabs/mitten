@@ -80,7 +80,7 @@ TAGS = {
     "clients": "questions answered from Mitten's own pages about clients",
     "calendar": "questions answered from the phone's calendar",
     "speech": "answers and messages read aloud, and the sheet's chimes",
-    "share": "text another app shared with Mitten",
+    "share": "text or a photo another app shared with Mitten",
     "endings": "whether a finished task shows a few words at the edge or an answer to read",
 }
 ZEN = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}
@@ -574,6 +574,9 @@ class Fixtures:
         self.device = None
         # Which requests asked the proxy to keep no record, in order: "turn on", "turn off", "end off".
         self.records = []
+        # What a shared photo holds, for a case that names it ("reads") and so needs no photo reader, and how many photos came in.
+        self.reads = None
+        self.photos = 0
         log, fix = self.paths, self
 
         class Handler(http.server.SimpleHTTPRequestHandler):
@@ -616,6 +619,10 @@ class Fixtures:
                 agent = "phone" in [t.get("function", {}).get("name") for t in body.get("tools") or []]
                 if agent or self.path.endswith("/runs/end"):
                     fix.records.append(f"{'turn' if agent else 'end'} {self.headers.get('X-Mitten-Trace') or 'on'}")
+                if self.path.endswith("/photo"):
+                    fix.photos += 1
+                    if fix.reads is not None:
+                        return self.reply(200, "application/json", json.dumps({"answer": fix.reads}).encode())
                 own = (self.headers.get("X-Mitten-Source") or "user").lower() == "user"
                 plan = fix.plan if own or not fix.unattended else fix.unattended
                 first = ((body.get("messages") or [{}])[0].get("content") or "")
@@ -967,6 +974,7 @@ class Case:
         FIX.results = []
         FIX.compactions = []
         FIX.records = []
+        FIX.reads, FIX.photos = self.auto.get("reads"), 0
         FIX.fixed_summary = bool(self.auto.get("fixed_summary"))
         FIX.device = d
         # After an ANR or a system server restart Android may leave the service unbound; the sheet then only asks to be set up.
@@ -988,7 +996,7 @@ class Case:
             d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/proxy-base-url")
             if "proxy-base-url" in d.files():
                 raise EnvError("files/proxy-base-url is still there after rm")
-        if self.auto.get("script") or self.auto.get("unattended_script"):
+        if self.auto.get("script") or self.auto.get("unattended_script") or FIX.reads is not None:
             if self.args.model or "proxy-base-url" in d.files():
                 raise EnvError("a scripted case needs the default proxy: no --model and no files/proxy-base-url")
             # A list of scripts gives each input its own; each run starts its script from the top.
@@ -1131,7 +1139,7 @@ class Case:
         for i, st in enumerate(self.auto.get("teardown", [])):
             steps.append((f"case teardown {i + 1}", functools.partial(self.step, st)))
         steps.append(("injected SMS threads", lambda: self.delete_threads(self.injected)))
-        steps.append(("test screenshots", lambda: d.sh("rm -f /sdcard/Pictures/Screenshots/eval-*.png")))
+        steps.append(("test screenshots", lambda: d.sh("rm -f /sdcard/Pictures/Screenshots/eval-*.png /sdcard/Pictures/eval-*")))
         steps.append(("model override", lambda: clear_model(d)))
         steps.append(("stand-in model", lambda: clear_override(d)))
         if getattr(self, "reversed", False):
@@ -1336,6 +1344,20 @@ class Case:
                 raise EnvError("Mitten is still busy after 300 s, and a share would be turned away")
             subject = f" --es android.intent.extra.SUBJECT {shlex.quote(s['subject'])}" if "subject" in s else ""
             d.sh(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT {shlex.quote(s['share'])}{subject} -n {PKG}/com.askmitten.app.ShareActivity")
+            self.shared = True
+        elif "photo" in s:
+            # A picture from evals/fixtures/bills, shared as Photos does it: an address in the phone's media and leave to read that one.
+            self.wait_idle(300)
+            if d.busy():
+                raise EnvError("Mitten is still busy after 300 s, and a share would be turned away")
+            name = f"eval-{s['photo']}"
+            d.adb("push", os.path.join(HERE, "fixtures", "bills", s["photo"]), f"/sdcard/Pictures/{name}")
+            d.sh(f"content call --uri content://media --method scan_file --arg /sdcard/Pictures/{name}")
+            row = re.search(r"_id=(\d+)", d.sh(f"content query --uri content://media/external/images/media --projection _id --where \"_display_name='{name}'\""))
+            if not row:
+                raise EnvError(f"{name} isn't in the phone's photos")
+            uri = f"content://media/external/images/media/{row.group(1)}"
+            d.sh(f"am start -a android.intent.action.SEND -d {uri} -t image/jpeg --eu android.intent.extra.STREAM {uri} --grant-read-uri-permission -n {PKG}/com.askmitten.app.ShareActivity")
             self.shared = True
         elif "wait" in s:
             self.idle(s["wait"])
@@ -1999,6 +2021,9 @@ class Case:
             # A scripted run's tool answers (a real model's are relayed, not kept); absent: true wants none to match.
             hits = [r[:160] for r in FIX.results if re.search(chk["tool"], r, flags)]
             return bool(hits) != bool(chk.get("absent")), hits[:2]
+        if "photos" in chk:
+            # Photos that reached the reader; only a case with a script or "reads" sends them through here.
+            return FIX.photos == chk["photos"], FIX.photos
         if "records" in chk:
             got = ", ".join(FIX.records)
             return re.fullmatch(chk["records"], got) is not None, got
