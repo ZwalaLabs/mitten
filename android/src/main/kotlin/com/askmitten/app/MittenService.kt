@@ -294,7 +294,9 @@ class MittenService : AccessibilityService() {
         private const val SAME_LOOK = ", then ask phone look whether it worked"
         private const val SAME_AGAIN = "; the screen reads the same again after tapping this. %s, don't tap it again, by coordinates, in phone do " +
             "or after a reload either: finish now and tell the user what it didn't do, unless another page or app can do it"
-        private const val SAME_ONCE = "; the screen reads the same as before, but it may well have gone through. Don't tap it again, even if nothing changes: "
+        private const val SAME_ONCE = "; the screen reads the same as before"
+        private const val STILL_THERE = "; it is still on the screen"
+        private const val ONCE = ", but it may well have gone through. Don't tap it again, even if nothing changes: "
         // Android sends the app a cancel in place of the finger's lift, so a click never happens, but an app that acts on the touch itself may have.
         private const val CUT = "error: not done: Android cut the touch short, as it does when the user touches the screen. Run phone screen before you go on"
         private const val CUT_ONCE = "error: Android cut the touch short, but it may still have gone through. Don't tap it again: "
@@ -481,6 +483,8 @@ class MittenService : AccessibilityService() {
     private var bare = false
     // What the last read saw but doesn't print: the windows, the keyboard's among them, and each element's state, cursor, error and whole text.
     private var unprinted = 0
+    // The keyboard was up at the last read.
+    private var keysUp = false
 
     // Returns once the screen has settled after the action: events quiet for QUIET_MS after one came (OPENED_QUIET_MS once a
     // window came or went, since a new screen fills in by stages), else SETTLE_MS from now.
@@ -3440,7 +3444,7 @@ class MittenService : AccessibilityService() {
         return tapGuard(key, true).also {
             if (it == null && orderTap == null) orderTap = order
             if (it == null && deleteTap == null) deleteTap = delete
-            ordering = ordering || once.first
+            ordering = ordering ?: once.first
             checkedTap = checkedTap || once.second
             acting = on
         }
@@ -3492,15 +3496,17 @@ class MittenService : AccessibilityService() {
     private fun reacted(result: String, typed: String? = null): String {
         val before = shown
         val beyond = unprinted
+        // Ordering from a box also closes the keyboard, and what that shows or hides isn't about the order: the button still there is.
+        val button = ordering?.takeIf { keysUp }
         val until = SystemClock.uptimeMillis() + REACT_MS
         val out = then(result)
         if (result.startsWith("error") || SENT_NOTE_HEAD in result || blockedScreen != null || emptySince != null) return out
         // The box losing the cursor says nothing about an order; a cursor in a new box is what a tap on one does.
         fun reads(s: String) = s.replace(" focused", "")
-        if (reads(shown) != reads(before)) return out
+        if (reads(shown) != reads(before) && button == null) return out
         val once = if (typed == null) onceOnly() else null
         fun same() = blockedScreen == null &&
-            if (once != null) reads(shown) == reads(before) else shown == before && unprinted == beyond
+            if (once != null) reads(shown) == reads(before) || button != null && button in shown else shown == before && unprinted == beyond
         if (!same() || once == null && (thin(realMetrics()) || typed?.let { clip(it.replace(Regex("\\s+"), " ").trim()) in shown } ?: chosen(acting))) return out
         var screen = shown
         while (same() && SystemClock.uptimeMillis() < until && !Agent.halted()) {
@@ -3519,7 +3525,7 @@ class MittenService : AccessibilityService() {
         val tapped = acting?.takeIf { typed == null }?.let { "${Agent.logId} ${it.packageName} ${nowAt(it)} ${tapLabels(it).second}" }
         val again = tapped != null && tapped in idleTaps
         if (tapped != null) idleTaps = (idleTaps + tapped).takeLast(MAX_IDLE_TAPS)
-        if (once != null) return "$result$SAME_ONCE$once\n$screen"
+        if (once != null) return "$result${if (reads(shown) == reads(before)) SAME_ONCE else STILL_THERE}$ONCE$once\n$screen"
         val look = Endpoint.canLook(this) && lookable(null).second == null
         val note = if (again) SAME_AGAIN.format(if (look) "If phone look shows no change either" else "Unless it only changes a colour or a picture") else if (look) SAME + SAME_LOOK else SAME
         return "$result$note\n$screen"
@@ -3539,7 +3545,7 @@ class MittenService : AccessibilityService() {
     private fun onceOnly(sends: Boolean = false): String? {
         val other = acting?.isEditable != true && !chosen(acting)
         return when {
-            ordering || other && Agent.orderApproved() -> "run phone wait 3, then look in the app's orders"
+            ordering != null || other && Agent.orderApproved() -> "run phone wait 3, then look in the app's orders"
             checkedTap || other && Agent.deleteApproved() -> "run phone screen, then look in the list"
             sends || other && acting?.let(::sendControl) == true -> "run phone wait 3, then look in the chat"
             other && Agent.callExpected() -> "run phone wait 3, then look whether the call is on"
@@ -3571,7 +3577,9 @@ class MittenService : AccessibilityService() {
 
     private fun read(): String {
         bare = false
-        unprinted = windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }.map { it.id }.hashCode()
+        val open = windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+        unprinted = open.map { it.id }.hashCode()
+        keysUp = open.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         nodes.clear()
         bounds.clear()
         texts.clear()
@@ -4682,7 +4690,7 @@ class MittenService : AccessibilityService() {
         deleteTap = null
         pendingTap = null
         checkedTap = false
-        ordering = false
+        ordering = null
         acting = n
         handedBack()?.let { return it }
         return (blindTap(n) ?: testGuard(n, ime) ?: callGuard(n) ?: changeGuard(n, printed, ime, lookTap) ?: orderGuard(n) ?: if (ime) keyboardKey(n) else draftGuard(n))
@@ -4699,8 +4707,8 @@ class MittenService : AccessibilityService() {
     @Volatile
     private var checkedTap = false
 
-    // The tap let through is an order or payment step.
-    private var ordering = false
+    // The words of the order or payment step let through, such as "Place order".
+    private var ordering: String? = null
 
     private fun keepTap() {
         pendingTap?.let(Agent::sawTap)
@@ -4872,12 +4880,12 @@ class MittenService : AccessibilityService() {
         val chosen = choices(at, strict = false).filter(Gate::paidBy)
         if (money || Gate.paysByMethod(label) || chosen.isNotEmpty()) return payTurn(at, label, chosen)
         val routine = routineRun()
-        ordering = orderAllowed(label, at)
+        ordering = if (orderAllowed(label, at)) Gate.orderStep(label) ?: label else null
         if (Agent.orderApproved()) {
             if (routine != null && !Prefs.askFirst(this) && Gate.placesOrder(label) && codChosen(at)) orderKeyOf(at)?.let { orderTap = routine to it }
             return null
         }
-        if (ordering) return null
+        if (ordering != null) return null
         Log.i("mitten", "refused an order in ${at.packageName} without a yes" + if (routine != null) " (routine $routine)" else "")
         return NO_ORDER_TAP
     }
