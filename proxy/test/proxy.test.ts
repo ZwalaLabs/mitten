@@ -18,10 +18,13 @@ import {
 import worker, {
 	LOOK_HOSTS,
 	LOOK_MODEL,
+	PHOTO_BRIEF,
+	PHOTO_MODEL,
 	TRANSCRIBE_MODEL,
 	TRANSCRIBE_PER_SECOND,
 	chat,
 	look,
+	photo,
 	search,
 	transcribe,
 	turns,
@@ -478,6 +481,65 @@ it("answers a look at a screenshot with the pinned vision model, and returns its
 	])
 		expect((await see(bad)).status).toBe(400);
 	expect(sent).toHaveLength(2);
+});
+
+it("reads a shared photo whole with the pinned model, says when its text was cut, and lets only dev compare readers", async () => {
+	const t = await token();
+	const charged: number[] = [];
+	const meter: Meter = {
+		allow: async () => ({ ok: true, hold: { id: "h", day: "d" }, started: false }),
+		charge: async (_key, _hold, amount) => {
+			charged.push(amount);
+		},
+	};
+	const logged = vi.spyOn(console, "log");
+	const read = async (body: unknown, build = "prod") => {
+		const waits: Promise<unknown>[] = [];
+		const r = await photo(
+			new Request("https://api.test/v1/photo", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${t}`, "X-Mitten-Version": "0.0.2" },
+				body: JSON.stringify(body),
+			}),
+			{ ...env, BUILD: build } as Cloudflare.Env,
+			{ waitUntil: (p) => waits.push(p) },
+			meter,
+		);
+		await Promise.all(waits);
+		return { status: r.status, json: (await r.json()) as any };
+	};
+	// More than a screenshot may be.
+	const image = "/9j/4AAQSkZJRgABAQAAAQABAAD" + "A".repeat(600 * 1024);
+	// A printed line that looks like a tap point is still part of the letter.
+	reply = "A bill from Energía Valdoria.\nTOTAL A PAGAR 84,37 €\ntap: 12, 30";
+	expect(await read({ image, model: LOOK_MODEL })).toEqual({
+		status: 200,
+		json: { answer: reply },
+	});
+	const body = sent.at(-1)!.body;
+	expect(body.model).toBe(PHOTO_MODEL);
+	expect(body.provider).toMatchObject({ zdr: true, data_collection: "deny" });
+	expect(body.messages).toEqual([
+		{ role: "system", content: PHOTO_BRIEF },
+		{
+			role: "user",
+			content: [{ type: "image_url", image_url: { url: `data:image/jpeg;base64,${image}` } }],
+		},
+	]);
+	expect(charged).toEqual([0.001, 0.001, 0.001]);
+	finish = "length";
+	expect((await read({ image })).json.answer).toBe(
+		`${reply}\n[the photo holds more text than this]`,
+	);
+	for (const model of [LOOK_MODEL, NOTES_MODEL]) {
+		expect((await read({ image, model }, "dev")).json).toMatchObject({ model, cost: 0.001 });
+		expect(sent.at(-1)!.body.model).toBe(model);
+	}
+	for (const bad of [{}, { image: "iVBORw0KGgo" }]) expect((await read(bad)).status).toBe(400);
+	expect((await read({ image: image.repeat(6) })).status).toBe(413);
+	expect(sent).toHaveLength(4);
+	expect(JSON.stringify(logged.mock.calls)).not.toContain("Valdoria");
+	expect(traced).toHaveLength(0);
 });
 
 // An Ogg Opus file of these packets, up to 200 a page. A packet of [0x48] plays 20 ms and one of [0x1b, 2] plays 120.
