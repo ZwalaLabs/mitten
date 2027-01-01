@@ -56,6 +56,8 @@ class MittenActivity : Activity() {
         Runs.warm(this)
         // A force stop drops the alarm, and with screen access off nothing else sets it again.
         Scheduler.fire(this)
+        // Before screen access can be turned on from anywhere else: without this mark, an install that has it counts as set up long ago.
+        Setup.begin(this)
         edgeToEdge()
         host = FrameLayout(this)
         root = FrameLayout(this).apply {

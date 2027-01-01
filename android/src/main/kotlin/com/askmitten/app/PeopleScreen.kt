@@ -19,7 +19,7 @@ private const val BY_HAND = "to add someone, open their chat in WhatsApp. tap â‹
 
 class PeopleScreen(app: MittenActivity) : PageScreen(
     app,
-    if (MittenService.running) app.button("add a client", Btn.QUIET, small = true) { app.startActivity(AskActivity.open(app, AskActivity.OPEN_FILL, "add a client: ")) } else null,
+    app.button("add a client", Btn.QUIET, small = true) { app.startActivity(AskActivity.open(app, AskActivity.OPEN_FILL, "add a client: ")) },
 ) {
     private var drawn: Any? = null
     // Why the chat just shared made no page.
@@ -38,7 +38,8 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
         }
         val all = Clients.list(c)
         val calls = Calls.list(c)
-        val byHand = !MittenService.running
+        val byHand = !Setup.screenOn(c)
+        action?.visibility = if (byHand) View.GONE else View.VISIBLE
         val key = listOf(all, calls, all.map { ClientNotes.working(it.id) }, calls.map { CallNotes.working(it.id) }, LocalDate.now(), reading, refused, byHand)
         if (key == drawn) return
         drawn = key
