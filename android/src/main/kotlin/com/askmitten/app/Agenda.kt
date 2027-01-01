@@ -62,7 +62,7 @@ object Agenda {
 
     // mask: in a run nobody watches, their words get the masking `phone notifs` gives them there.
     // reveal: the user's words, or those of the task they follow ("text that to Mei too"), hold a word like code, so one can be had, bar passwords and any with letters.
-    // at: the start of the event whose code to give, "" for all of that day's, null for a list. A list holds none: with codes in or under it and
+    // at: the start of the event whose code to give, "" for an all-day one, null for a list. A list holds none: with codes in or under it and
     // words to leave them out, "what's on Sunday? i have a code review" told one 4 times in 14.
     fun answer(ctx: Context, from: String, to: String, mask: Boolean, reveal: Boolean = false, at: String? = null, now: Long = System.currentTimeMillis()): String {
         val zone = ZoneId.systemDefault()
@@ -91,8 +91,8 @@ object Agenda {
         val names = shown.filter { it.second }.map { safe(it.first, MAX_PLACE) }.distinct()
         if (names.isEmpty()) return "every calendar on this phone is hidden in its calendar app, so none was read. $NOT_FREE"
         val all = events(ctx, first, last, zone) ?: return "error: this phone's calendar can't be read. $NOT_FREE"
-        val events = if (at.isNullOrEmpty()) all else all.filter { it.starts(zone) == at.padStart(5, '0') }
-        if (events.isEmpty() && all.isNotEmpty()) return "error: nothing starts at $at on ${DAY.format(first)}. phone calendar lists the times; for an all-day event leave the time out"
+        val events = if (at == null) all else all.filter { it.starts(zone) == if (at.isEmpty()) "" else at.padStart(5, '0') }
+        if (events.isEmpty() && all.isNotEmpty()) return "error: nothing ${if (at.isNullOrEmpty()) "lasts all day" else "starts at $at"} on ${DAY.format(first)}. phone calendar lists the times; leave the time out only for an all-day event"
         val lines = events.map { e ->
             val time = e.time(zone)
             "- $time: " + (if (e.title.isBlank()) "busy" else safe(e.title, MAX_TITLE, ", $time")) + (if (e.place.isBlank()) "" else " at ${safe(e.place, MAX_PLACE, ", $time")}") +

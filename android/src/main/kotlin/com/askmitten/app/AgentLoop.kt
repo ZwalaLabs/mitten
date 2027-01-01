@@ -818,7 +818,7 @@ object AgentLoop {
             "\"Set a timer for 3 minutes\" changes nothing: it is one more timer, so leave the old one running.\n" +
             "- It says only the change to a reminder, a routine or a rule saved there: that is yours, not the Clock's. `phone saved` has its id; save it again with the change, then `phone cancel` the old one.\n" +
             "- It is only a name, a time or the like: it is the user's whole answer to what you asked there. Do that last task with it, word for word, and ask nothing more.\n" +
-            (if ("(hidden: " in l.answer) "- \"(hidden: …)\" in your answer stands for a code the user was shown. If the task below needs it (\"text that to Mei too\"), read it again first, " +
+            (if ("(hidden: it's in your calendar" in l.answer) "- \"(hidden: …)\" in your answer stands for a code the user was shown. If the task below needs it (\"text that to Mei too\"), read it again first, " +
                 "one from the calendar with `phone calendar code`: never send the mark, or a text with the code left out.\n" else "") +
             "- Anything else, a thank-you included, has nothing to do with these notes.\n" +
             "Repeat nothing that was done there unless the task below asks.\n\n"

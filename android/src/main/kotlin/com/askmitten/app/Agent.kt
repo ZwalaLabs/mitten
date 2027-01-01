@@ -1593,7 +1593,7 @@ object Agent {
         forgotForRoom = false
         val held = if (draftKept && sends == 0) "\n" + Wording.DRAFT_KEPT else ""
         val text = Memory.maskSeen(said, HashMap(seenCodes)) + held + kept + noted
-        val shown = Memory.maskSeen(said, seenCodes.filterKeys { it !in toldCodes }) + held + kept + noted
+        val shown = if (!interactive) text else Memory.maskSeen(said, seenCodes.filterKeys { it !in toldCodes }) + held + kept + noted
         lastDraft = when {
             // Any other answer shown since the draft's question ends it: "send it" after a rule's "reply to Amara ready" isn't about it.
             source != RunSource.USER || !inApp -> null

@@ -167,7 +167,7 @@ object Memory {
     }
 
     private const val PASSWORDS = "passwords?|pwd|cvvs?|passwort|mot de passe|contraseña|senha|पासवर्ड"
-    private val password = Regex("(?<!\\p{L})(?:$PASSWORDS|pass)(?!\\p{L})", RegexOption.IGNORE_CASE)
+    private val password = Regex("(?<!\\p{L})(?:$PASSWORDS|pass|pw|passphrase|clave|пароль)(?!\\p{L})", RegexOption.IGNORE_CASE)
     private val keyWord = Regex(
         "(?<!\\p{L})(?:$PASSWORDS|codes?|otps?|pins?|passcodes?|verification|verify|" +
             "código|codice|kod|kode|clave|tan|код\\p{L}{0,2}|ओटीपी|कोड)(?!\\p{L})|" +
@@ -204,7 +204,8 @@ object Memory {
     // characters) gives all of them, since bank texts put the amount, merchant and card between the word and the code
     // ("OTP for … Rs. 2500.00 at AMAZON thru State Bank Debit Card 1234 is 482913"); a screen line only those within 80
     // characters of the word. Dates, amounts, card tails, an Indian postcode after "pin code", helplines and numbers after
-    // + stay out. passwords = false leaves out a number that a password's or CVV's word stands before.
+    // + stay out. passwords = false gives only the first number after each code word, as a second may be a password's: "Gate code 4821,
+    // 84213377 is the wifi password".
     fun codesIn(text: String, whole: Boolean = false, passwords: Boolean = true): List<String> = text.lines().flatMap { line ->
         val keys = keyWord.findAll(line).map { it.range }.toList()
         if (keys.isEmpty()) return@flatMap emptyList()
@@ -214,8 +215,10 @@ object Memory {
             skip.none { r.first >= it.first && r.last <= it.last } && !amount(line, r) &&
                 // Card tails are 4 digits and codes usually 6, so "card 482913" is still a code.
                 !(r.last - r.first == 3 && cardTail.containsMatchIn(line.substring(0, r.first))) &&
-                (whole || keys.any { r.first - it.last <= 80 && it.first - r.last <= 80 }) &&
-                ((keys + pass).filter { it.first <= r.first }.maxByOrNull { it.first } ?: keys.first()) !in pass
+                (whole || keys.any { r.first - it.last <= 80 && it.first - r.last <= 80 })
+        }.let { all ->
+            fun word(r: IntRange) = (keys + pass).filter { it.first <= r.first }.maxByOrNull { it.first }
+            if (passwords) all else all.sortedBy { it.first }.distinctBy(::word).filter { r -> word(r).let { it != null && it !in pass } }
         }.map { r -> line.substring(r).filter { it.isDigit() } }.filter { it.length >= 4 }.toList()
     }
 
