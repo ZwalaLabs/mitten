@@ -200,12 +200,14 @@ object Memory {
     // Chinese and Japanese put a code right after a word with no space, which number's letter lookbehind refuses.
     private val cjkNumber = Regex("(?<=[\\u3040-\\u30ff\\u3400-\\u9fff])\\d{4,8}(?!\\d)")
 
+    private val clauseEnd = Regex("[,;،、，；]|\\.\\s")
+
     // The numbers maskCodes would hide on a line with a code word, as bare digits. A notification line (its text capped at 300
     // characters) gives all of them, since bank texts put the amount, merchant and card between the word and the code
     // ("OTP for … Rs. 2500.00 at AMAZON thru State Bank Debit Card 1234 is 482913"); a screen line only those within 80
     // characters of the word. Dates, amounts, card tails, an Indian postcode after "pin code", helplines and numbers after
-    // + stay out. passwords = false gives only the first number after each code word, as a second may be a password's: "Gate code 4821,
-    // 84213377 is the wifi password".
+    // + stay out. passwords = false gives only the first number after each code word and in its clause, as any other may be a
+    // password's: "Gate code 4821, 84213377 is the wifi password".
     fun codesIn(text: String, whole: Boolean = false, passwords: Boolean = true): List<String> = text.lines().flatMap { line ->
         val keys = keyWord.findAll(line).map { it.range }.toList()
         if (keys.isEmpty()) return@flatMap emptyList()
@@ -218,7 +220,9 @@ object Memory {
                 (whole || keys.any { r.first - it.last <= 80 && it.first - r.last <= 80 })
         }.let { all ->
             fun word(r: IntRange) = (keys + pass).filter { it.first <= r.first }.maxByOrNull { it.first }
-            if (passwords) all else all.sortedBy { it.first }.distinctBy(::word).filter { r -> word(r).let { it != null && it !in pass } }
+            if (passwords) all else all.sortedBy { it.first }.distinctBy(::word).filter { r ->
+                word(r).let { it != null && it !in pass && !clauseEnd.containsMatchIn(line.substring(minOf(it.last + 1, r.first), r.first)) }
+            }
         }.map { r -> line.substring(r).filter { it.isDigit() } }.filter { it.length >= 4 }.toList()
     }
 
