@@ -943,8 +943,10 @@ object Agent {
     var sawThirdParty = false
         private set
 
-    fun readThirdParty() {
-        if (running) sawThirdParty = true
+    fun readThirdParty(notifs: Boolean = false) {
+        if (!running) return
+        sawThirdParty = true
+        if (notifs) readNotifs = true
     }
 
     // The user said no to, or didn't answer, a question in this run; its ending is then their choice, not a failure.
@@ -1088,8 +1090,17 @@ object Agent {
     var woken = false
         private set
 
-    // Nobody may be near when a rule wakes the phone; a task saved to be read aloud was set for when it should be heard.
-    private fun unheard() = woken && (source == RunSource.RULE || !aloud)
+    // This run started on a locked phone and leaves it so: it may only look things up (MittenService.LOCKED_OK).
+    @Volatile
+    var locked = false
+        private set
+    private var readNotifs = false
+    private var cpu: android.os.PowerManager.WakeLock? = null
+    // Past the 16 minutes a run gets on its own, and its answer read out.
+    private const val LOCKED_MS = 20 * 60_000L
+
+    // Nobody may be near when a rule wakes the phone; a task saved to be read aloud was set for when it should be heard. Messages wait for the unlock.
+    private fun unheard() = locked && readNotifs || woken && (source == RunSource.RULE || !aloud)
 
     // When a rule or schedule last woke the screen to start, by origin; a run that starts soon after it is "woken".
     private val wokeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1396,7 +1407,7 @@ object Agent {
 
     @Synchronized
     // draftOnly: carried from the run this one retries or from when it was queued; null to read it from the saved task now.
-    fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null, watched: Boolean = interactive, from: RunSource? = null, draftOnly: Boolean? = null): String? {
+    fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null, watched: Boolean = interactive, from: RunSource? = null, draftOnly: Boolean? = null, locked: Boolean = false): String? {
         val ctx = context.applicationContext
         if (running) return "the agent is still working on the last task"
         // Mitten is tapping through its own setup; its end starts what waited.
@@ -1424,6 +1435,13 @@ object Agent {
         steps = listOf(step)
         this.interactive = interactive
         this.watched = watched
+        this.locked = locked
+        readNotifs = false
+        if (locked) {
+            val l = cpu ?: ctx.getSystemService(android.os.PowerManager::class.java).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mitten:locked")
+                .apply { setReferenceCounted(false) }.also { cpu = it }
+            l.acquire(LOCKED_MS)
+        }
         aloud = readsAloud(ctx, origin)
         val alone = !interactive && !watched && (origin?.startsWith(Rules.ORIGIN) == true || origin?.startsWith(Scheduler.ORIGIN) == true)
         woken = (origin != null && wokeAt.remove(origin)?.let { SystemClock.elapsedRealtime() - it < WOKEN_MS } == true) || (alone && litByUs)
@@ -1524,7 +1542,7 @@ object Agent {
         last?.clients?.takeIf { it.isNotEmpty() }?.let { readPages(ctx, it.toList()) }
         val session = java.util.UUID.randomUUID().toString()
         Analytics.runStarted(source, loop, session.takeIf { loop })
-        MittenService.keepAwake(unattended())
+        MittenService.keepAwake(unattended() && !locked)
         MittenService.watchCalls()
         WorkingTab.poke()
         onChange?.invoke()
@@ -1564,6 +1582,8 @@ object Agent {
     // seen: the screen already shows the user how it ended (an answer pointed at, their own last tap), so no sheet covers it.
     fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, glance: Boolean = false, seen: Boolean = false) {
         if (!running || id != runId) return
+        // One that couldn't finish on the locked phone may once it is unlocked.
+        if (locked && failed && !stopped) return needsUnlock(ctx, runId, "it couldn't finish without the screen")
         // Replies stay in Activity and show as notifications, so a code read this run never comes back in one.
         val kept = heldSends.takeIf { it.isNotEmpty() }?.let { "\n" + Wording.heldBack(it) }.orEmpty()
         heldSends = emptyList()
@@ -1679,10 +1699,12 @@ object Agent {
             heldAloud += Kept(o, result, now, nid)
             Log.i("mitten", "answer of run $runId kept to read at the next unlock")
         }
+        locked = false
         if (quiet == null) Speaker.say(ctx, result, whole, lead = chime, after = keptAloud) {
             unhush(ctx)
             next(ctx)
             Rules.ended(ctx, null)
+            letSleep()
         }
         val from = origin
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
@@ -1725,6 +1747,37 @@ object Agent {
             }
         }
         next(ctx)
+        if (quiet != null) letSleep()
+    }
+
+    // Posted, so a task queued behind this run starts first, and keeps the phone awake if it runs locked too.
+    private fun letSleep() {
+        main.post { if (!locked) cpu?.takeIf { it.isHeld }?.release() }
+    }
+
+    // The run came to something it can't do on the locked phone. It leaves nothing behind, and its task starts afresh after the unlock.
+    @Synchronized
+    fun needsUnlock(ctx: Context, run: Int, why: String) {
+        if (!running || !locked || run != runId) return
+        Log.i("mitten", "run $run needs the phone unlocked: $why")
+        running = false
+        locked = false
+        outcome = RunOutcome.STOPPED
+        result = ""
+        Analytics.reason("needs_unlock")
+        Analytics.runEnded(RunOutcome.DIDNT_FINISH, declined)
+        AgentLoop.endingFor(run, "needs_unlock")
+        AgentLoop.ended(run, RunOutcome.DIDNT_FINISH, handedBack = false)
+        kill(ctx, run)
+        logId?.let { Runs.drop(ctx, it) }
+        manager(ctx).cancel(ID_RUN)
+        onChange?.invoke()
+        val from = origin
+        origin = null
+        main.post { Scheduler.needsUnlock(ctx, from) }
+        main.post { Rules.ended(ctx, from) }
+        next(ctx)
+        letSleep()
     }
 
     // A step only the user may do: the run ends on it with what's left for them, its screen stays open, and the answer reopens pkg.

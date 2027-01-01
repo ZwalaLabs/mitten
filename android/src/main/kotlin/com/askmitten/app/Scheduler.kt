@@ -185,12 +185,10 @@ object Scheduler {
         val pm = ctx.getSystemService(PowerManager::class.java)
         Log.i("mitten", "schedule $id due; locked=${km.isDeviceLocked} keyguard=${km.isKeyguardLocked} interactive=${pm.isInteractive}")
         when {
+            // It runs as far as it can without the screen; one that already had its unlock, or has no connection, waits for the next.
             km.isDeviceLocked -> {
-                waiting[id] = System.currentTimeMillis()
-                save(ctx)
-                main.postDelayed({ expire(ctx) }, UNLOCK_WAIT_MS + 1000)
-                notifyWaiting(ctx)
-                plan(ctx)
+                if (!confirmed && Prefs.inApp(ctx) && !Endpoint.offline(ctx)) return run(ctx, id, locked = true)
+                awaitUnlock(ctx, id)
             }
             km.isKeyguardLocked || !pm.isInteractive -> {
                 waking += id
@@ -208,6 +206,23 @@ object Scheduler {
         }
         // This one waits (unlock, wake, countdown); the next in the queue gets its own decision now rather than after it.
         drain(ctx)
+    }
+
+    private fun awaitUnlock(ctx: Context, id: String) {
+        waiting[id] = System.currentTimeMillis()
+        save(ctx)
+        main.postDelayed({ expire(ctx) }, UNLOCK_WAIT_MS + 1000)
+        notifyWaiting(ctx)
+        plan(ctx)
+    }
+
+    // A run on the locked phone came to something it can't do there.
+    @Synchronized
+    fun needsUnlock(ctx: Context, origin: String?) {
+        val id = origin?.removePrefix(ORIGIN) ?: return
+        if (lateBy(ctx, id) != null) awaitUnlock(ctx, id)
+        // Starts it now on a phone unlocked while it ran, and a task that came due since, which planning the wait's alarm passed over.
+        fire(ctx)
     }
 
     // Needs no screen, unlock or network, and is still worth reading late.
@@ -237,7 +252,7 @@ object Scheduler {
     }
 
     @Synchronized
-    fun run(context: Context, id: String) {
+    fun run(context: Context, id: String, locked: Boolean = false) {
         val ctx = context.applicationContext
         waking -= id
         val s = Schedules.load(ctx).firstOrNull { it.id == id } ?: return drain(ctx)
@@ -245,12 +260,18 @@ object Scheduler {
         if (!byHand && Endpoint.offline(ctx)) return awaitNetwork(ctx, id)
         val handAt = byHandAt.remove(id)
         val watched = handAt != null && SystemClock.elapsedRealtime() - handAt < Agent.WATCHED_MS
-        val error = Agent.run(ctx, prompt(s, Prefs.askFirst(ctx), orderedIn(ctx, s), watched), s.task, interactive = false, origin = ORIGIN + id, watched = watched)
-        if (error == null && s.once) Rules.dropPaired(ctx, id)
+        val error = Agent.run(ctx, prompt(s, Prefs.askFirst(ctx), orderedIn(ctx, s), watched), s.task, interactive = false, origin = ORIGIN + id, watched = watched, locked = locked)
+        // A run on the locked phone may still be waiting for the unlock; until it has answered, the reply alert stays.
+        if (error == null && s.once && !locked) Rules.dropPaired(ctx, id)
         if (error != null) {
             if (byHand) byUser += id
             if (handAt != null) byHandAt[id] = handAt
-            if (Agent.running || SelfSetup.running) start(ctx, id) else settle(ctx, id, "Missed", "Couldn't start: $error")
+            if (Agent.running || SelfSetup.running) start(ctx, id)
+            // An alarm that starts Mitten's process comes before Android has connected its service again.
+            else if (locked) {
+                awaitUnlock(ctx, id)
+                drain(ctx)
+            } else settle(ctx, id, "Missed", "Couldn't start: $error")
         }
     }
 
@@ -448,6 +469,7 @@ object Scheduler {
         if (origin == null || !origin.startsWith(ORIGIN)) return
         val id = origin.removePrefix(ORIGIN)
         synchronized(this) { cleared.remove(id) }
+        if (title != "Missed") Rules.dropPaired(ctx, id)
         Schedules.finished(ctx, id, title, text)
     }
 

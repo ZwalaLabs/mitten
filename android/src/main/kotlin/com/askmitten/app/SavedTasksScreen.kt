@@ -357,7 +357,7 @@ class SavedTaskScreen(app: MittenActivity, private val ref: SavedTaskRef) : Page
                 Schedules.orders(s) -> "its first order waits for your ok; after that it can order cash on delivery. card, upi and wallet payments wait for you."
                 else -> "card, upi and wallet payments wait for you."
             },
-            "if your phone is locked, i'll ask you to unlock first.",
+            "if your phone is locked and i need the screen, i'll ask you to unlock first.",
         ).joinToString(" "))
         val log = recent(s)
         if (log.isNotEmpty()) {
