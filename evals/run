@@ -972,6 +972,8 @@ class Case:
         # After an ANR or a system server restart Android may leave the service unbound; the sheet then only asks to be set up.
         if not self.rebind(wait=10):
             raise EnvError("Mitten's accessibility service isn't bound; turn it off and on again")
+        if d.call_state():
+            raise EnvError("a call is still on from before this case; hang it up first")
         if "model-base-url" in d.files() or f"tcp:{MODEL_PORT}" in d.adb("reverse", "--list"):
             self.say("clearing a stand-in model override left by an earlier run")
             clear_override(d)
