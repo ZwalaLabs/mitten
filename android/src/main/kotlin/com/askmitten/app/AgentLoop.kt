@@ -166,6 +166,8 @@ object AgentLoop {
     fun start(context: Context, task: String, id: Int, key: String, session: String) {
         val ctx = context.applicationContext
         val r = Run(id, key, task, Agent.source, session)
+        // A page quoted in the prompt is as private as one read on the way.
+        r.untraced = Agent.pagesRead
         current = r
         debug = ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         thread(name = "mitten-loop-$id", isDaemon = true) {
