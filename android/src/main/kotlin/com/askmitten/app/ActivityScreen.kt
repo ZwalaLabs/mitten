@@ -97,7 +97,10 @@ class ActivityScreen(app: MittenActivity) : PageScreen(app) {
             app.confirm.show(
                 "clear activity?", if (n == 1) "this run will be gone from this list. everything i do on my own stays." else "all $n runs will be gone from this list. everything i do on my own stays.",
                 "slide to clear", if (n == 1) "keep it" else "keep them", slideToConfirm = true,
-            ) { Runs.clear(c) }
+            ) {
+                Runs.clear(c)
+                Agent.forgetLast()
+            }
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s12) })
     }
 

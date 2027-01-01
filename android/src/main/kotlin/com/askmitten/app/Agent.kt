@@ -669,7 +669,8 @@ object Agent {
     fun judgeReply(ctx: Context) {
         val words = userWords
         if (!running || replyJudge?.first == words) return
-        val f = java.util.concurrent.FutureTask<Sends.Reply?> { Sends.replyTo(ctx, words, source) }
+        val followUp = last != null
+        val f = java.util.concurrent.FutureTask<Sends.Reply?> { Sends.replyTo(ctx, words, source, followUp) }
         replyJudge = words to f
         kotlin.concurrent.thread(name = "mitten-reply-judge", isDaemon = true) { f.run() }
     }
@@ -692,7 +693,7 @@ object Agent {
 
     // Who the user's words name, without waiting: the judge's answer if it is in, else the carried draft's.
     private fun askedFor(): String? =
-        replyJudge?.second?.takeIf { it.isDone }?.let { runCatching { it.get() }.getOrNull() }?.to ?: draft?.forWho
+        replyJudge?.second?.takeIf { it.isDone }?.let { runCatching { it.get() }.getOrNull() }?.named ?: draft?.forWho
 
     // Who a send in this run must go to: the judge's reading of the user's words, or for a yes to a carried draft, who that
     // draft was for. Null when the words name no one; a failed check is Unknown.
@@ -702,7 +703,8 @@ object Agent {
         object Unknown : Recipient()
     }
 
-    fun recipient(ctx: Context): Recipient {
+    // chat: the app and chat the send would go to, as askedIn holds it; without one, a follow-up that names no one is never Nobody.
+    fun recipient(ctx: Context, chat: String? = null): Recipient {
         if (!running) return Recipient.Nobody
         if (source != RunSource.USER) {
             val f = recipientJudge ?: return Recipient.Unknown
@@ -712,18 +714,32 @@ object Agent {
             return v?.to?.let { Recipient.Named(it) } ?: if (v == null) Recipient.Unknown else Recipient.Nobody
         }
         val v = replyVerdict(ctx)
-        v?.to?.let { return Recipient.Named(it) }
+        v?.named?.let { return Recipient.Named(it) }
         draft?.forWho?.let { return Recipient.Named(it) }
-        return if (v == null) Recipient.Unknown else Recipient.Nobody
+        return if (v == null || unsure(chat)) Recipient.Unknown else Recipient.Nobody
+    }
+
+    // Whether this run was handed words that may say who a message is for: the last task, or a draft made with one.
+    val leans get() = last != null || draft?.leans == true
+
+    // A draft that leans is asked about even in the chat now open: that is where the follow-up left it, and its answer came up over it.
+    private fun unsure(chat: String?) = draft?.leans == true || Sends.unsure(last != null, askedIn, chat)
+
+    // The app and chat that was open when the user asked, as "app\u0000Gate.chatKey".
+    @Volatile
+    private var askedIn: String? = null
+
+    fun askedIn(chat: String) {
+        if (running) askedIn = chat
     }
 
     @Volatile
     var shared = false
         private set
 
-    // Text shared with Mitten is behind this run, behind the saved task or the draft it was handed, or behind the message itself:
+    // Text shared with Mitten is behind this run, behind the saved task, the last one or the draft it was handed, or behind the message itself:
     // a send that the user's words name no one for then waits for their yes.
-    fun fromShared(text: String = "") = shared || draft?.shared == true || Gate.ownWords(text, wroteShared)
+    fun fromShared(text: String = "") = shared || draft?.shared == true || last?.shared == true || Gate.ownWords(text, wroteShared)
 
     // For a task Mitten started on its own, who its saved words (and a rule's notifications) say a message goes to.
     @Volatile
@@ -808,9 +824,18 @@ object Agent {
 
     fun sentBefore(key: String) = running && key in sent
 
+    // The key a yes passes when the last task sent these words to this chat and the new ones name no one to message: "ok thanks" typed
+    // over Kenji's chat must not text him twice, while "tell Kenji again" sends as asked.
+    fun sentLast(ctx: Context, key: String): String? =
+        Gate.repeatKey(key)?.takeIf { it in last?.sends.orEmpty() && !recipientPassed(it, "") && replyVerdict(ctx)?.named == null }
+
     // A message a task the user started left typed and unsent, so the next task they start can answer it. In memory, the last one only.
     // forWho: who the user's words asked the message for, as the reply judge read them, so a yes can't send it into someone else's chat.
-    class Draft(val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null, val untraced: Boolean = AgentLoop.untraced(), val shared: Boolean = fromShared(text))
+    // leans: made by a follow-up that named no one, in a chat other than the one it was asked from.
+    class Draft(
+        val text: String, val pkg: String, val chat: String, val who: String, val at: Long = SystemClock.elapsedRealtime(), val forWho: String? = null, val untraced: Boolean = AgentLoop.untraced(),
+        val shared: Boolean = fromShared(text), val leans: Boolean = false,
+    )
 
     private const val DRAFT_MS = 10 * 60_000L
 
@@ -824,6 +849,21 @@ object Agent {
     @Volatile
     var draft: Draft? = null
         private set
+
+    // The last task the user started, so the next can leave out what it said ("send that to Mei too"). In memory, for as long as a draft.
+    class Last(val task: String, val answer: String, val ended: String, val clients: Set<String>, val untraced: Boolean, val thirdParty: Boolean, val shared: Boolean, val sends: Set<String>, val at: Long = SystemClock.elapsedRealtime())
+
+    @Volatile
+    private var lastTask: Last? = null
+
+    // The one this run was handed, never beside a draft.
+    @Volatile
+    var last: Last? = null
+        private set
+
+    fun forgetLast() {
+        lastTask = null
+    }
 
     fun typedMessage(text: String, pkg: String, chat: String, who: String) {
         if (running && inApp && source == RunSource.USER && text.isNotBlank() && chat.isNotBlank()) typedDraft = Draft(text, pkg, chat, who, forWho = askedFor())
@@ -1425,8 +1465,14 @@ object Agent {
         userWords = words
         draftKept = false
         typedDraft = null
-        draft = lastDraft?.takeIf { loop && source == RunSource.USER && !shared && SystemClock.elapsedRealtime() - it.at < DRAFT_MS }
+        // Only Try again says where it comes from, and it runs its task as it ran.
+        val carries = { at: Long -> loop && source == RunSource.USER && from == null && !shared && SystemClock.elapsedRealtime() - at < DRAFT_MS }
+        draft = lastDraft?.takeIf { carries(it.at) }
         draft?.let { Log.i("mitten", "carried a draft from the last task") }
+        last = lastTask?.takeIf { draft == null && carries(it.at) }
+        last?.let { Log.i("mitten", "carried the last task") }
+        lastTask = null
+        askedIn = null
         // Every send is checked against who the task names, so the judge starts with the run.
         recipientJudge = null
         savedWords = words
@@ -1463,6 +1509,7 @@ object Agent {
         rules.filter { it.cancels.isNotEmpty() }.forEach { Rules.spend(ctx, it) }
         Runs.open(ctx, "$id-$now", display, source, origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN), now)
         if (source == RunSource.RULE) Rules.firedBy(origin)?.let { Runs.step(ctx, "$id-$now", it) }
+        last?.clients?.takeIf { it.isNotEmpty() }?.let { readPages(ctx, it.toList()) }
         val session = java.util.UUID.randomUUID().toString()
         Analytics.runStarted(source, loop, session.takeIf { loop })
         MittenService.keepAwake(unattended())
@@ -1520,10 +1567,15 @@ object Agent {
             stopped -> null
             // A failed run keeps no half-made draft.
             failed -> null
-            else -> typedDraft?.takeIf { !AgentLoop.saysSent(text) }?.let { Draft(it.text, it.pkg, it.chat, it.who, forWho = it.forWho ?: askedFor()) }
+            else -> typedDraft?.takeIf { !AgentLoop.saysSent(text) }?.let {
+                val forWho = it.forWho ?: askedFor()
+                Draft(it.text, it.pkg, it.chat, it.who, forWho = forWho, leans = forWho == null && unsure("${it.pkg}\u0000${it.chat}"))
+            }
         }
+        val onShared = fromShared()
         typedDraft = null
         draft = null
+        last = null
         val alone = unattended() && !watched
         val answered = !stopped && alone
         val asked = Features.SPEECH && (aloud || (watched && (Prefs.speakAnswers(ctx) || (say && interactive))))
@@ -1534,6 +1586,10 @@ object Agent {
         val turn = (handOver ?: if (resultOk && YOUR_TURN.containsMatchIn(text)) MittenService.turnApp().orEmpty() else null)?.takeIf { resultOk }
         handOver = null
         handedBack = turn
+        lastTask = if (source != RunSource.USER || !inApp || lastDraft != null) null else Last(
+            userWords, RunLog.plain(text), if (stopped) "the user stopped it" else if (turn != null) "it left a step to the user" else if (resultOk) "done" else "not done",
+            about.toSet(), AgentLoop.untraced(), sawThirdParty, onShared, sent.mapNotNull(Gate::repeatKey).toSet(),
+        )
         val lit = ctx.getSystemService(android.os.PowerManager::class.java).isInteractive
         val hold = turn != null || MittenService.answering()
         holdUntil = if (hold && lit) SystemClock.elapsedRealtime() + HOLD_MS else 0L
@@ -2272,6 +2328,7 @@ object Agent {
             if (client in about && !running) {
                 result = ""
                 lastDraft = null
+                forgetLast()
             }
         }
         val there = manager(ctx).activeNotifications
