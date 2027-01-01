@@ -720,10 +720,12 @@ export function lookAnswer(text: string): { answer: string; point?: [number, num
 	return { answer, point: [Math.min(999, Math.round(x)), Math.min(999, Math.round(y))] };
 }
 
-// Says so when the answer ran out of room, so nothing after that is taken for missing from the photo.
-const photoAnswer = (r: TurnRecorder): ReturnType<typeof lookAnswer> => ({
-	answer: r.text.trim() + (r.finish === "length" ? "\n[the photo holds more text than this]" : ""),
-});
+// Says so when the answer was cut off, so nothing after that is taken for missing from the photo.
+const photoAnswer = (r: TurnRecorder): ReturnType<typeof lookAnswer> => {
+	const text = r.text.trim();
+	const cut = text && r.finish !== "stop";
+	return { answer: cut ? `${text}\n[the photo holds more text than this]` : text };
+};
 
 export const photo = (req: Request, env: Cloudflare.Env, ctx: Ctx, meter: Meter) =>
 	look(req, env, ctx, meter, PHOTO);
@@ -747,6 +749,13 @@ export async function look(
 	if (Number(req.headers.get("Content-Length") ?? 0) > what.maxBody) return tooLarge();
 	const raw = await readBody(req, what.maxBody);
 	if (!raw) return tooLarge();
+	const asks = what === SCREENSHOT;
+	// A screenshot is too small to count.
+	const size = asks ? 0 : raw.byteLength;
+	if (waiting + size > MAX_WAITING) {
+		log({ at: what.at, install: who, status: 429, waiting });
+		return busy();
+	}
 	let client: Record<string, unknown>;
 	try {
 		client = JSON.parse(new TextDecoder().decode(raw)) ?? {};
@@ -754,7 +763,6 @@ export async function look(
 		return fail(400, "bad_request", "The body is not JSON.");
 	}
 	const { question, image } = client;
-	const asks = what === SCREENSHOT;
 	if (asks && (typeof question !== "string" || !question.trim() || question.length > MAX_QUESTION))
 		return fail(400, "bad_request", `question must be text of at most ${MAX_QUESTION} characters.`);
 	if (typeof image !== "string" || !JPEG.test(image))
@@ -802,6 +810,9 @@ export async function look(
 		price.prompt,
 		price.completion,
 	);
+	// A photo is its run's first step: refused like a new run, and once paid for, its run may finish.
+	const run = asks ? undefined : runSession(client.session_id)?.slice(0, 128);
+	waiting += size;
 
 	// Charged before it answers, under waitUntil, so a client that hangs up can't leave its holds unsettled.
 	const work = (async () => {
@@ -810,7 +821,7 @@ export async function look(
 		let status = 0;
 		let provider: string | undefined;
 		try {
-			const no = await admit(req, env, meter, id, amount, holds, {});
+			const no = await admit(req, env, meter, id, amount, holds, { run });
 			if (no) {
 				status = no.status;
 				return no;
@@ -881,6 +892,7 @@ export async function look(
 			});
 			return fail(500, "internal", "Something went wrong in Mitten's AI service.");
 		} finally {
+			waiting -= size;
 			const charged = await Promise.all(holds.map(([key, h]) => meter.charge(key, h, cost))).then(
 				() => true,
 				() => false,
@@ -907,7 +919,7 @@ export async function look(
 export const TRANSCRIBE_MODEL = "elevenlabs/scribe-v3";
 // Ten minutes of steady talk came to 3.3 MB as the phone sends it.
 const MAX_AUDIO_BODY = 4 * 1024 * 1024;
-// Bodies waiting for the speech service at once, in bytes. Each keeps about three times its size in memory, and an isolate has
+// Recordings and photos waiting for their model at once, in bytes. Each keeps about three times its size in memory, and an isolate has
 // 128 MB for these and everyone's tasks.
 const MAX_WAITING = 20 * 1024 * 1024;
 // The phone's files come to about 4,300 bytes a second. A far denser one would take up that room and hold next to no money.
