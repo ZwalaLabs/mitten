@@ -17,6 +17,7 @@ case "${1:-}" in
   longpress) if [ $# -ge 3 ]; then call longpress --data-urlencode "x=$2" --data-urlencode "y=$3"; else call longpress --data-urlencode "sel=${2:-}"; fi ;;
   type) if [ $# -ge 3 ]; then call type --data-urlencode "sel=$2" --data-urlencode "text=${*:3}"; else call type --data-urlencode "text=${2:-}"; fi ;;
   swipe) call swipe --data-urlencode "dir=${2:-}" ;;
+  scroll) s=; if [ "${2:-}" = to ]; then s=${*:3}; fi; WAIT=60 call scroll --data-urlencode "sel=$s" ;;
   back|home|recents|notifications|quicksettings) call key --data-urlencode "k=$1" ;;
   key) call key --data-urlencode "k=${2:-}" ;;
   open) call open --data-urlencode "app=${*:2}" ;;
@@ -32,10 +33,10 @@ case "${1:-}" in
     WAIT=330 call turn --data-urlencode "text=${s:-${a[*]:1}}" --data-urlencode "sel=${a[0]:-}" "${h[@]}" ;;
   client) WAIT=450 call client ;;
   replied) a=(); k=; s=(); for x in "${@:2}"; do if [ "$k" = --since ]; then s=(--data-urlencode "since=$x"); k=; elif [ "$x" = --since ]; then k=$x; s=(--data-urlencode "since="); else a+=("$x"); fi; done
-    WAIT=200 call replied --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[*]:1}" "${s[@]}" ;;
+    WAIT=330 call replied --data-urlencode "app=${a[0]:-}" --data-urlencode "who=${a[*]:1}" "${s[@]}" ;;
   people) call people --data-urlencode "who=${*:2}" ;;
   calendar) WAIT=200 call calendar --data-urlencode "from=${2:-}" --data-urlencode "to=${3:-}" ;;
-  notifs) call notifs --data-urlencode "n=${2:-15}" ;;
+  notifs) WAIT=330 call notifs --data-urlencode "n=${2:-30}" ;;
   ask) if [ $# -eq 2 ] && { [ "$2" = send ] || [ "$2" = change ] || [ "$2" = link ]; }; then WAIT=200 call ask --data-urlencode "kind=$2"; elif [ $# -ge 3 ] && { [ "$2" = call ] || [ "$2" = join ] || [ "$2" = delete ] || [ "$2" = link ] || [ "$2" = send ] || [ "$2" = change ]; }; then WAIT=200 call ask --data-urlencode "kind=$2" --data-urlencode "who=${*:3}"; else q=(); o=(); k=; for x in "${@:2}"; do if [ -n "$k" ]; then o+=(--data-urlencode "pick=$x"); elif [ "$x" = --pick ]; then k=1; else q+=("$x"); fi; done; if [ -n "$k" ] && [ ${#o[@]} -eq 0 ]; then o=(--data-urlencode "pick="); fi; WAIT=200 call ask --data-urlencode "q=${q[*]}" "${o[@]}"; fi ;;
   when) a=(); k=; f=; c=; s=; for x in "${@:2}"; do if [ "$k" = --from ]; then f=$x; k=; elif [ "$k" = --if ]; then c=$x; k=; elif [ "$x" = --from ] || [ "$x" = --if ]; then k=$x; elif [ "$x" = --say ]; then s=1; else a+=("$x"); fi; done
     WAIT=400 call when --data-urlencode "app=${a[0]:-}" --data-urlencode "match=${a[1]:-}" --data-urlencode "task=${a[*]:2}" --data-urlencode "from=$f" --data-urlencode "if=$c" --data-urlencode "say=$s" ;;
@@ -81,20 +82,21 @@ phone dark [on|off]     whether the dark theme is on; with a word it switches it
                         Android doesn't let an app switch it
 phone type T "text"     replace the text of input T with "text" (omit T to use the field that has focus)
 phone do 'STEP' ...     up to 10 steps in one call, each its own quoted argument:
-                        tap T, longpress T, type [T] "text", swipe DIR, back, home,
-                        recents, notifications, quicksettings, key enter|search|send|done|tab,
+                        tap T, longpress T, type [T] "text", swipe DIR, scroll to "text",
+                        back, home, recents, notifications, quicksettings, key enter|search|send|done|tab,
                         open NAME, wait SECONDS, expect "text", expect "label" ON|OFF
                         each step waits up to 3 s for an exact label; stops at the first miss
                         or after 25 s; a number T works only in the first step
                         plan the whole path with the labels apps usually show and end with expect;
                         add wait steps only for something slow, such as a page loading
 phone swipe up|down|left|right
+phone scroll to "text"  scrolls down, then back up, until the text shows, and prints that screen; says so when the list hasn't got it
 phone back | home | recents | notifications | quicksettings
 phone key enter|search|send|done   press the focused field's keyboard action (submit a search, send, finish);
                         if it says it saw no change or can't tell whether the app acted, check the screen
                         before pressing anything again, so nothing is sent twice
 phone key tab           move to the next text field on the screen
-phone open NAME         open an app by name or part of it, or by package; run phone apps when it fails
+phone open NAME         open an app by name or a word in it, or by package; run phone apps when it fails
 phone apps              list every app on the phone; ★ marks the ones Mitten has notes on, with the command that prints them
 phone skill NAME        read Mitten's notes on an app, by card name, app name or package
 phone intent ACTION [k=v ...] [data=URI] [type=MIME] [pkg=PACKAGE]
@@ -130,7 +132,7 @@ phone who "NAME"        the contact a name the user gave matches, with their num
 phone client            only right after you exported a chat: picks Mitten in the share list, waits until that person's page is filled, opens it
                         for the user and says what it holds, or why there is no page
 phone tapxy X Y         tap a screen coordinate (last resort)
-phone notifs [N]        the N most recent notifications, SMS too, newest first (default 15); prefer it to the shade
+phone notifs [N]        the N most recent notifications, SMS too, newest first (default 30); prefer it to the shade
 phone ask "question"    ask the user to approve or deny; waits up to 3 minutes and prints approved, denied or no answer
 phone ask "question" --pick "A" "B" ...   ask the user to pick one of 2 to 4 short options, each its own quoted argument,
                         such as phone ask "which Mei?" --pick "Mei Lin" "Mei Tanaka"; prints picked "A", or denied when they

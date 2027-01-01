@@ -68,7 +68,7 @@ object Contacts {
 
     private fun latin(s: String) = s.any { it in 'a'..'z' || it in 'A'..'Z' }
 
-    private fun unspaced(s: String) = s.any { Character.UnicodeScript.of(it.code) in UNSPACED }
+    fun unspaced(s: String) = s.any { Character.UnicodeScript.of(it.code) in UNSPACED }
     private val UNSPACED = setOf(
         Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA, Character.UnicodeScript.THAI,
         Character.UnicodeScript.LAO, Character.UnicodeScript.KHMER, Character.UnicodeScript.MYANMAR,
@@ -222,7 +222,7 @@ object Contacts {
                 "${Data.CONTACT_ID} IN (${known.joinToString(",")}) AND ${Data.MIMETYPE} LIKE 'vnd.android.cursor.item/vnd.%'", null, null)?.use { c ->
                 while (c.moveToNext()) {
                     val pkg = owners[c.getString(1) ?: continue] ?: continue
-                    if (pkg == ctx.packageName || pm.getLaunchIntentForPackage(pkg) == null) continue
+                    if (pkg == ctx.packageName || Gate.isPrivate(pkg) || pm.getLaunchIntentForPackage(pkg) == null) continue
                     val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrNull() ?: continue
                     out.getOrPut(c.getLong(0)) { linkedSetOf() } += label
                 }

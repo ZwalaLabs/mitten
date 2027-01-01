@@ -140,8 +140,9 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
         }
         if (states != reportFor) report = null
         val defaults = Defaults.summary(c)
+        val apart = PrivateApps.count(c)
         val newer = NewVersion.available(c)
-        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|${Setup.unlockAt(c)}|" + problems.joinToString { it.id.name } + "|$fixable|$report" + "|$defaults|$newer"
+        val key = (required + nice).joinToString("|") { "${it.id}:${it.state}:${it.line}" } + "|$restricted|$guide|${Setup.unlockAt(c)}|" + problems.joinToString { it.id.name } + "|$fixable|$report" + "|$defaults|$apart|$newer"
         if (key == drawn) return
         drawn = key
 
@@ -171,6 +172,10 @@ class SettingsScreen(app: MittenActivity) : PageScreen(app) {
             },
             c.groupRow(null, "music, rides and more", "tell me once, like “i use Spotify for music”, and i'll remember it.", trailing = c.chevron()).apply {
                 setOnClickListener { app.push(MittenActivity.Page.MEMORY) }
+                pressable()
+            },
+            c.groupRow(null, "apps i stay out of", if (apart == 0) "none. tap to choose." else if (apart == 1) "1 app." else "$apart apps.", trailing = c.chevron()).apply {
+                setOnClickListener { app.push(MittenActivity.Page.PRIVATE_APPS) }
                 pressable()
             },
         )))
@@ -519,7 +524,7 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
         val kept = if (!records && counts == null) "nothing: no task records, and no counts of how you use me." else listOfNotNull(
             state,
             if (!records) null else "during the alpha, when you use Mitten's built-in AI, we keep a task record of each task or rule check: what you " +
-                "asked, the screen and notification text i read, the things you asked me to remember, and what i did. it's stored with Langfuse " +
+                "asked, any text you shared with me for it, the screen and notification text i read, the things you asked me to remember, and what i did. it's stored with Langfuse " +
                 "in the EU and deleted within 90 days. before storing it we hide one-time codes, passwords, card numbers and any number of 4 or " +
                 "more digits. that catches the usual forms, not every one, and everything else stays as i saw it. the AI model still sees the " +
                 "real text, so it can do the task.",
@@ -536,8 +541,11 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             (if (inApp) " a rule with a condition, like “if it's about rent”, first sends each one that matches its app, person and words to the model, masked, for a quick yes or no."
             else " rules with a condition, like “if it's about rent”, don't run with my engine: checking one needs the built-in engine.")
         listOf(
-            "when you ask" to "$route while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
+            "when you ask" to "$route text you share with me from another app goes along with what you ask about it, and not before. while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
             "what we keep during the alpha" to kept,
+            "apps i stay out of" to "you can pick apps in settings that i don't open, look at or read notifications from, even in the middle of a task. the list stays on this phone. the model is told how many apps are on it and when a task runs into one, never a name you didn't say yourself. " +
+                "i may still read what those apps show in other places, like the home screen, the notification shade or a widget. if your phone app is on the list, i still notice that a call is on, so i don't talk over it, and " +
+                "if you let me find your recorded calls, i still pick up the ones with a client's name on the file.",
             "your contacts" to "if you let me, i look up the person you name, like “text Kenji”, in the contacts on this phone. only the names and numbers that match go to the model with that task. i never send your whole list, and i don't change it.",
             "your calendar" to "if you let me, i read the calendars on this phone when a task needs them, like “am i free Friday?”. the names, times and places of the events on the days i look at, and your calendars' names (often your email address), go to the model with that task. i don't read who else is invited or an event's notes, and reading changes nothing.",
             "chats you give me" to "you can share a chat with me, or ask me to set someone up as a client; then i export their WhatsApp chat for you. i keep the whole chat on this phone, without its photos and files, even if you later clear it in WhatsApp. it isn't backed up or copied to a new phone. to find what's pending, its latest messages, up to ${ClientNotes.RECENT}, go " +

@@ -16,6 +16,14 @@ object Labels {
         return letters(text).let { it.isNotEmpty() && it in letters(name) }
     }
 
+    private val IN_WORD = Regex("[\\p{L}\\p{M}\\p{N}]")
+
+    // Whether want is a word of an app's label or starts one: "maps" of "Google Maps", not "app" of "WhatsApp". In a script without spaces a word can start anywhere.
+    fun startsWord(label: String, want: String): Boolean {
+        val l = label.lowercase()
+        return l.indices.any { i -> l.startsWith(want, i) && (i == 0 || !IN_WORD.matches(l.substring(i - 1, i)) || Contacts.unspaced(l.substring(i - 1, i + 1))) }
+    }
+
     // Google Messages names a bubble's sender and time only in its description ("Kenji Tanaka said  Hi 2:14 PM ."): the words before and after the text there.
     fun around(text: String, description: String?): Pair<String, String>? {
         val t = text.replace(Regex("\\s+"), " ").trim()

@@ -247,7 +247,7 @@ object Switches {
     fun nextAlarm(ctx: Context): String {
         val next = ctx.getSystemService(AlarmManager::class.java).nextAlarmClock ?: return "no alarm is set"
         val at = SimpleDateFormat("EEEE d MMMM, HH:mm", Locale.ENGLISH).format(Date(next.triggerTime))
-        val app = next.showIntent?.creatorPackage?.let { Skills.label(ctx, it) }
+        val app = next.showIntent?.creatorPackage?.takeUnless(Gate::isPrivate)?.let { Skills.label(ctx, it) }
         return "next alarm: $at" + (app?.let { " (set in $it)" } ?: "")
     }
 }
