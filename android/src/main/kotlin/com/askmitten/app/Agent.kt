@@ -1585,6 +1585,8 @@ object Agent {
         typedDraft = null
         draft = null
         last = null
+        // It could read the phone app, which is off limits again now.
+        val urgent = Gate.emergencyIn.isNotEmpty()
         Gate.emergencyIn = emptySet()
         val alone = unattended() && !watched
         val answered = !stopped && alone
@@ -1596,7 +1598,7 @@ object Agent {
         val turn = (handOver ?: if (resultOk && YOUR_TURN.containsMatchIn(text)) MittenService.turnApp().orEmpty() else null)?.takeIf { resultOk }
         handOver = null
         handedBack = turn
-        lastTask = if (source != RunSource.USER || !inApp || lastDraft != null) null else Last(
+        lastTask = if (source != RunSource.USER || !inApp || lastDraft != null || urgent) null else Last(
             userWords, RunLog.plain(text), if (stopped) "the user stopped it" else if (turn != null) "it left a step to the user" else if (resultOk) "done" else "not done",
             about.toSet(), AgentLoop.untraced(), sawThirdParty, onShared, sent.mapNotNull(Gate::repeatKey).toSet(),
         )

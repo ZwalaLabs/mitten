@@ -43,8 +43,8 @@ object PrivateApps {
         val listed = Prefs.privateApps(ctx)
         Prefs.setPrivateApps(ctx, if (on) listed + pkg else listed - pkg)
         fill(ctx)
-        // Its answer may quote the app that was just listed.
-        if ((Gate.privateApps - was).isNotEmpty()) Agent.forgetLast()
+        // What the last task said about the list, or quoted from an app now on it, no longer holds.
+        if (Gate.privateApps != was) Agent.forgetLast()
         (Gate.privateApps - was).forEach {
             NotifReader.forget(ctx, it)
             Rules.forget(ctx, it)
