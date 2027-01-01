@@ -716,11 +716,14 @@ object Agent {
         val v = replyVerdict(ctx)
         v?.named?.let { return Recipient.Named(it) }
         draft?.forWho?.let { return Recipient.Named(it) }
-        return if (v == null || Sends.unsure(leans, askedIn, chat)) Recipient.Unknown else Recipient.Nobody
+        return if (v == null || unsure(chat)) Recipient.Unknown else Recipient.Nobody
     }
 
     // Whether this run was handed words that may say who a message is for: the last task, or a draft made with one.
     val leans get() = last != null || draft?.leans == true
+
+    // A draft that leans is asked about even in the chat now open: that is where the follow-up left it, and its answer came up over it.
+    private fun unsure(chat: String?) = draft?.leans == true || Sends.unsure(last != null, askedIn, chat)
 
     // The app and chat that was open when the user asked, as "app\u0000Gate.chatKey".
     @Volatile
@@ -1566,7 +1569,7 @@ object Agent {
             failed -> null
             else -> typedDraft?.takeIf { !AgentLoop.saysSent(text) }?.let {
                 val forWho = it.forWho ?: askedFor()
-                Draft(it.text, it.pkg, it.chat, it.who, forWho = forWho, leans = forWho == null && Sends.unsure(leans, askedIn, "${it.pkg}\u0000${it.chat}"))
+                Draft(it.text, it.pkg, it.chat, it.who, forWho = forWho, leans = forWho == null && unsure("${it.pkg}\u0000${it.chat}"))
             }
         }
         val onShared = fromShared()

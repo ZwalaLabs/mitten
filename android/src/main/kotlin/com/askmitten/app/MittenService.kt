@@ -100,11 +100,12 @@ class MittenService : AccessibilityService() {
             val svc = instance ?: return
             // An older sheet's read names the chat it opened over, and a follow-up may send there without a question.
             svc.under = null
+            val read = svc.reads.incrementAndGet()
             if (Agent.running) return
             // Over Mitten's own app there is nothing to carry, and reading its window would hold the sheet for the whole wait.
             // The home screen isn't carried either: with it in the task the agent went back home after the task, a turn for nothing.
             if (MittenActivity.visible() || svc.lastApp == svc.launcher()) return
-            val t = thread(name = "mitten-under", isDaemon = true) { runCatching { svc.snapUnder() } }
+            val t = thread(name = "mitten-under", isDaemon = true) { runCatching { svc.snapUnder(read) } }
             t.join(UNDER_WAIT_MS)
         }
 
@@ -434,6 +435,8 @@ class MittenService : AccessibilityService() {
     private var snapping: MutableList<() -> Unit>? = null
     private class Under(val pkg: String?, val text: String, val chat: String?, val effects: List<() -> Unit>, val at: Long = SystemClock.elapsedRealtime())
     @Volatile private var under: Under? = null
+    // Moves on when a sheet opens or its run takes the read, so a slow read that ends later can't name an older chat as the open one.
+    private val reads = java.util.concurrent.atomic.AtomicInteger()
     // The same read while that sheet stays up: a follow-up typed under its answer can't read the app beneath again.
     @Volatile private var behind: Under? = null
 
@@ -479,15 +482,15 @@ class MittenService : AccessibilityService() {
         snapping?.add(f) ?: f()
     }
 
-    private fun snapUnder() = synchronized(nodes) {
-        if (Agent.running) return@synchronized
+    private fun snapUnder(read: Int) = synchronized(nodes) {
+        if (Agent.running || read != reads.get()) return@synchronized
         val t0 = SystemClock.elapsedRealtime()
         // The chat's name alone first: the read below can outlast the sheet's wait, and with the sheet up the app beneath can't be read.
         val app = topApp()
         val open = app?.packageName?.toString()?.takeIf { Gate.messagingApp(it, smsApp()) }?.let { p ->
             placeOf(app, p)?.also {
                 val name = clip(sendTo(app, p).joinToString(", "), MAX_CALLEE)
-                under = Under(p, "app: $p | open at \u201c$name\u201d; the rest was read too late, phone screen prints it", it, listOf { Agent.readThirdParty() })
+                if (read == reads.get()) under = Under(p, "app: $p | open at \u201c$name\u201d; the rest was read too late, phone screen prints it", it, listOf { Agent.readThirdParty() })
             }
         }
         val effects = ArrayList<() -> Unit>()
@@ -497,11 +500,12 @@ class MittenService : AccessibilityService() {
         // lastApp is unknown until a window changes after Mitten starts, so a sheet opened on home right then reads home.
         val ok = blockedScreen == null && pkg != null && pkg != launcher() && !text.startsWith("screen unavailable")
         if (blockedScreen == UNREAD) blockedScreen = null
-        if (ok) under = Under(pkg, text, open?.takeIf { it.startsWith("$pkg\u0000") }, effects)
+        if (ok && read == reads.get()) under = Under(pkg, text, open?.takeIf { it.startsWith("$pkg\u0000") }, effects)
         Log.i("mitten", "read the screen under the sheet in ${SystemClock.elapsedRealtime() - t0} ms: ${if (ok) "$pkg, ${nodes.size} elements, ${text.lines().size} lines, ${text.length} chars" else "not carried"}")
     }
 
     private fun takeUnder(): String? {
+        reads.incrementAndGet()
         val u = under ?: behind ?: return null
         under = null
         // The app that shared text is not what the next task in that sheet is about.
