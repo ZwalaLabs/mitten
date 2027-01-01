@@ -3266,7 +3266,13 @@ class MittenService : AccessibilityService() {
         val hides = hiddenApp()
         val front = topApp()?.packageName?.toString()
         // As split screen comes back from under the sheet, the listed half can stand there alone for a moment.
-        if (front != null && !hides) return Gate.shut(front) && (looks == 0 || Gate.shut(lastApp) || Thread.sleep(SHEET_POLL_MS).let { privateFront(looks - 1) })
+        if (front != null && !hides) {
+            if (!Gate.shut(front) || Gate.shut(lastApp)) return Gate.shut(front)
+            if (looks > 0) return Thread.sleep(SHEET_POLL_MS).let { privateFront(looks - 1) }
+            // It stayed as the other half of split screen went, and no event said so.
+            if (Agent.running && sawRun == Agent.logId) cameUp = Agent.logId
+            return true
+        }
         // Till an app just opened is drawn, that event names the one before it: told so, the agent said Clock was on the list when only Maps was.
         if (Gate.shut(lastApp.takeUnless { MittenActivity.visible() && !hides })) return looks == 0 || Thread.sleep(SHEET_POLL_MS).let { privateFront(looks - 1) }
         return hides && front == null && unnamed()
