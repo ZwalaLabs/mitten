@@ -133,7 +133,7 @@ class AskActivity : Activity() {
     private var touched = false
     private val autoHide = object : Runnable {
         override fun run() {
-            if (isFinishing || touched || field.text.isNotEmpty() || !showResult || Agent.running || Agent.waiting || listening) return
+            if (isFinishing || touched || typed || field.text.isNotEmpty() || !showResult || Agent.running || Agent.waiting || listening) return
             if (Agent.proposal() != null || Agent.memory() != null) return
             if (Speaker.speaking) sheet.postDelayed(this, HIDE_POLL_MS) else finish()
         }
@@ -697,7 +697,7 @@ class AskActivity : Activity() {
     private fun type(fill: String?, reply: Boolean = false) {
         if (Agent.running) return
         typed = true
-        showResult = reply && showResult
+        showResult = reply && showResult && Agent.repliable
         oops = false
         trouble = null
         fill?.let {
