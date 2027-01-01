@@ -27,7 +27,10 @@ object Gate {
     @Volatile
     var emergencyIn: Set<String> = emptySet()
 
-    fun isPrivate(pkg: String?) = pkg != null && pkg in privateApps && pkg !in emergencyIn
+    fun isPrivate(pkg: String?) = pkg != null && pkg in privateApps
+
+    // What the run may not open, read or touch: an emergency call lets in only the run that makes it, not notifications, rules or another call.
+    fun shut(pkg: String?) = isPrivate(pkg) && pkg !in emergencyIn
 
     // Android's runtime permission question and its permission pages; Mitten never grants itself, or any app, a permission.
     private val PERMISSION_APPS = setOf("com.google.android.permissioncontroller", "com.android.permissioncontroller", "com.google.android.packageinstaller", "com.android.packageinstaller", "com.coloros.securitypermission")
@@ -760,7 +763,7 @@ object Gate {
         mitten(pkg) -> OFF_LIMITS
         pkg == TERMUX || pkg.startsWith("$TERMUX.") -> TERMUX_OFF
         pkg in PERMISSION_APPS -> PERMISSION_OFF
-        isPrivate(pkg) -> PRIVATE
+        shut(pkg) -> PRIVATE
         else -> null
     }
 

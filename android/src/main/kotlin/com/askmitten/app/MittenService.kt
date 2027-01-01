@@ -717,7 +717,7 @@ class MittenService : AccessibilityService() {
         if (Gate.offLimits(pkg) == Gate.TERMUX_OFF) leaveTermux()
         if (pkg != null && pkg != packageName && pkg != SYSTEM_UI && pkg != keyboard()) {
             if (pkg != under?.pkg) under = null
-            if (pkg != lastApp && Agent.running && Gate.isPrivate(pkg)) cameUp = Agent.logId
+            if (pkg != lastApp && Agent.running && Gate.shut(pkg)) cameUp = Agent.logId
             lastApp = pkg
             if (pkg == launcher()) Agent.wentHome(this)
         }
@@ -1240,7 +1240,7 @@ class MittenService : AccessibilityService() {
     }
 
     // A launcher intent opens a browser's own tab, never the Custom Tab a card page may be in, so there's no Open button.
-    private fun turnApp(pkg: String?) = pkg?.takeUnless { Gate.isPrivate(it) || it == packageName || it == SYSTEM_UI || it == keyboard() || it in browsers() }
+    private fun turnApp(pkg: String?) = pkg?.takeUnless { Gate.shut(it) || it == packageName || it == SYSTEM_UI || it == keyboard() || it in browsers() }
 
     private fun handedBack(): String? = handBack?.takeIf { it.third == Agent.logId }?.let { HANDED_BACK + "\"${it.first}\" Send no more commands." }
 
@@ -2808,7 +2808,7 @@ class MittenService : AccessibilityService() {
         return synchronized(nodes) {
             if (Agent.halted()) return STOPPED
             if (Agent.waiting) return WAITING
-            if (Gate.isPrivate(pkg)) return Gate.PRIVATE
+            if (Gate.shut(pkg)) return Gate.PRIVATE
             Agent.note(note ?: "opening $app")
             val moved = moveSheet()
             if (Agent.halted()) return STOPPED
@@ -3163,7 +3163,7 @@ class MittenService : AccessibilityService() {
     private fun privateTurn(): String {
         toldPrivate = Agent.logId
         Log.i("mitten", "left an app on the user's list to them")
-        return if (hiddenApp() && !Gate.isPrivate(lastApp)) HIDDEN_TURN else PRIVATE_TURN
+        return if (hiddenApp() && !Gate.shut(lastApp)) HIDDEN_TURN else PRIVATE_TURN
     }
 
     // A window still being drawn has no root to name its app; the last window event does.
@@ -3171,9 +3171,9 @@ class MittenService : AccessibilityService() {
     private fun privateFront(looks: Int = DRAWN_LOOKS): Boolean {
         val hides = hiddenApp()
         val front = topApp()?.packageName?.toString()
-        if (front != null && !hides) return Gate.isPrivate(front)
+        if (front != null && !hides) return Gate.shut(front)
         // Till an app just opened is drawn, that event names the one before it: told so, the agent said Clock was on the list when only Maps was.
-        if (Gate.isPrivate(lastApp.takeUnless { MittenActivity.visible() && !hides })) return looks == 0 || Thread.sleep(SHEET_POLL_MS).let { privateFront(looks - 1) }
+        if (Gate.shut(lastApp.takeUnless { MittenActivity.visible() && !hides })) return looks == 0 || Thread.sleep(SHEET_POLL_MS).let { privateFront(looks - 1) }
         return hides && front == null && unnamed()
     }
 
@@ -3188,7 +3188,7 @@ class MittenService : AccessibilityService() {
         // Counted, not timed: a hidden window answers at once, and one that is only slow holds each look until it can.
         repeat(DRAWN_LOOKS) {
             Thread.sleep(SHEET_POLL_MS)
-            topApp()?.let { return Gate.isPrivate(it.packageName?.toString()) }
+            topApp()?.let { return Gate.shut(it.packageName?.toString()) }
             if (!hiddenApp()) return false
         }
         cameUp = Agent.logId
@@ -6024,7 +6024,7 @@ class MittenService : AccessibilityService() {
         // A name opens that launcher entry: the package's own launch intent opens Phone for "Contacts" on the Oppo.
         val byName = hit.pkg.lowercase() != want
         // During a call its screen opens from its notification; the app's own entry may open its call list instead (Google Phone).
-        if (hit.pkg in callApps() && NotifReader.showCall(this, callApps().filterNot(Gate::isPrivate).toSet())) return "opened the screen of the call that is on"
+        if (hit.pkg in callApps() && NotifReader.showCall(this, callApps().filterNot(Gate::shut).toSet())) return "opened the screen of the call that is on"
         return (if (byName) launchEntry(hit, fresh) else null) ?: launch(hit.pkg, fresh) ?: "error: no app matching \"$app\"; run `phone apps`"
     }
 
