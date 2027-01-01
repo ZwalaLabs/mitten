@@ -6,7 +6,7 @@ metadata:
   covers: chats, send a message, read messages, send a photo, calls, export a chat
   rom: any
   verified-on: Oppo A5 2020, ColorOS 7.1, WhatsApp Business 2.26.49.78
-  version: 13
+  version: 14
 ---
 
 ## Fast paths
@@ -20,15 +20,12 @@ metadata:
 ## Where things are
 
 - Chats: unread rows end "· 2 unread messages"; none says who wrote last.
-- A chat: oldest first, the lowest row newest, whatever its time; the user's own end "· Read", "· Delivered" or "· Sent"; a photo shows only its time.
+- A chat: oldest first, the lowest row newest; a photo shows only its time.
 
 ## Recipes
 
 - A client's page: in their chat, `phone do 'tap "More options"' 'tap "More"' 'tap "Export chat"' 'tap "Without media"'`, then `phone client`, even if the last one fails: it picks Mitten in the share list. Never tap there: any other row gets the chat. Other language: same steps, never "Clear chat". If WhatsApp refuses, say why.
-- Read aloud: sender and text, newest first; `phone swipe down` only if too few show. A voice note can't be read: say so.
-- A photo, latest or by date: in the chat tap "Attach"; its gallery lists `"Photo, date …"`, newest first. Tap it, then "Send 1 media" under the sending rules. One a tap won't select is broken: take the next and say so (dated: tell the user).
-- No chat opens: say so; message no one else.
-
-## Gotchas
-
+- Show one message not on screen: in the chat, `phone do 'tap "More options"' 'tap "Search"' 'type "Search…" "3 of its words"' 'key search'`, then point at its row by number, not at the search box.
+- Read aloud: sender and text, newest first. A voice note can't be read: say so.
+- A photo, latest or by date: in the chat tap "Attach"; its gallery lists `"Photo, date …"`, newest first. Tap it, then "Send 1 media" under the sending rules. One a tap won't select is broken: take the next and say so.
 - Never tap "Forward image" or "Forward": they send to other chats.
