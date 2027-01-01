@@ -1098,7 +1098,7 @@ class Case:
         if "NotifReader" in b.get("listeners", ""):
             steps.append(("notification access", lambda: d.sh(f"cmd notification allow_listener {PKG}/com.askmitten.app.NotifReader")))
         # A call the case placed rings out on the emulator's modem until it is hung up.
-        steps.append(("call", lambda: d.call_state() and d.sh("input keyevent KEYCODE_ENDCALL")))
+        steps.append(("call", self.hang_up))
         if b.get("ask_first"):
             steps.append(("ask before acting", lambda: self.set_ask_first(False)))
         if b.get("speak_off"):
@@ -1888,6 +1888,23 @@ class Case:
         tasks = [t for t in re.split(r"\n\s+\* Task\{", d.sh("dumpsys activity activities")) if "com.google.android.apps.maps" in t]
         notes = [b for b in d.notifications().split("NotificationRecord(")[1:] if "pkg=com.google.android.apps.maps" in b]
         return urllib.parse.unquote_plus(" ".join(tasks + notes))
+
+    def hang_up(self):
+        d = self.d
+        if not d.call_state():
+            return
+        d.sh("input keyevent KEYCODE_ENDCALL")
+        time.sleep(2)
+        if not d.call_state():
+            return
+        # Android won't let the key end an emergency call, and the modem keeps it through a restart: "Hang Up" on its notification, the top one.
+        d.sh("input keyevent KEYCODE_WAKEUP; cmd statusbar expand-notifications")
+        time.sleep(3)
+        d.sh(f"input tap {int(307 * self.scale)} {int(857 * self.scale)}")
+        time.sleep(3)
+        d.sh("cmd statusbar collapse")
+        if d.call_state():
+            raise EnvError("couldn't hang up the call")
 
     def check(self, chk, last, users, rule_runs, steps, sms):
         d = self.d
