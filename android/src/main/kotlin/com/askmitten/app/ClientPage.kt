@@ -61,7 +61,7 @@ object ClientPage {
         Agent.readPages(ctx, found.filter { who.isNotEmpty() || it.top != null || it.agreed().isNotEmpty() || unseen(it, people) }.map { it.id })
         Agent.readThirdParty()
         AgentLoop.untrace()
-        if (who.isEmpty()) return "$HEAD\n${everyone(ctx, all, people, ::name, ::safe)}\nThe days are when it was said, not when it is due. The two lists answer different questions: \"who am I keeping waiting\" is the first alone, \"who is keeping me waiting\" the second alone; name nobody from the other, not even as an aside.\n$end"
+        if (who.isEmpty()) return "$HEAD\n${everyone(ctx, all, people, ::name, ::safe)}\nA day after \"said\" is when it was said, not when it is due. The two waiting lists answer different questions: \"who am I keeping waiting\" is the first alone, \"who is keeping me waiting\" the second alone; name nobody from the other, not even as an aside.\n$end"
         val several = if (found.size == 1) "" else "${found.size} pages fit \"$who\": " + found.joinToString("; ") { "${name(it)}, up to ${day(RunRows.date(people.heard(it)))}" } +
             ". If you can't tell which the user means, ask them.\n"
         val pages = if (found.size > MAX_PAGES) "Run it again with the full name." else found.joinToString("\n\n") { page(ctx, it, people, ::name, ::safe) } + "\n$end" + ask(found, ::name)
