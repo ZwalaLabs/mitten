@@ -2968,7 +2968,8 @@ class MittenService : AccessibilityService() {
         if (!Agent.interactive) return "error: one-time tasks, routines and rules can only be paused or resumed in a task the user started"
         val rule = ruleNumber(id)?.let { n -> Rules.load(this).firstOrNull { it.id == n } }
         val s = Schedules.load(this).firstOrNull { it.id == id }
-        val what = if (rule != null) "${Wording.spoken(rule)}: ${rule.task}" else if (s != null) "${Wording.spoken(this, s)}: ${s.task}" else return "error: nothing saved has id $id; run `phone saved`"
+        val what = if (rule != null) "${Wording.spoken(Rules.unnamed(rule))}: ${rule.task}" else if (s != null) "${Wording.spoken(this, s)}: ${s.task}"
+            else return "error: nothing saved has id $id; run `phone saved`, or `phone media ${if (pause) "pause" else "play"}` for music or a video"
         // Asked to pause an evening summary that isn't saved, it paused the morning note in 11 of 12 runs, whatever the list told it.
         if (pause) {
             notMeant(if (s != null) Wording.noun(s) else "rule", what, if (s != null) runs(s) else RULE_RUNS, "paused")?.let { return it }
@@ -2976,7 +2977,7 @@ class MittenService : AccessibilityService() {
         }
         if (rule != null) Rules.setPaused(this, rule, pause) else Schedules.setPaused(this, id, pause)
         // Named, as with the list alone it once told the user that another one runs again.
-        return (if (pause) "paused \"$what\": it stays saved and won't run until `phone resume $id`\n" else "\"$what\" runs again\n" + if (rule != null) Rules.asleep(this) else "") + SavedTasks.list(this)
+        return (if (pause) "paused \"$what\": it stays saved and won't run until the user asks for it again (`phone resume $id`)\n" else "\"$what\" runs again\n" + if (rule != null) Rules.asleep(this) else "") + SavedTasks.list(this)
     }
 
     // Why this one stays, or null to cancel it. about: what its own words leave out, for the check alone.
