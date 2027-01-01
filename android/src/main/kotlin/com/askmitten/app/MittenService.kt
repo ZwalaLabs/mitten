@@ -2035,13 +2035,14 @@ class MittenService : AccessibilityService() {
         if (root == null || pkg == null || hiddenApp()) return pkg to LOOK_HIDDEN
         hidden(root)?.let { return pkg to refused(it) }
         if (Gate.moneyApp(pkg)) return pkg to "error: not looked at: ${appName(pkg)} handles money, so its screen isn't sent anywhere; work from phone screen"
-        val printed = shown.lineSequence().firstOrNull { it.startsWith("app: ") }?.removePrefix("app: ")?.substringBefore(" |")
-        if (pkg != (was ?: printed)) return pkg to "error: not looked at: the screen changed to another app; run phone screen first"
+        if (pkg != (was ?: printed())) return pkg to "error: not looked at: the screen changed to another app; run phone screen first"
         // The last printed screen was this app's, so what it was refused for (a PIN prompt) still holds.
         blockedScreen?.let { return pkg to it }
         if (root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.isPassword == true) return pkg to "error: not looked at: a password box is in focus; leave it to the user"
         return pkg to null
     }
+
+    private fun printed() = shown.lineSequence().firstOrNull { it.startsWith("app: ") }?.removePrefix("app: ")?.substringBefore(" |")
 
     // A notification dropping in over the app shows as a SystemUI window near the top, taller than the status bar (a Clock
     // timer's sits at 157-499 px on a 2400 px screen).
@@ -5579,6 +5580,7 @@ class MittenService : AccessibilityService() {
         while (Agent.sheet != null && SystemClock.elapsedRealtime() < until && !Agent.halted()) Thread.sleep(POLL_MS)
         Thread.sleep(SHOT_SETTLE_MS)
         // A picture keeps whatever a screen read would hide: Mitten's own and Termux's screens, money apps and secrets.
+        val was = printed()
         val seen = read()
         val pkg = seen.lineSequence().first().takeIf { it.startsWith("app: ") }?.removePrefix("app: ")?.substringBefore(" |")
         if (blockedScreen == Gate.PRIVATE) return if (cameUp == Agent.logId) shown else Gate.PRIVATE
@@ -5586,6 +5588,8 @@ class MittenService : AccessibilityService() {
         if (pkg == null || hiddenApp() || pkg == SYSTEM_UI || blockedScreen != null || Gate.moneyApp(pkg) || privateShows()) {
             return NOT_TAKEN
         }
+        // While windows come and go, a listed app's can be missing from the list and still be on the screen.
+        if (Gate.privateApps.isNotEmpty() && was != null && was != pkg) return "error: not taken: the screen changed to another app; run phone screen first"
         val app = pkg?.let { Skills.label(this, it) }
         Agent.note("taking a screenshot")
         injected()
