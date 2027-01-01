@@ -296,8 +296,9 @@ class MittenService : AccessibilityService() {
         private const val SAME = "; the screen reads the same as before. It may still be loading, or show the change only as a colour or a picture. " +
             "Before anything else run phone wait 2"
         private const val SAME_LOOK = ", then ask phone look whether it worked"
+        private const val SAME_BLIND = ". A second tap may undo the first, so tap it again only if the task can't go on without it"
         private const val SAME_AGAIN = "; the screen reads the same again after tapping this. %s, don't tap it again, by coordinates, in phone do " +
-            "or after a reload either: finish now and tell the user what it didn't do, unless another page or app can do it"
+            "or after a reload either: skip that part, say why and do the rest, unless another page or app can do it"
         private const val SAME_ONCE = "; the screen reads the same as before"
         private const val STILL_THERE = "; it is still on the screen"
         private const val ONCE = ", but it may well have gone through. Don't tap it again, even if nothing changes: "
@@ -3545,7 +3546,12 @@ class MittenService : AccessibilityService() {
         if (tapped != null) idleTaps = (idleTaps + tapped).takeLast(MAX_IDLE_TAPS)
         if (once != null) return "$result${if (reads(shown) == reads(before)) SAME_ONCE else STILL_THERE}$ONCE$once\n$screen"
         val look = Endpoint.canLook(this) && lookable(null).second == null
-        val note = if (again) SAME_AGAIN.format(if (look) "If phone look shows no change either" else "Unless it only changes a colour or a picture") else if (look) SAME + SAME_LOOK else SAME
+        val note = when {
+            again -> SAME_AGAIN.format(if (look) "If phone look shows no change either" else "Unless it only changes a colour or a picture")
+            look -> SAME + SAME_LOOK
+            typed == null -> SAME + SAME_BLIND
+            else -> SAME
+        }
         return "$result$note\n$screen"
     }
 
