@@ -2415,7 +2415,9 @@ class MittenService : AccessibilityService() {
         val asked = p["app"].orEmpty().trim()
         if ("app" in p && asked.isEmpty()) return "error: say which app after --app: phone call \"Kenji\" --app WhatsApp"
         val found = if (asked.isEmpty()) null else callableApp(asked) ?: return "error: not called: no app matching \"$asked\"; run phone apps, or leave out --app for a phone call"
-        if (Gate.isPrivate(found?.first ?: getSystemService(android.telecom.TelecomManager::class.java).defaultDialerPackage)) return Gate.PRIVATE
+        val urgent = (found == null || found.first in callApps()) && Contacts.emergency(this, who)
+        if (!urgent && Gate.isPrivate(found?.first ?: getSystemService(android.telecom.TelecomManager::class.java).defaultDialerPackage)) return Gate.PRIVATE +
+            ". Only an emergency number still goes through: phone call \"112\", or the one for where they are"
         found?.let { f -> Gate.offLimits(f.first)?.let { return "error: not called: ${f.second} is off limits to Mitten. Don't call another way; tell the user" } }
         // The dialler named as the app is the phone's own call.
         val app = found?.takeUnless { it.first in callApps() }
@@ -2564,6 +2566,7 @@ class MittenService : AccessibilityService() {
         }
         val direct = !emergency && checkSelfPermission(android.Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
         val i = Intent(if (direct) Intent.ACTION_CALL else Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", c.number, null))
+        if (emergency) Gate.emergencyIn = handler(i)?.first
         // Approved just before the intent goes, not after: the call can go live while start() still waits, and an unexpected call stops the run.
         val out = (instance ?: this).start(i, if (direct) "the phone" else "the dialler", handler(i)?.first, note = if (direct) "calling ${c.shown()}" else null) {
             Agent.approveCall(if (direct) null else c.number)

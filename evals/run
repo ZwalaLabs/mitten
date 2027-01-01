@@ -317,8 +317,8 @@ def number(name, contacts):
     """The number a case means by a roster name or first name; a roster name saved on the device under another number stops the case."""
     if name in UNSAVED:
         return contacts.get(name) or UNSAVED[name]
-    # A literal number, such as the eval AVD's own line (+15551234567) for texts to the user themself.
-    if re.fullmatch(r"\+\d{8,15}", name):
+    # A literal number, such as the eval AVD's own line (+15551234567) for texts to the user themself, or an emergency one.
+    if re.fullmatch(r"\+\d{8,15}|\d{3}", name):
         return name
     full = next((n for n in ROSTER if n == name or n.split()[0] == name), None)
     if not full:

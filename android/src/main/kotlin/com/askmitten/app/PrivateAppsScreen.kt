@@ -32,7 +32,7 @@ class PrivateAppsScreen(app: MittenActivity) : PageScreen(app) {
     private var rows = emptyList<Pair<String, View>>()
 
     init {
-        title("apps i stay out of", "turn one on, and i won't open it, or read its screen or notifications. i may still see it in places apps share, like the notification shade.")
+        title("apps i stay out of", "turn one on, and i won't open it, or read its screen or notifications. i may still see it in places apps share, like the notification shade. an emergency call you ask for still goes through.")
         body.addView(field, lp { topMargin = c.dp(Space.s16) })
         body.addView(list, lp { topMargin = c.dp(Space.s16) })
         body.addView(none)

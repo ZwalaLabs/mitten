@@ -1403,6 +1403,7 @@ object Agent {
         callOn = false
         tappedAt = 0L
         seenCodes.clear()
+        Gate.emergencyIn = null
         sent.clear()
         wrote.clear()
         sends = 0
@@ -1532,6 +1533,7 @@ object Agent {
         }
         typedDraft = null
         draft = null
+        Gate.emergencyIn = null
         val alone = unattended() && !watched
         val answered = !stopped && alone
         val asked = Features.SPEECH && (aloud || (watched && (Prefs.speakAnswers(ctx) || (say && interactive))))
