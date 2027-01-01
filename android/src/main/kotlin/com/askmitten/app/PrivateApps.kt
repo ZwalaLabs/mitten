@@ -47,6 +47,7 @@ object PrivateApps {
         if (Gate.privateApps != was) Agent.forgetLast()
         (Gate.privateApps - was).forEach {
             NotifReader.forget(ctx, it)
+            Agent.forgetDraft(it)
             Rules.forget(ctx, it)
         }
         (was - Gate.privateApps).forEach(NotifReader::recall)

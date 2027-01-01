@@ -4478,7 +4478,7 @@ class MittenService : AccessibilityService() {
         // Only another app's chat can hold a draft; reading Mitten's own active window instead waited out Android's 5 s timeout.
         val root = topApp() ?: return@synchronized
         val pkg = root.packageName?.toString() ?: return@synchronized
-        if (!Gate.messagingApp(pkg, smsApp())) return@synchronized
+        if (Gate.shut(pkg) || !Gate.messagingApp(pkg, smsApp())) return@synchronized
         val f = messageFields(root, pkg).firstOrNull { !notAMessage(it) && !recipientField(it) && hints(it).none { h -> SUBJECT.containsMatchIn(h) } } ?: return@synchronized
         val text = boxText(f).takeIf { it.isNotBlank() } ?: return@synchronized
         Agent.offerDraft(text, pkg, Gate.chatKey(chatOf(root, pkg)), sendTo(root, pkg).joinToString(", "))
