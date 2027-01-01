@@ -188,6 +188,20 @@ class GateTest {
     }
 
     @Test
+    fun privateApps() {
+        Gate.privateApps = setOf("com.savannabank.app")
+        try {
+            assertEquals(Gate.PRIVATE, Gate.offLimits("com.savannabank.app"))
+            assertEquals(null, Gate.offLimits("com.savannabank.app.pro"))
+            assertEquals(null, Gate.offLimits("com.savannabank"))
+            assertEquals(Gate.PRIVATE, Gate.decide("android.intent.action.VIEW", Gate.Args("com.savannabank.app", null, null, emptyList()), null).error)
+        } finally {
+            Gate.privateApps = emptySet()
+        }
+        assertEquals(null, Gate.offLimits("com.savannabank.app"))
+    }
+
+    @Test
     fun offLimitsPackages() {
         assertEquals(Gate.OFF_LIMITS, Gate.offLimits("com.askmitten.app"))
         assertEquals(Gate.TERMUX_OFF, Gate.offLimits("com.termux"))

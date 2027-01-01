@@ -262,10 +262,10 @@ object AgentLoop {
         // Started first, so the reply judge runs while the rest of the prompt is built.
         val offer = runCatching { NotifReply.offer(ctx, Agent.task) }.getOrNull()
         // Reading the defaults took 498 ms on the emulator (2026-12-17), so it runs beside the rest of the prompt.
-        val defaultsLater = java.util.concurrent.FutureTask { Defaults.summary(ctx) }.also { thread(name = "mitten-defaults", isDaemon = true) { it.run() } }
+        val defaultsLater = java.util.concurrent.FutureTask { Defaults.summary(ctx, private = false) }.also { thread(name = "mitten-defaults", isDaemon = true) { it.run() } }
         // Matched on the user's own words: a rule's prompt also quotes other people's.
         Skills.fresh()
-        val on = Skills.on(ctx)
+        val on = Skills.on(ctx).filterNot { Gate.isPrivate(it.second) }
         val draft = Agent.draft
         val cards = Skills.upFront(ctx, Agent.task, on).let { c ->
             val card = draft?.let { d -> on.firstOrNull { it.second == d.pkg }?.first }

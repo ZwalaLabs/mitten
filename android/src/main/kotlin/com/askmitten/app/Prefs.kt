@@ -40,6 +40,12 @@ object Prefs {
         if (!twoSided(ctx, pkg)) prefs(ctx).edit().putStringSet(TWO_SIDED, prefs(ctx).getStringSet(TWO_SIDED, null).orEmpty() + pkg).apply()
     }
 
+    private const val PRIVATE_APPS = "private_apps"
+
+    fun privateApps(ctx: Context): Set<String> = prefs(ctx).getStringSet(PRIVATE_APPS, null).orEmpty().toSet()
+
+    fun setPrivateApps(ctx: Context, pkgs: Set<String>) = prefs(ctx).edit().putStringSet(PRIVATE_APPS, pkgs).apply()
+
     private const val TAB = "show_tab"
 
     fun showTab(ctx: Context) = prefs(ctx).getBoolean(TAB, true)

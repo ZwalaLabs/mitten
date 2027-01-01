@@ -1101,7 +1101,8 @@ object Agent {
 
     // This run started by waking a dark phone, so nobody may be there to hear it.
     @Volatile
-    private var woken = false
+    var woken = false
+        private set
 
     // When a rule or schedule last woke the screen to start, by origin; a run that starts soon after it is "woken".
     private val wokeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1377,6 +1378,13 @@ object Agent {
         if (run) runOrQueue(ctx, p.prompt, p.display, p.origin, watched = true)
     }
 
+    // Drops what a rule has waiting here: its open question and its queued run.
+    @Synchronized
+    fun unqueue(ctx: Context, origin: String) {
+        queue.removeAll { it.origin == origin }
+        proposals.entries.firstOrNull { it.value.origin == origin }?.let { decide(ctx, it.key, false) }
+    }
+
     private fun ruleIntent(ctx: Context, id: Int, run: Boolean): PendingIntent =
         PendingIntent.getBroadcast(
             ctx, 1000 + id * 2 + (if (run) 0 else 1),
@@ -1454,6 +1462,7 @@ object Agent {
         // The last task's draft may be carried into this run, so a calendar code in it stays out of what is kept of this one too.
         toldCodes.retainAll { code -> lastDraft?.let { Memory.holds(it.text, code) } == true }
         seenCodes.keys.retainAll(toldCodes)
+        Gate.emergencyIn = emptySet()
         sent.clear()
         wrote.clear()
         sends = 0
@@ -1486,7 +1495,7 @@ object Agent {
         typedDraft = null
         // Only Try again says where it comes from, and it runs its task as it ran.
         val carries = { at: Long -> loop && source == RunSource.USER && from == null && !shared && SystemClock.elapsedRealtime() - at < DRAFT_MS }
-        draft = lastDraft?.takeIf { carries(it.at) }
+        draft = lastDraft?.takeIf { carries(it.at) && !Gate.isPrivate(it.pkg) }
         draft?.let { Log.i("mitten", "carried a draft from the last task") }
         last = lastTask?.takeIf { draft == null && carries(it.at) }
         last?.let { Log.i("mitten", "carried the last task") }
@@ -1596,6 +1605,9 @@ object Agent {
         typedDraft = null
         draft = null
         last = null
+        // It could read the phone app, which is off limits again now.
+        val urgent = Gate.emergencyIn.isNotEmpty()
+        Gate.emergencyIn = emptySet()
         val alone = unattended() && !watched
         val answered = !stopped && alone
         val asked = Features.SPEECH && (aloud || (watched && (Prefs.speakAnswers(ctx) || (say && interactive))))
@@ -1606,7 +1618,7 @@ object Agent {
         val turn = (handOver ?: if (resultOk && YOUR_TURN.containsMatchIn(text)) MittenService.turnApp().orEmpty() else null)?.takeIf { resultOk }
         handOver = null
         handedBack = turn
-        lastTask = if (source != RunSource.USER || !inApp || lastDraft != null) null else Last(
+        lastTask = if (source != RunSource.USER || !inApp || lastDraft != null || urgent) null else Last(
             userWords, RunLog.plain(text), if (stopped) "the user stopped it" else if (turn != null) "it left a step to the user" else if (resultOk) "done" else "not done",
             about.toSet(), AgentLoop.untraced(), sawThirdParty, onShared, sent.mapNotNull(Gate::repeatKey).toSet(),
         )

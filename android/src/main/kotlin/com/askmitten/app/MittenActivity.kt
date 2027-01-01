@@ -22,7 +22,7 @@ abstract class Screen(val app: MittenActivity) {
 }
 
 class MittenActivity : Activity() {
-    enum class Page(val texts: Texts = Texts.SMALL) { HOME(Texts.MAIN), MENU, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, ACTIVITY, RUN, MEMORY, SETUP(Texts.MAIN), PEOPLE(Texts.MAIN), CLIENT(Texts.MAIN), CALL(Texts.MAIN) }
+    enum class Page(val texts: Texts = Texts.SMALL) { HOME(Texts.MAIN), MENU, SAVED_TASKS, SAVED_TASK, SKILLS, SKILL, SETTINGS, ENGINE, PRIVACY, PRIVATE_APPS, ACTIVITY, RUN, MEMORY, SETUP(Texts.MAIN), PEOPLE(Texts.MAIN), CLIENT(Texts.MAIN), CALL(Texts.MAIN) }
 
     class Entry(val page: Page, val arg: Any? = null)
 
@@ -276,6 +276,7 @@ class MittenActivity : Activity() {
         Page.SETTINGS -> SettingsScreen(this)
         Page.ENGINE -> EngineScreen(this)
         Page.PRIVACY -> PrivacyScreen(this)
+        Page.PRIVATE_APPS -> PrivateAppsScreen(this)
         Page.SAVED_TASKS -> SavedTasksScreen(this)
         Page.SAVED_TASK -> SavedTaskScreen(this, e.arg as SavedTaskRef)
         Page.SKILLS -> SkillsScreen(this)

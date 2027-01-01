@@ -18,6 +18,9 @@ object Media {
     private const val POLL_MS = 200L
     private const val MAX_TITLE = 100
 
+    private const val KEPT = "something is playing in an app on the user's own list of apps you stay out of, so you can't say what it is or control it; " +
+        "tell them so, kindly, and that they can change that in Mitten's settings, under \u201capps i stay out of\u201d"
+
     private fun sessions(ctx: Context): List<MediaController>? = runCatching {
         ctx.getSystemService(MediaSessionManager::class.java).getActiveSessions(ComponentName(ctx, NotifReader::class.java))
     }.getOrNull()
@@ -48,19 +51,21 @@ object Media {
 
     // read runs only when a title or artist comes back: until then no one else's words reached the run, so its links stay unchecked.
     fun now(ctx: Context, read: () -> Unit): String {
-        val all = sessions(ctx) ?: return blind(ctx)
+        val (kept, all) = (sessions(ctx) ?: return blind(ctx)).partition { Gate.isPrivate(it.packageName) }
         val active = all.filter { it.playbackState != null || it.metadata != null }
-        if (active.isEmpty()) return if (music(ctx)) "something is playing, but no app says what" else "nothing is playing"
+        val unnamed = if (kept.any(::playing)) KEPT else null
+        if (active.isEmpty()) return unnamed ?: if (music(ctx)) "something is playing, but no app says what" else "nothing is playing"
         read()
-        return active.joinToString("\n") { line(ctx, it) }
+        return (active.map { line(ctx, it) } + listOfNotNull(unnamed)).joinToString("\n")
     }
 
     // note runs once the request is valid, so a typo never shows the user a step that didn't happen.
     fun press(ctx: Context, what: String, note: (String) -> Unit): String {
         val w = what.trim().lowercase()
         if (w !in setOf("pause", "play", "next", "previous")) return "error: $USAGE"
-        val all = sessions(ctx) ?: return key(ctx, w, note)
+        val (kept, all) = (sessions(ctx) ?: return key(ctx, w, note)).partition { Gate.isPrivate(it.packageName) }
         val live = all.firstOrNull(::playing)
+        if (live == null && w != "play" && kept.any(::playing)) return "error: not done: $KEPT"
         val c = when (w) {
             "play" -> live ?: all.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PAUSED } ?: all.firstOrNull()
             else -> live ?: all.firstOrNull()
