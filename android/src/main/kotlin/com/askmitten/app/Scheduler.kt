@@ -444,11 +444,11 @@ object Scheduler {
         drain(ctx)
     }
 
-    fun finished(ctx: Context, origin: String?, title: String, text: String) {
+    fun finished(ctx: Context, origin: String?, title: String, text: String, keep: Boolean = false) {
         if (origin == null || !origin.startsWith(ORIGIN)) return
         val id = origin.removePrefix(ORIGIN)
         synchronized(this) { cleared.remove(id) }
-        Schedules.finished(ctx, id, title, text)
+        Schedules.finished(ctx, id, title, text, keep)
     }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("scheduler", Context.MODE_PRIVATE)

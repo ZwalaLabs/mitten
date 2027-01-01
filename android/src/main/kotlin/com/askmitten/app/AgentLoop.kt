@@ -181,6 +181,7 @@ object AgentLoop {
                 runCatching { end(ctx, r, e.message ?: "", failed = true) }
             } catch (e: TooOld) {
                 Log.w(TAG, "run $id: this version is too old for the proxy")
+                r.why = TOO_OLD
                 runCatching { end(ctx, r, Endpoint.TOO_OLD, failed = true) }
             } catch (e: TooLarge) {
                 Log.w(TAG, "run $id: the request grew too large for the model")
@@ -1180,6 +1181,8 @@ object AgentLoop {
 
     private class TooOld : Exception()
 
+    private const val TOO_OLD = "too_old"
+
     private class TurnTimeout : IOException("no answer within ${TURN_MS / 1000} s")
 
     // Failed before the body was sent (no network, a connect timeout), so the host isn't to blame and the session stays.
@@ -1363,6 +1366,6 @@ object AgentLoop {
         val said = synchronized(Agent) { unread(text, generateSequence { r.added.poll() }.toList()) }
         if (submitAt > 0) Log.i(TAG, "run ${r.id} ends ${SystemClock.elapsedRealtime() - submitAt} ms after submit")
         if (!offered) offerDraft(r, failed)
-        Agent.done(ctx, said, r.id, failed = failed, say = say, glance = glance, seen = seen)
+        Agent.done(ctx, said, r.id, failed = failed, say = say, glance = glance, seen = seen, tooOld = r.why == TOO_OLD)
     }
 }

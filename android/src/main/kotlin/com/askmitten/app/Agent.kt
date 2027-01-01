@@ -1566,7 +1566,8 @@ object Agent {
     // other people's words; a rule or schedule speaks only if it was saved to.
     // glance: it ended with `phone done --glance`, or in one instant step.
     // seen: the screen already shows the user how it ended (an answer pointed at, their own last tap), so no sheet covers it.
-    fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, glance: Boolean = false, seen: Boolean = false) {
+    // tooOld: the proxy turned this version away, so only the newest one helps, and a one-time task is kept for it.
+    fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, glance: Boolean = false, seen: Boolean = false, tooOld: Boolean = false) {
         if (!running || id != runId) return
         // Replies stay in Activity and show as notifications, so a code read this run never comes back in one.
         val kept = heldSends.takeIf { it.isNotEmpty() }?.let { "\n" + Wording.heldBack(it) }.orEmpty()
@@ -1633,7 +1634,7 @@ object Agent {
         this.outcome = outcome
         Analytics.runEnded(outcome, declined)
         AgentLoop.ended(id, outcome, handedBack = turn != null)
-        val again = Retry(prompt, task, origin, interactive, source, draftOnly.takeIf { source != RunSource.USER }, tooOld = said.startsWith(Endpoint.TOO_OLD))
+        val again = Retry(prompt, task, origin, interactive, source, draftOnly.takeIf { source != RunSource.USER }, tooOld)
         logId?.let { if (retry) retries[it] = again }
         stopped = false
         pending?.slot?.offer("the task has ended")
@@ -1692,7 +1693,7 @@ object Agent {
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
         // A saved task keeps its last answer apart from the activity log, where a deleted page couldn't take it along.
         val last = if (pagesRead) "" else result
-        main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, last) }
+        main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, last, keep = tooOld) }
         main.post { Rules.ended(ctx, from) }
         origin = null
         MittenService.watchRun(false)
