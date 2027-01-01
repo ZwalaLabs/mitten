@@ -97,6 +97,8 @@ class AskActivity : Activity() {
     private var shared: String? = null
     // At rest the sheet offers the mic, as home does; the field shows once the user picks the keyboard.
     private var typed = false
+    // Android refuses the keyboard to a window without focus, as this one is while the shade it was opened from closes.
+    private var keysDue = false
     // The keyboard leaves too little room above it for the whole head.
     private var cramped = false
     // A phone held sideways: stacked buttons would leave a question no room.
@@ -133,7 +135,7 @@ class AskActivity : Activity() {
     private var touched = false
     private val autoHide = object : Runnable {
         override fun run() {
-            if (isFinishing || touched || field.text.isNotEmpty() || !showResult || Agent.running || Agent.waiting || listening) return
+            if (isFinishing || touched || typed || field.text.isNotEmpty() || !showResult || Agent.running || Agent.waiting || listening) return
             if (Agent.proposal() != null || Agent.memory() != null) return
             if (Speaker.speaking) sheet.postDelayed(this, HIDE_POLL_MS) else finish()
         }
@@ -270,7 +272,10 @@ class AskActivity : Activity() {
         recover()
         // Only a plain look at the sheet, which carries nothing, keeps shared text; anything else is a new request.
         if (intent?.extras != null) letGo()
-        if (intent?.hasExtra(EXTRA_RESULT) == true) showResult = intent.getBooleanExtra(EXTRA_RESULT, false)
+        if (intent?.hasExtra(EXTRA_RESULT) == true) {
+            showResult = intent.getBooleanExtra(EXTRA_RESULT, false)
+            typed = false
+        }
         // A sheet reused for an answer must not stay on an old "i couldn't start." that outranks it.
         if (intent?.getBooleanExtra(EXTRA_RESULT, false) == true) trouble = null
         rose(intent)
@@ -329,7 +334,10 @@ class AskActivity : Activity() {
     // A sheet that came back taller than it left kept its old height in 2 of 15 tries (Android 15), with the field squashed under the quote.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) sheet.requestLayout()
+        if (!hasFocus) return
+        sheet.requestLayout()
+        if (keysDue && typed) keys()
+        keysDue = false
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean = settling() || super.onTouchEvent(event)
@@ -611,7 +619,7 @@ class AskActivity : Activity() {
                 talkMic = round(R.drawable.ic_mic, "talk", Look.accent, Look.face, Size.input) { if (!settling()) listen() }
                 addView(talkMic,
                     FrameLayout.LayoutParams(dp(Size.input), dp(Size.input), Gravity.CENTER))
-                addView(round(R.drawable.ic_keyboard, "type instead") { if (!settling()) { type(null); render() } },
+                addView(round(R.drawable.ic_keyboard, "type instead") { if (!settling()) { type(null, reply = true); render() } },
                     FrameLayout.LayoutParams(dp(Size.round), dp(Size.round), Gravity.END or Gravity.CENTER_VERTICAL))
             }, lp(MATCH_PARENT, dp(Size.input)) { topMargin = dp(Space.s16) })
         }
@@ -684,7 +692,7 @@ class AskActivity : Activity() {
         if (i?.getStringExtra(EXTRA_APP) != MittenActivity.KEY) return
         when (i.getStringExtra(EXTRA_OPEN)) {
             OPEN_LISTEN -> if (!Agent.running && awake()) autoListen()
-            OPEN_TYPE -> type(null)
+            OPEN_TYPE -> type(null, reply = i.getBooleanExtra(EXTRA_RESULT, false))
             OPEN_FILL -> type(i.getStringExtra(EXTRA_TEXT))
             OPEN_SHARED -> attach(i.getStringExtra(EXTRA_TEXT).orEmpty())
             OPEN_FAILED -> if (!Agent.running) {
@@ -694,10 +702,10 @@ class AskActivity : Activity() {
         }
     }
 
-    private fun type(fill: String?) {
+    private fun type(fill: String?, reply: Boolean = false) {
         if (Agent.running) return
         typed = true
-        showResult = false
+        showResult = reply && showResult && Agent.repliable
         oops = false
         trouble = null
         fill?.let {
@@ -706,8 +714,11 @@ class AskActivity : Activity() {
         }
         field.requestFocus()
         window.setSoftInputMode((window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE.inv()) or WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
-        field.post { getSystemService(InputMethodManager::class.java).showSoftInput(field, 0) }
+        keysDue = !hasWindowFocus()
+        keys()
     }
+
+    private fun keys() = field.post { getSystemService(InputMethodManager::class.java).showSoftInput(field, 0) }
 
     // It never joins a task under way, nor words typed before it came: those wait in `draft`.
     private fun attach(text: String) {
@@ -988,8 +999,9 @@ class AskActivity : Activity() {
             stopBtn.relabel("stop reading")
         }
         head.eye.isClickable = Agent.waiting
-        // The question in large text, and the field over a small phone's keyboard, need his room more than he does.
-        val brief = cramped && !approveVisible
+        val replying = typed && state == "result"
+        // The question in large text, the field over a small phone's keyboard, and the answer being replied to need his room more than he does.
+        val brief = (cramped || replying) && !approveVisible
         val asking = approveVisible || memoVisible
         // Over a small phone's keyboard the quote and the field are all that fit, and all the user needs while typing.
         val bare = brief && shared != null && state == "idle"
@@ -998,7 +1010,7 @@ class AskActivity : Activity() {
         source.visibility = if (low && (large() || Agent.picking)) View.GONE else View.VISIBLE
         sourceIcon.visibility = source.visibility
         head.eye.visibility = if (brief || large() && (asking || low) || low && (asking || goOnVisible || shared != null)) View.GONE else View.VISIBLE
-        head.line.visibility = if ((brief || shared != null) && state == "idle" || low && asking && !judging && !answering && held == null) View.GONE else View.VISIBLE
+        head.line.visibility = if ((brief || shared != null) && state == "idle" || replying || low && asking && !judging && !answering && held == null) View.GONE else View.VISIBLE
         // On a phone held sideways it would push the question itself off the sheet.
         head.title.visibility = if (low && approveVisible) View.GONE else View.VISIBLE
         head.title.lead = !brief
@@ -1073,7 +1085,7 @@ class AskActivity : Activity() {
         // Empty, its margin would still push everything under it down.
         answers.visibility = askCard.visibility
         resultBox.visibility = if (resultVisible) View.VISIBLE else View.GONE
-        fix.visibility = if (fixVisible) View.VISIBLE else View.GONE
+        fix.visibility = if (fixVisible && !replying) View.VISIBLE else View.GONE
         // Mid-question the only useful controls are yes and no. Mid-run only stop shows, unless steps are shown: then the field
         // stays under stop, so more words can go to the built-in engine's run; Termux's can't take them.
         val inputOk = !(listening || approveVisible || memoVisible || running && (!Agent.inApp || !dev && !typingInRun))
@@ -1748,7 +1760,7 @@ class AskActivity : Activity() {
         typingInRun = true
         render()
         field.requestFocus()
-        field.post { getSystemService(InputMethodManager::class.java).showSoftInput(field, 0) }
+        keys()
     }
 
     private fun words(b: Bundle?): String? = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
