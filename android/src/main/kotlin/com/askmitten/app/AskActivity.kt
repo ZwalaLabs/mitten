@@ -97,6 +97,8 @@ class AskActivity : Activity() {
     private var shared: String? = null
     // At rest the sheet offers the mic, as home does; the field shows once the user picks the keyboard.
     private var typed = false
+    // Android refuses the keyboard to a window without focus, as this one is while the shade it was opened from closes.
+    private var keysDue = false
     // The keyboard leaves too little room above it for the whole head.
     private var cramped = false
     // A phone held sideways: stacked buttons would leave a question no room.
@@ -332,7 +334,10 @@ class AskActivity : Activity() {
     // A sheet that came back taller than it left kept its old height in 2 of 15 tries (Android 15), with the field squashed under the quote.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) sheet.requestLayout()
+        if (!hasFocus) return
+        sheet.requestLayout()
+        if (keysDue && typed) keys()
+        keysDue = false
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean = settling() || super.onTouchEvent(event)
@@ -709,8 +714,11 @@ class AskActivity : Activity() {
         }
         field.requestFocus()
         window.setSoftInputMode((window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE.inv()) or WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
-        field.post { getSystemService(InputMethodManager::class.java).showSoftInput(field, 0) }
+        keysDue = !hasWindowFocus()
+        keys()
     }
+
+    private fun keys() = field.post { getSystemService(InputMethodManager::class.java).showSoftInput(field, 0) }
 
     // It never joins a task under way, nor words typed before it came: those wait in `draft`.
     private fun attach(text: String) {
@@ -1752,7 +1760,7 @@ class AskActivity : Activity() {
         typingInRun = true
         render()
         field.requestFocus()
-        field.post { getSystemService(InputMethodManager::class.java).showSoftInput(field, 0) }
+        keys()
     }
 
     private fun words(b: Bundle?): String? = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
