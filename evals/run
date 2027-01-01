@@ -6,6 +6,7 @@ import contextlib
 import functools
 import hashlib
 import http.server
+import itertools
 import json
 import math
 import os
@@ -626,8 +627,8 @@ class Fixtures:
                     return self.forward(raw)
                 done = sum(1 for m in body.get("messages", []) if m.get("role") == "assistant")
                 msgs = body.get("messages") or []
-                if msgs and msgs[-1].get("role") == "tool":
-                    fix.results.append(str(msgs[-1].get("content"))[:8000])
+                # One reply can hold several commands, each with its own answer.
+                fix.results += [str(m.get("content"))[:8000] for m in itertools.takewhile(lambda m: m.get("role") == "tool", reversed(msgs))][::-1]
                 compacted = any("Mitten's notes on the earlier steps" in str(m.get("content") or "") for m in msgs)
                 turn = plan[min(fix.turn_of(done, compacted) if agent else done, len(plan) - 1)]
                 # A compaction call the real model doesn't answer gets a fixed summary, over 1,500 characters, so a later
