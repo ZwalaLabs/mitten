@@ -524,7 +524,7 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
         val kept = if (!records && counts == null) "nothing: no task records, and no counts of how you use me." else listOfNotNull(
             state,
             if (!records) null else "during the alpha, when you use Mitten's built-in AI, we keep a task record of each task or rule check: what you " +
-                "asked, any text you shared with me for it, the screen and notification text i read, the things you asked me to remember, and what i did. it's stored with Langfuse " +
+                "asked, any text you shared with me for it, what was written in a photo you shared, the screen and notification text i read, the things you asked me to remember, and what i did. it's stored with Langfuse " +
                 "in the EU and deleted within 90 days. before storing it we hide one-time codes, passwords, card numbers and any number of 4 or " +
                 "more digits. that catches the usual forms, not every one, and everything else stays as i saw it. the AI model still sees the " +
                 "real text, so it can do the task.",
@@ -541,7 +541,7 @@ class PrivacyScreen(app: MittenActivity) : PageScreen(app) {
             (if (inApp) " a rule with a condition, like “if it's about rent”, first sends each one that matches its app, person and words to the model, masked, for a quick yes or no."
             else " rules with a condition, like “if it's about rent”, don't run with my engine: checking one needs the built-in engine.")
         listOf(
-            "when you ask" to "$route text you share with me from another app goes along with what you ask about it, and not before. while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
+            "when you ask" to "$route text or a photo you share with me from another app goes along with what you ask about it, and not before. the photo is made smaller and goes to an AI model that reads pictures, on a host that doesn't keep it, and i keep no copy. while i work i read the screens of the apps i open for you, and your recent notifications when a task needs them, and send that text too, so the model can choose the next step. the things you asked me to remember go along with every task.",
             "what we keep during the alpha" to kept,
             "apps i stay out of" to "you can pick apps in settings that i don't open, look at or read notifications from, even in the middle of a task. the list stays on this phone. the model is told how many apps are on it and when a task runs into one, never a name you didn't say yourself. " +
                 "i may still read what those apps show in other places, like the home screen, the notification shade or a widget. if your phone app is on the list, i still notice that a call is on, so i don't talk over it, and " +

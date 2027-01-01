@@ -228,6 +228,21 @@ object Endpoint {
         }
     }
 
+    // What a photo the user shared holds, written out by the proxy, or null and what to tell the user.
+    fun photo(ctx: Context, jpeg: ByteArray): Pair<String?, String> {
+        // The proxy itself gives up after 45 seconds.
+        val (code, text) = ask(ctx, "photo", JSONObject().put("image", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)), 50_000)
+            ?: return null to "Reading a photo needs Mitten's server, which this setup doesn't use."
+        if (code == 0) return null to if (offline(ctx)) "I'm offline, so I couldn't read the photo." else "I couldn't reach the AI model to read the photo."
+        // A server from before photos answers 404 for the route.
+        if (code == 404) return null to "Reading photos isn't available yet."
+        if (code !in 200..299) {
+            val e = http(code, text)
+            return null to if (limited(e)) limitText(e, ZoneId.systemDefault()) { Wording.clockText(ctx, it) } else "I couldn't read the photo. ${e.detail.take(160).trimEnd('.')}."
+        }
+        return runCatching { JSONObject(text).getString("answer") }.getOrNull()?.takeIf { it.isNotBlank() }?.let { it to "" } ?: (null to "I couldn't read the photo.")
+    }
+
     const val OFFLINE = "i couldn't send this call. check the internet connection and try again."
     const val CALL_FAILED = "writing out this call didn't work. try again in a few minutes."
 

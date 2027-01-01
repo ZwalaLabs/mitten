@@ -10,7 +10,7 @@ import android.util.Log
 import android.widget.Toast
 import kotlin.concurrent.thread
 
-// Where "Export chat" and shared text land. Files are opened while they still may be, and it closes: the agent can't work while a Mitten page is in front.
+// Where "Export chat", shared text and a shared photo land. Files are opened while they still may be, and it closes: the agent can't work while a Mitten page is in front.
 class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -24,6 +24,17 @@ class ShareActivity : Activity() {
             if (text.isEmpty()) Toast.makeText(applicationContext, "there was no text in that.", Toast.LENGTH_LONG).show()
             else startActivity(AskActivity.open(this, AskActivity.OPEN_SHARED, text))
             return finish()
+        }
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            thread {
+                val photo = uris.firstOrNull()?.let { Shared.photo(contentResolver, it) }
+                runOnUiThread {
+                    if (photo == null) Toast.makeText(applicationContext, "that photo didn't open. share a screenshot of it instead.", Toast.LENGTH_LONG).show()
+                    else startActivity(AskActivity.open(this, photo))
+                    finish()
+                }
+            }
+            return
         }
         Toast.makeText(applicationContext, "on it. the latest messages go to an AI model to find what's pending.", Toast.LENGTH_LONG).show()
         // Off the main thread: 300 photos shared with a chat take seconds to open. Finishing ends the grant, so it waits for them.

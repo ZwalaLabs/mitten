@@ -69,7 +69,7 @@ object AgentLoop {
     @Volatile
     var submitAt = 0L
 
-    private class Run(val id: Int, val key: String, val task: String, val source: RunSource, val session: String) {
+    private class Run(val id: Int, val key: String, var task: String, val source: RunSource, val session: String) {
         val added = java.util.concurrent.ConcurrentLinkedQueue<String>()
 
         @Volatile
@@ -163,7 +163,7 @@ object AgentLoop {
     @Volatile
     private var current: Run? = null
 
-    fun start(context: Context, task: String, id: Int, key: String, session: String) {
+    fun start(context: Context, task: String, id: Int, key: String, session: String, photo: ByteArray? = null) {
         val ctx = context.applicationContext
         val r = Run(id, key, task, Agent.source, session)
         current = r
@@ -171,7 +171,7 @@ object AgentLoop {
         thread(name = "mitten-loop-$id", isDaemon = true) {
             // An uncaught throw on this thread would take down the accessibility service's process.
             try {
-                loop(ctx, r)
+                if (photo == null || read(ctx, r, photo)) loop(ctx, r)
             } catch (e: Cancelled) {
                 Log.i(TAG, "run $id cancelled")
             } catch (e: Limited) {
@@ -251,6 +251,23 @@ object AgentLoop {
 
     private fun offerDraft(r: Run, failed: Boolean): Boolean {
         if (!failed && r.source == RunSource.USER) MittenService.offerDraft()
+        return true
+    }
+
+    // The loop's model can't see, so a shared photo is read first and its words stand where shared text would. False once the run has ended.
+    private fun read(ctx: Context, r: Run, photo: ByteArray): Boolean {
+        Agent.note("reading the photo")
+        val t0 = SystemClock.elapsedRealtime()
+        var got: Pair<String?, String>? = null
+        timed(r, "/photo", 60) { got = Endpoint.photo(ctx, photo); "" }
+        val (text, why) = got ?: (null to "Reading the photo took too long.")
+        Log.i(TAG, "photo ${if (text == null) "not read" else "read"} in ${SystemClock.elapsedRealtime() - t0} ms, ${photo.size / 1024} KB sent")
+        if (text == null) {
+            end(ctx, r, "$why I don't keep photos, so to try again, share it again.", failed = true, why = "photo")
+            return false
+        }
+        r.task = Shared.prompt(Agent.task, text, photo = true)
+        Agent.photoRead(r.id, r.task)
         return true
     }
 

@@ -46,7 +46,7 @@ F9:CF:F2:45:27:DE:63:33:A4:84:26:5F:67:67:E9:02:5C:0B:F9:AE:02:3A:62:77:B9:5A:BC
 
 ## Privacy
 
-- **When you ask:** your words, any text you shared with them, the text of the screens Mitten opens for you, and the notifications a task needs go to Mitten's server (`proxy/`), which passes them to the AI model through OpenRouter. The app's privacy page ("what leaves your phone") says exactly what is sent and kept for the build you run.
+- **When you ask:** your words, any text or photo you shared with them, the text of the screens Mitten opens for you, and the notifications a task needs go to Mitten's server (`proxy/`), which passes them to the AI model through OpenRouter. The app's privacy page ("what leaves your phone") says exactly what is sent and kept for the build you run.
 - **Share usage stats:** a switch in settings. With it off, nothing goes to PostHog and Mitten's server keeps no task records. Builds from source without a PostHog key send no analytics at all.
 - **Your own key:** on a debug build, `scripts/dev-key.sh` puts your own OpenRouter key on the phone, and your words skip Mitten's server entirely.
 - **Your clients' chats and calls:** a chat's latest messages (up to 600), a recorded call's sound and its words go the same way, to AI models on hosts that don't keep them or train on them. So does a client's page when you ask about them. Mitten's server keeps none of it. When Mitten exports the chat for you, that is a task, and its record has the messages that were on the screen. The chat, the client's page and the call's words stay on your phone until you delete the page, and the sound isn't kept.
