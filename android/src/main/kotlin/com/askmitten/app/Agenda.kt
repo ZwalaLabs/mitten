@@ -61,7 +61,7 @@ object Agenda {
     }
 
     // mask: in a run nobody watches, their words get the masking `phone notifs` gives them there.
-    // reveal: the user's own task has a word like code in it, so a code can be had, bar passwords and any with letters, which may be one.
+    // reveal: the user's words, or those of the task they follow ("text that to Mei too"), hold a word like code, so one can be had, bar passwords and any with letters.
     // at: the start of the event whose code to give, "" for all of that day's, null for a list. A list holds none: with codes in or under it and
     // words to leave them out, "what's on Sunday? i have a code review" told one 4 times in 14.
     fun answer(ctx: Context, from: String, to: String, mask: Boolean, reveal: Boolean = false, at: String? = null, now: Long = System.currentTimeMillis()): String {

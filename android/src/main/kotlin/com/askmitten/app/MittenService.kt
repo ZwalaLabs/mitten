@@ -2349,7 +2349,7 @@ class MittenService : AccessibilityService() {
             Agent.readThirdParty()
             val code = from == "code"
             Agenda.answer(this, if (code) to.substringBefore(' ') else from, if (code) "" else to, mask = !Agent.interactive,
-                reveal = Agent.interactive && Memory.keyword(Agent.task), at = if (code) to.substringAfter(' ', "").substringBefore('-').trim() else null)
+                reveal = Agent.interactive && Memory.keyword("${Agent.task}\n${Agent.last?.task.orEmpty()}"), at = if (code) to.substringAfter(' ', "").substringBefore('-').trim() else null)
         }
         Permissions.Answer.NO -> "error: not read: the user said no when Android asked for their calendar. Don't ask again or $CALENDAR_OFF"
         Permissions.Answer.NO_ANSWER -> "error: not read: the user didn't answer when Android asked for their calendar. Don't $CALENDAR_OFF"
