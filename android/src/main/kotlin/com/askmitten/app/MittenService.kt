@@ -3515,6 +3515,7 @@ class MittenService : AccessibilityService() {
         val still = same() && !Agent.halted()
         Log.i(AgentLoop.TAG, "the screen ${if (still) "reads the same" else "changed"} ${SystemClock.uptimeMillis() - actedAt} ms after the action")
         if (!still) return result + "\n" + screen
+        Agent.askWait()
         val tapped = acting?.takeIf { typed == null }?.let { "${Agent.logId} ${it.packageName} ${nowAt(it)} ${tapLabels(it).second}" }
         val again = tapped != null && tapped in idleTaps
         if (tapped != null) idleTaps = (idleTaps + tapped).takeLast(MAX_IDLE_TAPS)

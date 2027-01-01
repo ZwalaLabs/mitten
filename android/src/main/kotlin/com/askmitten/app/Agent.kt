@@ -98,6 +98,7 @@ object Agent {
 
     // Checked taps kept after the opener: a menu's Delete and the confirm dialog it opens.
     private const val PRIOR_TAPS = 2
+    private const val MAX_ASKED_WAIT_S = 3.0
 
     // How long after a call tap the call may take to go live before the run's answer shows anyway.
     private const val LIVE_WAIT_MS = 5_000L
@@ -479,9 +480,24 @@ object Agent {
     @Volatile
     private var checkedTaps: List<Tap> = emptyList()
 
+    // The last tap's answer asked for a short wait, so that one wait doesn't put the tap's screen out of date.
+    private var waitAsked = false
+
+    @Synchronized
+    fun askWait() {
+        waitAsked = true
+    }
+
+    @Synchronized
+    fun waited(seconds: Double) {
+        if (!waitAsked || seconds > MAX_ASKED_WAIT_S) breakTaps()
+        waitAsked = false
+    }
+
     @Synchronized
     fun sawTap(t: Tap) {
         if (!running) return
+        waitAsked = false
         if (t.checked) checkedTaps = (checkedTaps + t).takeLast(PRIOR_TAPS)
         else {
             opener = t

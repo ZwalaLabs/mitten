@@ -1042,7 +1042,7 @@ object AgentLoop {
         }
         is PhoneCommand.Call.Wait -> {
             Agent.note("waiting")
-            Agent.breakTaps()
+            Agent.waited(c.seconds)
             val until = SystemClock.elapsedRealtime() + (c.seconds * 1000).toLong()
             // A wait also outlasts the user typing an addition (a minute at most), so the screen after it isn't refused.
             while ((SystemClock.elapsedRealtime() < until || Agent.typing()) && !Agent.halted() && !r.cancelled) Thread.sleep((until - SystemClock.elapsedRealtime()).let { if (it <= 0) 250L else it.coerceAtMost(250L) })
