@@ -113,6 +113,11 @@ object ClientNotes {
         }
     }
 
+    // The proxy may take this version again, so a page opened anew offers to try again.
+    fun retryable(id: String) {
+        if (failures[id] == Endpoint.TOO_OLD.lowercase()) failures -= id
+    }
+
     // An answer still on its way is dropped when it comes.
     fun forget(id: String) {
         turns.merge(id, 1, Int::plus)

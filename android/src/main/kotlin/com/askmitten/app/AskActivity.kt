@@ -309,15 +309,18 @@ class AskActivity : Activity() {
         Agent.sheet = Agent.Sheet(userOpened = Agent.running, close = closer)
         listenForTests()
         if (!Agent.running) Endpoint.warm(this)
-        NewVersion.check(this)
+        // Not when the sheet rises by itself with an answer or a question: the user hasn't opened Mitten then.
+        if (atRest()) NewVersion.check(this)
         recover()
         // Opened during the user's step, it says the step again for someone who can't read it.
         if (Agent.running && Agent.turn != null) Agent.sayTurn(this)
         // A sheet opened with nothing to do yet still says first what stops any task from starting.
-        if (trouble == null && !listening && !showResult && !Agent.running && !Agent.waiting && Agent.proposal() == null && Agent.memory() == null && Checks.blocking(this) != null) setupFailed()
+        if (trouble == null && !listening && atRest() && Checks.blocking(this) != null) setupFailed()
         render()
         if (Agent.waiting) sheet.post { askAloud(approvalKey()) }
     }
+
+    private fun atRest() = !showResult && !Agent.running && !Agent.waiting && Agent.proposal() == null && Agent.memory() == null
 
     // A sheet that rose by itself can land under a finger already on its way to something else, so for a moment
     // it ignores taps outside it, on the mic, the chips and the menu button.

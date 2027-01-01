@@ -99,6 +99,10 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
     private var read = emptyMap<String?, Any>()
     private var drawn: Any? = null
 
+    init {
+        ClientNotes.retryable(id)
+    }
+
     override fun refresh() {
         calls.refresh()
         val p = Clients.find(c, id) ?: return view.post { app.back() }.let {}
