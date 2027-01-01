@@ -38,7 +38,7 @@ object Scheduler {
     private const val HALT_RETRY_MS = 45_000L
     private const val WAKE_MS = 12_000L
     // For a phone that turns screen access off and on again in an update. On the emulator an update or a restart never turned it off, only
-    // disconnected it, for 8.5 s at most in 30.
+    // disconnected it, for 10.4 s at most in 35.
     private const val TELL_MS = 60_000L
     // When to tell of lost screen access; 0 once told, -1 once the user swiped that away. In prefs, so a restart of Mitten doesn't tell it twice.
     private const val TELL_AT = "tell_at"
