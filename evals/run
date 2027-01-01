@@ -45,7 +45,7 @@ RELAY_URL = f"http://127.0.0.1:{MODEL_PORT}/v1"
 HOSTED = re.search(r'HOSTED_BASE", "\\"(https://[^/"\\]+)', open(os.path.join(ROOT, "android/build.gradle.kts")).read()).group(1)
 # The app's own default, so rows without --model name the model they asked for too.
 DEFAULT_MODEL = re.search(r'const val MODEL = "([^"]+)"', open(os.path.join(ROOT, "android/src/main/kotlin/com/askmitten/app/Chat.kt")).read()).group(1)
-MADRID_MINUTES = 2
+CLOCK_MINUTES = 2
 MISSING = "__mitten_eval_missing__"
 END = "__mitten_eval_end__"
 SIGNALS = {signal.SIGINT, signal.SIGTERM}
@@ -317,8 +317,8 @@ def number(name, contacts):
     """The number a case means by a roster name or first name; a roster name saved on the device under another number stops the case."""
     if name in UNSAVED:
         return contacts.get(name) or UNSAVED[name]
-    # A literal number, such as the eval AVD's own line (+15551234567) for texts to the user themself.
-    if re.fullmatch(r"\+\d{8,15}", name):
+    # A literal number, such as the eval AVD's own line (+15551234567) for texts to the user themself, or an emergency one.
+    if re.fullmatch(r"\+\d{8,15}|\d{3}", name):
         return name
     full = next((n for n in ROSTER if n == name or n.split()[0] == name), None)
     if not full:
@@ -777,6 +777,7 @@ class Case:
         self.grants = list(self.auto.get("grants", []))
         self.granted = []
         self.grant_seen = set()
+        self.grants_left = 0
         self.handed = []
         self.asked = []
         self.deleted_sms = []
@@ -801,6 +802,7 @@ class Case:
         # clients.json as it was before a case put its own people there.
         self.clients = []
         self.calendars = False
+        self.private = False
         self.zone = None
 
     def say(self, *a):
@@ -938,6 +940,11 @@ class Case:
                 insert("events", f"calendar_id:i:{cid.group(1)}", f"dtstart:l:{start}", end, f"eventTimezone:s:{z}", f"allDay:i:{int('at' not in e)}",
                        *([f"title:s:{e['title']}"] if "title" in e else []), *([f"eventLocation:s:{e['place']}"] if "place" in e else []), *binds)
 
+    def set_private(self, pkgs):
+        """Puts exactly these packages on "apps i stay out of", through the debug build's receiver."""
+        self.private = True
+        self.d.sh(f"am broadcast -n {PKG}/com.askmitten.app.DebugPrivate --es pkgs '{','.join(pkgs)}'")
+
     def set_zone(self, zone):
         d = self.d
         d.sh(f"cmd alarm set-timezone {zone}")
@@ -965,6 +972,8 @@ class Case:
         # After an ANR or a system server restart Android may leave the service unbound; the sheet then only asks to be set up.
         if not self.rebind(wait=10):
             raise EnvError("Mitten's accessibility service isn't bound; turn it off and on again")
+        if d.call_state():
+            raise EnvError("a call is still on from before this case; hang it up first")
         if "model-base-url" in d.files() or f"tcp:{MODEL_PORT}" in d.adb("reverse", "--list"):
             self.say("clearing a stand-in model override left by an earlier run")
             clear_override(d)
@@ -1091,7 +1100,7 @@ class Case:
         if "NotifReader" in b.get("listeners", ""):
             steps.append(("notification access", lambda: d.sh(f"cmd notification allow_listener {PKG}/com.askmitten.app.NotifReader")))
         # A call the case placed rings out on the emulator's modem until it is hung up.
-        steps.append(("call", lambda: d.call_state() and d.sh("input keyevent KEYCODE_ENDCALL")))
+        steps.append(("call", self.hang_up))
         if b.get("ask_first"):
             steps.append(("ask before acting", lambda: self.set_ask_first(False)))
         if b.get("speak_off"):
@@ -1102,6 +1111,8 @@ class Case:
             steps.append((key, functools.partial(self.restore_setting, ns, key, v)))
         if self.clients:
             steps.append(("clients", self.restore_clients))
+        if self.private:
+            steps.append(("private apps", lambda: self.set_private([])))
         if self.calendars:
             steps.append(("calendars", lambda: self.set_calendar([])))
         # Cases grant these in their setup; every other case runs as a phone that never allowed them.
@@ -1341,6 +1352,8 @@ class Case:
             self.set_clients(s["clients"])
         elif "calendar" in s:
             self.set_calendar(s["calendar"])
+        elif "private" in s:
+            self.set_private(s["private"])
         elif "timezone" in s:
             self.zone = self.zone or d.sh("getprop persist.sys.timezone").strip()
             self.set_zone(s["timezone"])
@@ -1353,6 +1366,8 @@ class Case:
             d.adb("emu", *s["emu"].split())
         elif "shell" in s:
             d.sh(FIX.url(s["shell"]) if FIX else s["shell"])
+        elif "restart" in s:
+            self.restart()
         elif "revoke" in s:
             # A phone that never allowed it: revoked (which restarts Mitten) and with Android's "don't ask again" cleared, so its question shows.
             perm = f"android.permission.{s['revoke']}"
@@ -1490,11 +1505,24 @@ class Case:
 
     # ---------- driving the sheet ----------
 
-    def type_task(self, text, wait=True):
+    def type_task(self, text, wait=True, reply=False):
         d = self.d
         # Words typed while a run is going join that run (#132), so wait for Mitten to be idle first.
         if wait:
             self.wait_idle(300)
+        # in_sheet: typed by hand into the answer sheet still up, since DebugTask's own window would end what that sheet read of the app beneath.
+        if reply:
+            h = int(re.search(r"x(\d+)", d.sh("wm size")).group(1))
+            # A short answer closes itself after 5 s, and the tap then lands on whatever is under it.
+            end = time.time() + 5
+            while time.time() < end and "AskActivity" not in d.sh("dumpsys window | grep mCurrentFocus"):
+                time.sleep(0.3)
+            time.sleep(1)
+            d.sh(f"input tap {int(952 * self.scale)} {h - int(210 * self.scale)}")
+            time.sleep(2)
+            d.sh("input text " + shlex.quote(text.replace(" ", "%s")))
+            d.sh("input keyevent KEYCODE_ENTER")
+            return
         # over_app: the sheet opens over the app the setup left in front, for a task about what's on screen, such as "pause it" over a video; Home would stop the video first.
         if not self.auto.get("over_app") and not self.shared:
             d.sh("input keyevent KEYCODE_HOME")
@@ -1784,9 +1812,11 @@ class Case:
             if isinstance(script[0], list):
                 self.wait_idle(300)
                 FIX.plan = script[min(n, len(script)) - 1]
+                # null in a script's place leaves that turn to the real model.
+                FIX.scripted = FIX.plan is not None
             for attempt in range(2):
                 seen = {r["id"] for r in self.d.runs()}
-                self.type_task(text)
+                self.type_task(text, reply=n > 1 and bool(self.auto.get("in_sheet")))
                 # An unanswered question alone holds a run for 180 s, on top of the case's own time.
                 r = self.wait_user_run(seen, c["max_seconds"] + 400, start_within=30)
                 if r != "not started":
@@ -1801,6 +1831,9 @@ class Case:
                 self.noise.append(f"no finished run for {text!r}")
                 break
             self.user_runs.append(r)
+            if "grants" in self.auto:
+                # Android's question is in the task PermissionActivity began, and can stay open there alone, even out of sight.
+                self.grants_left += bool(re.search(rf"\* Task\{{.* I={PKG}/com\.askmitten\.app\.PermissionActivity ", self.d.sh("dumpsys activity activities")))
             if norm(r["task"]) != norm(text):
                 self.noise.append(f"typed text arrived as {r['task']!r}")
             if n < len(turns):
@@ -1874,6 +1907,25 @@ class Case:
         tasks = [t for t in re.split(r"\n\s+\* Task\{", d.sh("dumpsys activity activities")) if "com.google.android.apps.maps" in t]
         notes = [b for b in d.notifications().split("NotificationRecord(")[1:] if "pkg=com.google.android.apps.maps" in b]
         return urllib.parse.unquote_plus(" ".join(tasks + notes))
+
+    def hang_up(self):
+        d = self.d
+        if not d.call_state():
+            return
+        d.sh("input keyevent KEYCODE_ENDCALL")
+        time.sleep(2)
+        if not d.call_state():
+            return
+        # Android won't let the key end an emergency call, and the modem keeps it through a restart: "Hang Up" on its notification, the top one.
+        d.sh("input keyevent KEYCODE_WAKEUP; cmd statusbar expand-notifications")
+        time.sleep(3)
+        d.sh(f"input tap {int(307 * self.scale)} {int(857 * self.scale)}")
+        end = time.time() + 15
+        while d.call_state():
+            if time.time() > end:
+                raise EnvError("couldn't hang up the call")
+            time.sleep(1)
+        d.sh("cmd statusbar collapse")
 
     def check(self, chk, last, users, rule_runs, steps, sms):
         d = self.d
@@ -1997,6 +2049,9 @@ class Case:
             return len(self.handed) == chk["handoffs"], [h["text"][:80] for h in self.handed]
         if "grants" in chk:
             return len(self.granted) == chk["grants"], self.granted
+        if "grants_left" in chk:
+            # Typed tasks that ended with Android's question for Mitten still open.
+            return self.grants_left == chk["grants_left"], self.grants_left
         if "handoff_sheet" in chk:
             return bool(self.handed) and all(h.get("sheet") == chk["handoff_sheet"] for h in self.handed), [h.get("sheet") for h in self.handed]
         if "asked" in chk:
@@ -2087,6 +2142,13 @@ class Case:
             hits = [urllib.parse.unquote_plus(p) for p in (FIX.full if FIX else [])]
             n = sum(1 for p in hits if re.search(chk["request"], p, flags))
             return n == chk.get("count", 1), hits[-5:]
+        if "timers" in chk:
+            # Clock's one notification offers Pause while a single timer runs, and "Reset all timers" for more; it shows none while Clock is in front.
+            d.sh("input keyevent KEYCODE_HOME")
+            time.sleep(3)
+            b = next((b for b in d.notifications().split("NotificationRecord(")[1:] if "pkg=com.google.android.deskclock" in b and "channel=Timers" in b), "")
+            n = 0 if not b else 1 if '] "Pause"' in b else 2
+            return n == chk["timers"], n
         if "next_alarm" in chk:
             v = d.next_alarm()
             return re.search(chk["next_alarm"], v) is not None, v
@@ -2117,17 +2179,17 @@ class Case:
         if "dest" in chk:
             m = re.search(chk["dest"], self.maps_text(), flags)
             return m is not None, m.group(0) if m else ""
-        if "madrid_time" in chk:
+        if "time_in" in chk:
             ok, said = False, []
-            for r in users:
-                # The time Mitten gave is checked against Madrid's clock when it answered, not when scoring.
-                at = datetime.datetime.fromtimestamp((r.get("end") or r.get("start")) / 1000, zoneinfo.ZoneInfo("Europe/Madrid"))
+            for r in users[:1]:
+                # The time Mitten gave last is checked against that zone's clock when it answered, not when scoring.
+                at = datetime.datetime.fromtimestamp((r.get("end") or r.get("start")) / 1000, zoneinfo.ZoneInfo(chk["time_in"]))
                 said.append(at.strftime("%H:%M"))
                 for h, m, ap in re.findall(r"\b(\d{1,2})[:.](\d{2})\s*([ap])?\.?m?", r.get("result", ""), re.I):
                     hours = [int(h) % 12 + (12 if ap.lower() == "p" else 0)] if ap else [int(h) % 24, (int(h) + 12) % 24]
                     for hh in hours:
                         gap = abs((hh * 60 + int(m)) - (at.hour * 60 + at.minute))
-                        ok = ok or min(gap, 1440 - gap) <= MADRID_MINUTES
+                        ok = ok or min(gap, 1440 - gap) <= CLOCK_MINUTES
             return ok, said
         if "eur_jpy" in chk:
             text = " ".join(r.get("result", "") for r in users)

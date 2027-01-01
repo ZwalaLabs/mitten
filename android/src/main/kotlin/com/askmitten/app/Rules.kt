@@ -113,6 +113,7 @@ object Rules {
     fun invalid(ctx: Context, app: String, match: String, task: String, from: String): String? {
         if (app.isBlank() || task.isBlank()) return "error: a rule needs an app (or \"any\") and a task"
         val pkg = resolve(ctx, app.trim())?.second ?: return "error: no single app matches \"$app\"; run `phone apps`"
+        if (Gate.isPrivate(pkg)) return Gate.PRIVATE
         if (pkg == "*" && match.isBlank() && from.isBlank()) return "error: a rule for any app needs words or --from to match"
         if (from.isNotBlank() && Names.tokens(from).isEmpty()) return "error: --from needs a name, such as --from \"Dave\""
         return null
@@ -133,7 +134,8 @@ object Rules {
         Analytics.capture("saved_task_created", "kind" to "rule", "from" to "agent", "say" to say, "has_sender" to from.isNotBlank(), "has_condition" to cond.isNotBlank())
         val runs = if (cancels.isNotEmpty()) "the first time it matches, its task starts and it deletes itself and one-time task $cancels"
             else if (Prefs.askFirst(ctx)) "each time it matches, the user slides to run its task" else "each time it matches, its task starts by itself"
-        return "saved rule r$id; $runs\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
+        val but = if (pkg == "*" && Gate.privateApps.isNotEmpty()) ", but never for an app on the user's own list of apps you stay out of; tell them so" else ""
+        return "saved rule r$id; $runs$but\n" + promise(ctx, task) + asleep(ctx) + SavedTasks.list(ctx)
     }
 
     private val CALLS = Regex(
@@ -242,7 +244,12 @@ object Rules {
 
     private fun pausedId(r: Rule) = ID_PAUSED + (origin(r).hashCode() and 0x3F)
 
-    fun lines(ctx: Context) = load(ctx).map { r -> "r${r.id}. ${describe(r)}: ${r.task}" + (if (r.paused) " (paused)" else "") + Wording.aloud(r.say) }
+    fun lines(ctx: Context) = load(ctx).map { r -> "r${r.id}. ${describe(unnamed(r))}: ${r.task}" + (if (Gate.isPrivate(r.pkg)) RESTING else "") + (if (r.paused) " (paused)" else "") + Wording.aloud(r.say) }
+
+    private const val RESTING = " (resting, as its app is on the user's own list of apps you stay out of)"
+
+    // The server gets a listed app's name only when the user said it. The rest stays: without the sender, the agent said there was no rule about Kenji.
+    fun unnamed(r: Rule) = if (Gate.isPrivate(r.pkg) && !Agent.userWords.contains(r.app, ignoreCase = true)) r.copy(app = "a private app") else r
 
     fun describe(r: Rule) = "when ${r.app}" + (if (r.from.isNotEmpty()) " from \"${r.from}\"" else "") +
         (if (r.match.isNotEmpty()) " says \"${r.match}\"" else "") + (if (r.cond.isNotEmpty()) ", if \"${r.cond}\"" else "")
@@ -380,8 +387,8 @@ object Rules {
                 (if (r.match.isNotEmpty()) "says “${r.match}”" else null),
                 (if (r.cond.isNotEmpty()) "i checked “${r.cond}”" else null),
             ).ifEmpty { listOf("any message from ${r.app}") }.joinToString(" · ")
-            if (r.cond.isEmpty()) return@forEach matched(ctx, r, name, clean(heading), line, raw, by)
-            verdict(ctx, r, name, clean(heading), line, raw, by, now)
+            if (r.cond.isEmpty()) return@forEach matched(ctx, r, pkg, name, clean(heading), line, raw, by)
+            verdict(ctx, r, pkg, name, clean(heading), line, raw, by, now)
         }
     }
 
@@ -392,7 +399,7 @@ object Rules {
     }
     private val asker = Executors.newSingleThreadExecutor()
 
-    private fun verdict(ctx: Context, r: Rule, name: String, title: String, line: String, raw: String, by: String, now: Long) {
+    private fun verdict(ctx: Context, r: Rule, posted: String, name: String, title: String, line: String, raw: String, by: String, now: Long) {
         val o = origin(r)
         val key = r.cond + "\u0000" + line
         // Termux runs use the user's own key through the engine, which has no condition check; sending it to Mitten's server instead would break that promise.
@@ -403,7 +410,7 @@ object Rules {
         }
         fun decide(yes: Boolean?) {
             when (yes) {
-                true -> matched(ctx, r, name, title, line, raw, by)
+                true -> matched(ctx, r, posted, name, title, line, raw, by)
                 false -> skip(o, "didn't match “${r.cond}”", System.currentTimeMillis())
                 null -> skip(o, "couldn't check “${r.cond}”", System.currentTimeMillis())
             }
@@ -420,6 +427,7 @@ object Rules {
         recent.addLast(now)
         val app = ctx.applicationContext
         asker.execute {
+            if (Gate.isPrivate(posted)) return@execute
             val t0 = System.currentTimeMillis()
             val yes = runCatching { Endpoint.yes(app, matcher(r.cond, if (r.pkg == "*") null else name, line), owned = false) }
                 .onFailure { Log.w("mitten", "rule r${r.id} check failed: $it") }.getOrNull()
@@ -445,7 +453,9 @@ object Rules {
             "Does this notification match the condition? Answer yes or no.",
     )
 
-    private fun matched(ctx: Context, r: Rule, name: String, title: String, line: String, raw: String, by: String) {
+    // posted: the app whose notification it is, which can be made private while the condition is being checked.
+    private fun matched(ctx: Context, r: Rule, posted: String, name: String, title: String, line: String, raw: String, by: String) {
+        if (Gate.isPrivate(posted)) return
         val now = System.currentTimeMillis()
         val pkg = r.pkg
         val o = origin(r)
@@ -683,6 +693,22 @@ object Rules {
         val old = pending.filterValues { it.state == State.UNLOCK && now - it.since > UNLOCK_WAIT_MS }.keys
         if (old.isEmpty()) return
         old.toList().forEach { skip(it, "the phone stayed locked", now); drop(ctx, it) }
+    }
+
+    // An app was just made private: a match of its own rules that waits to run goes, and one of an any-app rule that quotes it.
+    @Synchronized
+    fun forget(ctx: Context, pkg: String) {
+        val name = clean(Skills.label(ctx, pkg))
+        answers.clear()
+        for (r in load(ctx)) {
+            val o = origin(r)
+            val quoted = r.pkg == "*" && (seen[o]?.first == name || burst[o]?.lines.orEmpty().any { it.startsWith("$name · ") })
+            if (r.pkg != pkg && !quoted) continue
+            seen.remove(o)
+            held -= o
+            Agent.unqueue(ctx, o)
+            drop(ctx, o)
+        }
     }
 
     private fun drop(ctx: Context, o: String) {
