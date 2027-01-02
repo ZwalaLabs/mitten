@@ -1161,9 +1161,31 @@ function tracer(req: Request, env: Cloudflare.Env, ctx: ExecutionContext): Trace
 	return lf && { lf, log: ctx.exports.TraceLog };
 }
 
+const numbers = (v: string | null) =>
+	/^\d{1,6}(\.\d{1,6}){2}$/.test(v ?? "") ? v!.split(".").map(Number) : null;
+
+// A missing version, or one that isn't MAJOR.MINOR.PATCH on either side, never counts as too old.
+export function tooOld(app: string | null, min: string): boolean {
+	const [a, b] = [numbers(app), numbers(min)];
+	const at = a && b ? a.findIndex((n, i) => n !== b[i]) : -1;
+	return at >= 0 && a![at] < b![at];
+}
+
 export default {
 	async fetch(req, env, ctx) {
 		const { pathname } = new URL(req.url);
+		// Before the token is looked at, so nothing about who asked is kept.
+		const version = req.headers.get("X-Mitten-Version");
+		if (tooOld(version, env.MIN_VERSION)) {
+			// Dropped unread, but all of it: an answer that overtakes a long upload can reach the app as a broken connection.
+			await req.body?.pipeTo(new WritableStream());
+			log({ at: "too_old", status: 426, version });
+			return fail(
+				426,
+				"too_old",
+				"This version of Mitten is too old. Install the newest one over it from https://askmitten.com/download/ and everything you saved stays.",
+			);
+		}
 		if (pathname === "/v1/install")
 			return req.method === "POST" ? install(req, env) : fail(405, "method", "Use POST.");
 		if (pathname === "/v1/chat/completions") {
