@@ -201,6 +201,21 @@ class GateTest {
         assertEquals(null, Gate.offLimits("com.savannabank.app"))
     }
 
+    // An emergency call lets the run use the phone app, and nothing else that asks the list.
+    @Test
+    fun emergencyIn() {
+        Gate.privateApps = setOf("com.android.dialer", "com.savannabank.app")
+        Gate.emergencyIn = setOf("com.android.dialer")
+        try {
+            assertEquals(null, Gate.offLimits("com.android.dialer"))
+            assertTrue(Gate.isPrivate("com.android.dialer"))
+            assertEquals(Gate.PRIVATE, Gate.offLimits("com.savannabank.app"))
+        } finally {
+            Gate.privateApps = emptySet()
+            Gate.emergencyIn = emptySet()
+        }
+    }
+
     @Test
     fun offLimitsPackages() {
         assertEquals(Gate.OFF_LIMITS, Gate.offLimits("com.askmitten.app"))

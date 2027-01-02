@@ -869,6 +869,11 @@ object Agent {
         lastTask = null
     }
 
+    fun forgetDraft(pkg: String) {
+        if (lastDraft?.pkg == pkg) lastDraft = null
+        if (typedDraft?.pkg == pkg) typedDraft = null
+    }
+
     fun typedMessage(text: String, pkg: String, chat: String, who: String) {
         if (running && inApp && source == RunSource.USER && text.isNotBlank() && chat.isNotBlank()) typedDraft = Draft(text, pkg, chat, who, forWho = askedFor())
     }
@@ -1497,7 +1502,7 @@ object Agent {
         typedDraft = null
         // Only Try again says where it comes from, and it runs its task as it ran.
         val carries = { at: Long -> loop && source == RunSource.USER && from == null && !shared && SystemClock.elapsedRealtime() - at < DRAFT_MS }
-        draft = lastDraft?.takeIf { carries(it.at) && !Gate.isPrivate(it.pkg) }
+        draft = lastDraft?.takeIf { carries(it.at) }
         draft?.let { Log.i("mitten", "carried a draft from the last task") }
         last = lastTask?.takeIf { draft == null && carries(it.at) }
         last?.let { Log.i("mitten", "carried the last task") }

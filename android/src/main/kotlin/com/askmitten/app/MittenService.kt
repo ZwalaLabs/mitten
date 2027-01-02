@@ -306,8 +306,8 @@ class MittenService : AccessibilityService() {
             "Mitten, as banking and payment apps do: then stop, and tell the user it's their turn on this screen)"
 
         // Each launchable app under its launcher label and its own name, which can differ: WhatsApp Business shows as "WA Business".
-        fun appNames(pm: PackageManager): List<Pair<String, String>> =
-            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0).flatMap { ri ->
+        fun appNames(pm: PackageManager, pkg: String? = null): List<Pair<String, String>> =
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg), 0).flatMap { ri ->
                 listOf(ri.loadLabel(pm).toString(), ri.activityInfo.applicationInfo.loadLabel(pm).toString()).distinct().map { it to ri.activityInfo.packageName }
             }
 
@@ -318,6 +318,10 @@ class MittenService : AccessibilityService() {
             "app", "apps", "application", "android", "google", "the", "my",
         )
         private val NOTIFICATION_ROW = Regex("expandableNotificationRow|^android:id/(?:notification_main_column|app_name_text|header_text|title)$")
+        private const val PLAYER = "qs_media_controls"
+        private val SHADE_CARD = Regex("expandableNotificationRow|$PLAYER")
+        // Recents' own buttons for a picture of the app in the middle.
+        private val PICTURES = Regex("action_(?:screenshot|select)$")
         private val URL_BAR_IDS = setOf(
             "url_bar", "search_box_text", "mozac_browser_toolbar_edit_url_view", "mozac_browser_toolbar_url_view", "urlView", "url_edit",
             "location_bar_edit_text", "sbrowser_url_bar", "url_field", "omnibarTextInput", "addressbarEdit", "search_src_text_url",
@@ -395,6 +399,11 @@ class MittenService : AccessibilityService() {
         // Changes.prompt names this prefix: the guard treats what follows as an unverified description, not a label.
         private const val LOOKED_PREFIX = "unlabelled, drawn; a screenshot reader's unverified description: "
         private const val LOOK_HIDDEN = "error: not looked at: this screen hides itself from Mitten; leave it to the user"
+        private const val LOOK_PRIVATE = "error: not looked at: Mitten can't tell whose all of this screen is, so it takes no picture of it; work from phone screen"
+        private const val NOT_SWIPED = "error: not swiped: it would start on something of an app the user keeps private; use phone open for an app, or phone notifs for notifications"
+        private const val BACK_BESIDE = "error: not pressed: back would act on the other half of the screen, which the user keeps private; tap this app's own back arrow instead"
+        private const val NOT_TAKEN = "error: not taken: this screen may hold something private, so Mitten doesn't capture it; tell the user to use the phone's own screenshot buttons"
+        private const val LEFT_OUT = "(left out here: something that is, or may be, from an app on the user's own list of apps you stay out of. Say so if the task is about it, and never guess what it was)"
         private const val LOOK_COVERED = "error: not looked at: notifications cover the screen; use phone notifs, or phone back and look again"
         private const val LOOK_HINT = "(much of this screen has no labels; phone look \"question\" can see what is there)"
         // Long enough to find an SMS code, solve a captcha or pay in another app, for someone slow with a phone; about as
@@ -727,11 +736,14 @@ class MittenService : AccessibilityService() {
             return
         }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        // A closing app reports its lists going away up to 1.5 s late, when its window has gone and the next app is in front.
+        if (event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED != 0 && windows.none { it.id == event.windowId }) return
         val pkg = event.packageName?.toString()
         if (Gate.offLimits(pkg) == Gate.TERMUX_OFF) leaveTermux()
-        if (pkg != null && pkg != packageName && pkg != SYSTEM_UI && pkg != keyboard()) {
+        // A listed app's half of split screen is passed over (topApp), so it isn't the app in front either.
+        if (pkg != null && pkg != packageName && pkg != SYSTEM_UI && pkg != keyboard() && !(Gate.shut(pkg) && splitScreen())) {
             if (pkg != under?.pkg) under = null
-            if (pkg != lastApp && Agent.running && Gate.isPrivate(pkg)) cameUp = Agent.logId
+            if (pkg != lastApp && Agent.running && Gate.shut(pkg)) cameUp = Agent.logId
             lastApp = pkg
             if (pkg == launcher()) Agent.wentHome(this)
         }
@@ -981,8 +993,81 @@ class MittenService : AccessibilityService() {
         return if (title.isEmpty() || Gate.privateApps.isNotEmpty()) HIDDEN_SCREEN else "$HIDDEN_SCREEN. Its title: \"${clip(title, 120)}\""
     }
 
-    private fun topApp(): AccessibilityNodeInfo? =
-        windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.firstNotNullOfOrNull { w -> w.root?.takeIf { !own(it) } }
+    private fun topApp(): AccessibilityNodeInfo? {
+        val apps = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        fun first(ok: (AccessibilityWindowInfo, String?) -> Boolean) = apps.firstNotNullOfOrNull { w -> w.root?.takeIf { !own(it) && ok(w, it.packageName?.toString()) } }
+        if (Gate.privateApps.isEmpty()) return first { _, _ -> true }
+        // The app beside a listed one in split screen can still be worked in, and one floating in a corner isn't the app in front.
+        return (if (splitScreen()) first { w, p -> !w.isInPictureInPictureMode && !Gate.shut(p) } else null) ?: first { w, _ -> !w.isInPictureInPictureMode } ?: first { _, p -> !Gate.shut(p) }
+    }
+
+    // names: the listed apps as the home screen shows them. hosts: whatever draws a screen that several apps share.
+    private class Shared(val of: List<String>, val hosts: Set<String>, named: () -> List<Regex>) {
+        val names by lazy(named)
+    }
+
+    // Each read asks anew: apps come, go and change their names, and the home app can change.
+    @Volatile
+    private var sharedNow: Shared? = null
+
+    private fun shared(): Shared {
+        val of = Gate.privateApps.filter(Gate::shut)
+        sharedNow?.takeIf { it.of == of }?.let { return it }
+        // Recent apps come from the phone maker's home app even when another one is in use. Settings stands in for a home app at a priority below zero.
+        val homes = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0).filter { it.priority >= 0 }.map { it.activityInfo.packageName }
+        return Shared(of, SHARE_LISTS + SYSTEM_UI + homes + listOfNotNull(launcher(), chooser())) {
+            of.flatMap { appNames(packageManager, it) }.map { Regex("(?<![\\p{L}\\p{N}])${Regex.escape(it.first)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE) }
+        }.also { sharedNow = it }
+    }
+
+    private fun raw(n: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequenceOf(n) + (0 until n.childCount).asSequence().mapNotNull(n::getChild).flatMap(::raw)
+
+    // A row of a share list is named by a text inside it.
+    private fun says(n: AccessibilityNodeInfo): Sequence<String> =
+        ownWords(n).asSequence() + (0 until n.childCount).asSequence().mapNotNull(n::getChild).filterNot { it.isClickable }.flatMap(::says)
+
+    private fun ownWords(n: AccessibilityNodeInfo) = listOfNotNull(n.text, n.contentDescription).map { it.toString().replace(Regex("\\s+"), " ").trim() }
+
+    // An element of an app on the user's list, on a screen several apps share. Only a widget's elements carry their app's package.
+    private fun apart(n: AccessibilityNodeInfo): Boolean {
+        if (Gate.privateApps.isEmpty()) return false
+        val pkg = n.packageName?.toString()
+        if (Gate.shut(pkg)) return true
+        if (pkg !in shared().hosts) return false
+        if (pkg == SYSTEM_UI) n.viewIdResourceName?.takeIf(SHADE_CARD::containsMatchIn)?.let { id ->
+            val card = raw(n).flatMap(::ownWords).toSet()
+            return if (id.endsWith(PLAYER)) !Media.open(this, card) else !NotifReader.open(card)
+        }
+        // Its icons, its rows in a share list and the cards of recent apps only name the app, and a widget's frame may. Android's own Home button isn't the app of that name.
+        return n.isClickable && n.viewIdResourceName?.endsWith(":id/home") != true && says(n).any { s -> shared().names.any { it.containsMatchIn(s) } } ||
+            ownWords(n).isNotEmpty() && !n.isScrollable && (0 until n.childCount).any { Gate.shut(n.getChild(it)?.packageName?.toString()) }
+    }
+
+    private fun host(root: AccessibilityNodeInfo) = Gate.privateApps.isNotEmpty() && root.packageName?.toString() in shared().hosts
+
+    private fun inPrivate(n: AccessibilityNodeInfo?) = Gate.privateApps.isNotEmpty() && generateSequence(n) { it.parent }.any(::apart)
+
+    // unnamed: what a window counts as that names no app for now, as the other half of split screen and one still opening or closing do.
+    private fun privateWindow(unnamed: Boolean) = Gate.privateApps.isNotEmpty() && windows.any { w ->
+        w.type == AccessibilityWindowInfo.TYPE_APPLICATION && (w.root?.let { Gate.shut(it.packageName?.toString()) } ?: unnamed)
+    }
+
+    // Nothing can be left out of a picture, so one listed app anywhere on the screen stops it. Android lists no window that is under a dialog or a share list.
+    // front: the picture holds the front app's window alone, so only what is in it counts.
+    private fun privateShows(front: Boolean = false): Boolean {
+        if (Gate.privateApps.isEmpty()) return false
+        fun shows(root: AccessibilityNodeInfo?) = root?.takeIf(::host)?.let { r -> raw(r).any { it.isVisibleToUser && apart(it) } } == true
+        if (front) return privateWindow(false) || shows(topApp())
+        val seen = Rect()
+        windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.forEach { seen.union(Rect().also(it::getBoundsInScreen)) }
+        val dm = realMetrics()
+        return seen.width() < dm.widthPixels * 0.9 || seen.height() < dm.heightPixels * 0.8 || shareList(topApp()?.packageName?.toString()) || privateWindow(true) ||
+            leftOut || windows.any { shows(it.root) }
+    }
+
+    private fun AccessibilityNodeInfo.kid(i: Int) = getChild(i)?.takeUnless(::apart)
+
+    private var leftOut = false
 
     // The app behind can stay listed after the shade opens, so an open shade is read first. Wide and tall: a side navigation bar isn't one.
     private fun shade(): AccessibilityNodeInfo? {
@@ -1254,7 +1339,7 @@ class MittenService : AccessibilityService() {
     }
 
     // A launcher intent opens a browser's own tab, never the Custom Tab a card page may be in, so there's no Open button.
-    private fun turnApp(pkg: String?) = pkg?.takeUnless { Gate.isPrivate(it) || it == packageName || it == SYSTEM_UI || it == keyboard() || it in browsers() }
+    private fun turnApp(pkg: String?) = pkg?.takeUnless { Gate.shut(it) || it == packageName || it == SYSTEM_UI || it == keyboard() || it in browsers() }
 
     private fun handedBack(): String? = handBack?.takeIf { it.third == Agent.logId }?.let { HANDED_BACK + "\"${it.first}\" Send no more commands." }
 
@@ -1954,8 +2039,8 @@ class MittenService : AccessibilityService() {
         val x = seen.x
         val y = seen.y
         if (x == null || y == null) return "the screenshot shows: $answer"
-        val px = ((x + 0.5) * shot.width / 1000).toInt()
-        val py = ((y + 0.5) * shot.height / 1000).toInt()
+        val px = shot.left + ((x + 0.5) * shot.width / 1000).toInt()
+        val py = shot.top + ((y + 0.5) * shot.height / 1000).toInt()
         // A canvas has no label for the tap guards to read, so a tap at this point is judged by what the screenshot said is there.
         looked = Looked(clip("$LOOKED_PREFIX$answer", 240), px, py, Agent.logId)
         return "the screenshot shows: $answer\nto tap it: phone tapxy $px $py"
@@ -1985,18 +2070,20 @@ class MittenService : AccessibilityService() {
     private fun lookable(was: String?): Pair<String?, String?> {
         if (shade() != null || headsUp()) return null to LOOK_COVERED
         if (privateFront()) return null to refused(Gate.PRIVATE)
+        if (privateShows(front = Build.VERSION.SDK_INT >= 34)) return null to LOOK_PRIVATE
         val root = topApp() ?: rootInActiveWindow
         val pkg = root?.packageName?.toString()
         if (root == null || pkg == null || hiddenApp()) return pkg to LOOK_HIDDEN
         hidden(root)?.let { return pkg to refused(it) }
         if (Gate.moneyApp(pkg)) return pkg to "error: not looked at: ${appName(pkg)} handles money, so its screen isn't sent anywhere; work from phone screen"
-        val printed = shown.lineSequence().firstOrNull { it.startsWith("app: ") }?.removePrefix("app: ")?.substringBefore(" |")
-        if (pkg != (was ?: printed)) return pkg to "error: not looked at: the screen changed to another app; run phone screen first"
+        if (pkg != (was ?: printed())) return pkg to "error: not looked at: the screen changed to another app; run phone screen first"
         // The last printed screen was this app's, so what it was refused for (a PIN prompt) still holds.
         blockedScreen?.let { return pkg to it }
         if (root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.isPassword == true) return pkg to "error: not looked at: a password box is in focus; leave it to the user"
         return pkg to null
     }
+
+    private fun printed() = shown.lineSequence().firstOrNull { it.startsWith("app: ") }?.removePrefix("app: ")?.substringBefore(" |")
 
     // A notification dropping in over the app shows as a SystemUI window near the top, taller than the status bar (a Clock
     // timer's sits at 157-499 px on a 2400 px screen).
@@ -2010,15 +2097,18 @@ class MittenService : AccessibilityService() {
         }
     }
 
-    private class Shot(val jpeg: ByteArray, val width: Int, val height: Int)
+    private class Shot(val jpeg: ByteArray, val width: Int, val height: Int, val left: Int, val top: Int)
 
     // The whole display, downscaled to LOOK_SHORT as a JPEG; windows marked secure (banking, passwords) come back black.
+    // With apps on the user's list only the front app's window: what shows through it from behind isn't among the windows Android lists.
     @android.annotation.TargetApi(Build.VERSION_CODES.R)
     private fun screenshot(retry: Boolean = true): Shot? {
         val done = java.util.concurrent.CountDownLatch(1)
         var shot: Shot? = null
         var tooSoon = false
-        takeScreenshot(android.view.Display.DEFAULT_DISPLAY, { it.run() }, object : TakeScreenshotCallback {
+        val only = if (Build.VERSION.SDK_INT >= 34 && Gate.privateApps.isNotEmpty()) topApp()?.window ?: return null else null
+        val at = Rect().also { only?.getBoundsInScreen(it) }
+        val got = object : TakeScreenshotCallback {
             override fun onSuccess(r: ScreenshotResult) {
                 var hw: android.graphics.Bitmap? = null
                 var full: android.graphics.Bitmap? = null
@@ -2031,7 +2121,7 @@ class MittenService : AccessibilityService() {
                         val small = android.graphics.Bitmap.createScaledBitmap(full, Math.round(full.width * scale), Math.round(full.height * scale), true)
                         val out = java.io.ByteArrayOutputStream()
                         small.compress(android.graphics.Bitmap.CompressFormat.JPEG, LOOK_QUALITY, out)
-                        shot = Shot(out.toByteArray(), full.width, full.height)
+                        shot = Shot(out.toByteArray(), full.width, full.height, at.left, at.top)
                         if (small !== full) small.recycle()
                     }
                 } finally {
@@ -2046,7 +2136,8 @@ class MittenService : AccessibilityService() {
                 tooSoon = code == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
                 done.countDown()
             }
-        })
+        }
+        if (only != null) takeScreenshotOfWindow(only.id, { it.run() }, got) else takeScreenshot(android.view.Display.DEFAULT_DISPLAY, { it.run() }, got)
         done.await(SHOT_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
         if (shot == null && tooSoon && retry) {
             Thread.sleep(SHOT_INTERVAL_MS)
@@ -2284,8 +2375,9 @@ class MittenService : AccessibilityService() {
     }
 
     // A phone maker's own share list is whatever answers ACTION_CHOOSER.
-    private fun shareList(pkg: String?) = pkg != null && (pkg in SHARE_LISTS ||
-        pkg == runCatching { packageManager.resolveActivity(Intent(Intent.ACTION_CHOOSER), 0)?.activityInfo?.packageName }.getOrNull())
+    private fun chooser() = runCatching { packageManager.resolveActivity(Intent(Intent.ACTION_CHOOSER), 0)?.activityInfo?.packageName }.getOrNull()
+
+    private fun shareList(pkg: String?) = pkg != null && (pkg in SHARE_LISTS || pkg == chooser())
 
     // A row says no more than a name, so with another app called the same nothing on the list tells which one is Mitten's.
     private fun namesake(): Boolean {
@@ -2822,7 +2914,7 @@ class MittenService : AccessibilityService() {
         return synchronized(nodes) {
             if (Agent.halted()) return STOPPED
             if (Agent.waiting) return WAITING
-            if (Gate.isPrivate(pkg)) return Gate.PRIVATE
+            if (Gate.shut(pkg)) return Gate.PRIVATE
             Agent.note(note ?: "opening $app")
             val moved = moveSheet()
             if (Agent.halted()) return STOPPED
@@ -3177,7 +3269,7 @@ class MittenService : AccessibilityService() {
     private fun privateTurn(): String {
         toldPrivate = Agent.logId
         Log.i("mitten", "left an app on the user's list to them")
-        return if (hiddenApp() && !Gate.isPrivate(lastApp)) HIDDEN_TURN else PRIVATE_TURN
+        return if (hiddenApp() && !Gate.shut(lastApp)) HIDDEN_TURN else PRIVATE_TURN
     }
 
     // A window still being drawn has no root to name its app; the last window event does.
@@ -3185,9 +3277,16 @@ class MittenService : AccessibilityService() {
     private fun privateFront(looks: Int = DRAWN_LOOKS): Boolean {
         val hides = hiddenApp()
         val front = topApp()?.packageName?.toString()
-        if (front != null && !hides) return Gate.isPrivate(front)
+        // As split screen comes back from under the sheet, the listed half can stand there alone for a moment.
+        if (front != null && !hides) {
+            if (!Gate.shut(front) || Gate.shut(lastApp)) return Gate.shut(front)
+            if (looks > 0) return Thread.sleep(SHEET_POLL_MS).let { privateFront(looks - 1) }
+            // It stayed as the other half of split screen went, and no event said so.
+            if (Agent.running && sawRun == Agent.logId) cameUp = Agent.logId
+            return true
+        }
         // Till an app just opened is drawn, that event names the one before it: told so, the agent said Clock was on the list when only Maps was.
-        if (Gate.isPrivate(lastApp.takeUnless { MittenActivity.visible() && !hides })) return looks == 0 || Thread.sleep(SHEET_POLL_MS).let { privateFront(looks - 1) }
+        if (Gate.shut(lastApp.takeUnless { MittenActivity.visible() && !hides })) return looks == 0 || Thread.sleep(SHEET_POLL_MS).let { privateFront(looks - 1) }
         return hides && front == null && unnamed()
     }
 
@@ -3202,7 +3301,7 @@ class MittenService : AccessibilityService() {
         // Counted, not timed: a hidden window answers at once, and one that is only slow holds each look until it can.
         repeat(DRAWN_LOOKS) {
             Thread.sleep(SHEET_POLL_MS)
-            topApp()?.let { return Gate.isPrivate(it.packageName?.toString()) }
+            topApp()?.let { return Gate.shut(it.packageName?.toString()) }
             if (!hiddenApp()) return false
         }
         cameUp = Agent.logId
@@ -3508,6 +3607,7 @@ class MittenService : AccessibilityService() {
         bounds.clear()
         texts.clear()
         blockedScreen = null
+        sharedNow = null
         val pulled = shade()
         if (pulled == null) shadeOpened = false
         if (pulled == null && privateFront()) {
@@ -3517,6 +3617,13 @@ class MittenService : AccessibilityService() {
         }
         toldPrivate = null
         var root = pulled ?: topApp() ?: rootInActiveWindow ?: return (if (hiddenApp()) hiddenScreen() else "screen unavailable (no active window)").also { shown = it }
+        // privateFront has just said no listed app is in front, so this is the listed half of split screen, and the other half isn't named yet.
+        repeat(DRAWN_LOOKS) {
+            if (pulled == null && Gate.shut(root.packageName?.toString())) {
+                Thread.sleep(SHEET_POLL_MS)
+                root = topApp() ?: root
+            }
+        }
         if (blocked(root) == Gate.TERMUX_OFF && leaveTermux()) {
             Thread.sleep(SETTLE_MS)
             root = topApp() ?: rootInActiveWindow ?: return "screen unavailable (no active window)".also { shown = it }
@@ -3546,6 +3653,7 @@ class MittenService : AccessibilityService() {
         older = false
         newer = false
         days.clear()
+        leftOut = Gate.privateApps.isNotEmpty() && pkg != SYSTEM_UI && privateWindow(splitScreen())
         chatScreen = Gate.messagingApp(pkg, smsApp())
         walk(root, false, lines, ArrayList(), 0)
         bare = lines.isEmpty()
@@ -3554,7 +3662,8 @@ class MittenService : AccessibilityService() {
         val sided = if (chatScreen && pkg != null) sides(root, printed, pkg) else emptyMap()
         for (l in printed) emit(l.n, l.text, sb, sided[l] ?: nodes.lastIndexOf(l.inside).takeIf { it >= 0 }?.let { "in [${it + 1}]" })
         if (nodes.isEmpty()) sb.append(if (lines.isEmpty() && Gate.moneyApp(pkg)) NOTHING_READABLE else "(no readable elements)")
-        if (!Gate.moneyApp(pkg) && thin(dm) && Endpoint.canLook(this)) sb.append('\n').append(LOOK_HINT)
+        if (leftOut) sb.append('\n').append(LEFT_OUT)
+        else if (!Gate.moneyApp(pkg) && thin(dm) && Endpoint.canLook(this) && !privateShows(front = Build.VERSION.SDK_INT >= 34)) sb.append('\n').append(LOOK_HINT)
         if (emptySince?.pkg != pkg) emptySince = null
         // The screen read as the sheet opens hands nothing over: one with a secret or a money app simply isn't carried into the run.
         if (snapping != null && pkg != null && pkg != SYSTEM_UI && (Gate.moneyApp(pkg) || Gate.secretPrompt(prompts(pkg, lines), false) != null)) blockedScreen = UNREAD
@@ -3787,7 +3896,9 @@ class MittenService : AccessibilityService() {
             }
         }
         path.add(n)
-        for (i in 0 until n.childCount) walk(n.getChild(i), childAbsorbed, out, path, depth + 1, childRow, childQuoted)
+        for (i in 0 until n.childCount) n.getChild(i)?.let { c ->
+            if (!apart(c)) walk(c, childAbsorbed, out, path, depth + 1, childRow, childQuoted) else if (c.isVisibleToUser) leftOut = true
+        }
         path.removeAt(path.lastIndex)
     }
 
@@ -3795,7 +3906,7 @@ class MittenService : AccessibilityService() {
     private fun collect(n: AccessibilityNodeInfo, pieces: MutableList<String>, depth: Int, described: Boolean = false) {
         if (depth > 12 || pieces.size > MAX_ABSORBED_PIECES) return
         for (i in 0 until n.childCount) {
-            val c = n.getChild(i) ?: continue
+            val c = n.kid(i) ?: continue
             if (!c.isVisibleToUser || c.isClickable || c.isCheckable || c.isEditable) continue
             label(c, described = described).takeIf { it.isNotEmpty() }?.let { pieces.add(it) }
             collect(c, pieces, depth + 1, described)
@@ -4492,7 +4603,7 @@ class MittenService : AccessibilityService() {
         // Only another app's chat can hold a draft; reading Mitten's own active window instead waited out Android's 5 s timeout.
         val root = topApp() ?: return@synchronized
         val pkg = root.packageName?.toString() ?: return@synchronized
-        if (!Gate.messagingApp(pkg, smsApp())) return@synchronized
+        if (Gate.shut(pkg) || !Gate.messagingApp(pkg, smsApp())) return@synchronized
         val f = messageFields(root, pkg).firstOrNull { !notAMessage(it) && !recipientField(it) && hints(it).none { h -> SUBJECT.containsMatchIn(h) } } ?: return@synchronized
         val text = boxText(f).takeIf { it.isNotBlank() } ?: return@synchronized
         Agent.offerDraft(text, pkg, Gate.chatKey(chatOf(root, pkg)), sendTo(root, pkg).joinToString(", "))
@@ -4546,7 +4657,9 @@ class MittenService : AccessibilityService() {
             (below?.root ?: rootInActiveWindow)?.let { deepest(it, x, y) }
         } else null
         val root = if (keyboard) w?.root else w?.root ?: rootInActiveWindow
-        return TapAt(root?.let { deepest(it, x, y) }, keyboard, known, under)
+        // The home screen lays a bare pane over its icons, so a listed app's is looked for by its place.
+        val kept = root?.takeIf(::host)?.let { raw(it).firstOrNull { n -> n.isVisibleToUser && run { n.getBoundsInScreen(r); r.contains(x, y) } && apart(n) } }
+        return TapAt(kept ?: root?.let { deepest(it, x, y) }, keyboard, known, under)
     }
 
     private fun deepest(root: AccessibilityNodeInfo, x: Int, y: Int): AccessibilityNodeInfo {
@@ -4608,6 +4721,8 @@ class MittenService : AccessibilityService() {
         pendingTap = null
         checkedTap = false
         handedBack()?.let { return it }
+        if (inPrivate(n)) return Gate.PRIVATE
+        if (n?.viewIdResourceName?.let(PICTURES::containsMatchIn) == true && host(n) && privateShows()) return NOT_TAKEN
         return (blindTap(n) ?: testGuard(n, ime) ?: callGuard(n) ?: changeGuard(n, printed, ime, lookTap) ?: orderGuard(n) ?: if (ime) keyboardKey(n) else draftGuard(n))
             .also {
                 // A coordinate tap on nothing still changes the screen, so the taps before it are out of date.
@@ -5143,7 +5258,7 @@ class MittenService : AccessibilityService() {
             val own = listOfNotNull(x.text?.toString(), x.contentDescription?.toString()).filter { it.isNotBlank() && it.length <= 200 && !x.isEditable }
             out += own
             if (!cancel && own.any { Gate.cancelButton(it) } && (x.isClickable || x.parent?.isClickable == true)) cancel = true
-            for (i in 0 until x.childCount) x.getChild(i)?.let { todo.add(it) }
+            for (i in 0 until x.childCount) x.kid(i)?.let { todo.add(it) }
         }
         return Scan(out, cancel)
     }
@@ -5292,7 +5407,7 @@ class MittenService : AccessibilityService() {
             val x = queue.removeFirst()
             if (x.isVisibleToUser) short(x)?.let(out::add)
             if (x.collectionInfo != null && x.childCount >= 2) continue
-            for (i in 0 until x.childCount) x.getChild(i)?.let { queue.addLast(it) }
+            for (i in 0 until x.childCount) x.kid(i)?.let { queue.addLast(it) }
         }
         return out.joinToString(" | ").take(AROUND_MAX)
     }
@@ -5370,6 +5485,8 @@ class MittenService : AccessibilityService() {
 
     // A swipe starts on an element like a tap does, and on some phones a sideways swipe on a contact or a chat calls it.
     private fun swipeRule(n: AccessibilityNodeInfo?, sideways: Boolean): String? {
+        // Sideways it throws a notification away, and up a recent app; the other way it scrolls past.
+        if (n != null && sideways == (n.packageName?.toString() == SYSTEM_UI) && inPrivate(n) && !shareList(n.packageName?.toString())) return NOT_SWIPED
         if (n == null || !Agent.running) return null
         val pkg = n.packageName?.toString()
         val apps = callApps()
@@ -5426,11 +5543,13 @@ class MittenService : AccessibilityService() {
         }
         val top = kb?.first?.takeIf { it >= dm.heightPixels * MIN_SWIPE_ROOM }
         if (kb != null && top == null) return "error: not swiped: the keyboard covers too much of the screen, and a swipe on it types; close it with phone back, then swipe again"
-        val h = (top ?: dm.heightPixels).toFloat()
-        val cx = dm.widthPixels / 2f
-        val cy = h / 2f
-        val dx = dm.widthPixels * 0.3f
-        val dy = h * SWIPE_REACH
+        val area = Rect(0, 0, dm.widthPixels, top ?: dm.heightPixels)
+        // Beside a listed app in split screen, it stays in the half that is read.
+        if (Gate.privateApps.isNotEmpty() && splitScreen()) topApp()?.window?.let { area.intersect(Rect().also(it::getBoundsInScreen)) }
+        val cx = area.exactCenterX()
+        val cy = area.exactCenterY()
+        val dx = area.width() * 0.3f
+        val dy = area.height() * SWIPE_REACH
         val (x0, y0, x1, y1) = when (dir) {
             "up" -> listOf(cx, cy + dy, cx, cy - dy)
             "down" -> listOf(cx, cy - dy, cx, cy + dy)
@@ -5524,13 +5643,16 @@ class MittenService : AccessibilityService() {
         while (Agent.sheet != null && SystemClock.elapsedRealtime() < until && !Agent.halted()) Thread.sleep(POLL_MS)
         Thread.sleep(SHOT_SETTLE_MS)
         // A picture keeps whatever a screen read would hide: Mitten's own and Termux's screens, money apps and secrets.
+        val was = printed()
         val seen = read()
         val pkg = seen.lineSequence().first().takeIf { it.startsWith("app: ") }?.removePrefix("app: ")?.substringBefore(" |")
         if (blockedScreen == Gate.PRIVATE) return if (cameUp == Agent.logId) shown else Gate.PRIVATE
         // Fails closed: a screen it couldn't read, the shade's notifications and anything a read would hide stay uncaptured.
-        if (pkg == null || hiddenApp() || pkg == SYSTEM_UI || blockedScreen != null || Gate.moneyApp(pkg)) {
-            return "error: not taken: this screen may hold something private, so Mitten doesn't capture it; tell the user to use the phone's own screenshot buttons"
+        if (pkg == null || hiddenApp() || pkg == SYSTEM_UI || blockedScreen != null || Gate.moneyApp(pkg) || privateShows()) {
+            return NOT_TAKEN
         }
+        // While windows come and go, a listed app's can be missing from the list and still be on the screen.
+        if (Gate.privateApps.isNotEmpty() && was != null && was != pkg) return "error: not taken: the screen changed to another app; run phone screen first"
         val app = pkg?.let { Skills.label(this, it) }
         Agent.note("taking a screenshot")
         injected()
@@ -5551,7 +5673,10 @@ class MittenService : AccessibilityService() {
             "tab" -> return nextField()
             else -> return "error: unknown key $k; use ${KEY_WORDS.joinToString(", ")}"
         }
-        if (k == "back" && shade() == null && privateFront()) return Gate.PRIVATE
+        if (k == "back" && Gate.privateApps.isNotEmpty() && shade() == null) {
+            if (privateFront()) return refused(Gate.PRIVATE)
+            if (Gate.shut(rootInActiveWindow?.packageName?.toString())) return BACK_BESIDE
+        }
         injected()
         val collapse = k == "back" && shadeOpened && shade() != null
         if (!performGlobalAction(action)) return "error: $k failed"
@@ -5685,7 +5810,7 @@ class MittenService : AccessibilityService() {
         while (queue.isNotEmpty() && out.size < FLATTEN_MAX) {
             val n = queue.removeFirst()
             out += n
-            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.addLast(it) }
+            for (i in 0 until n.childCount) n.kid(i)?.let { queue.addLast(it) }
         }
         flattenCapped = queue.isNotEmpty()
         return out
@@ -6038,7 +6163,7 @@ class MittenService : AccessibilityService() {
         // A name opens that launcher entry: the package's own launch intent opens Phone for "Contacts" on the Oppo.
         val byName = hit.pkg.lowercase() != want
         // During a call its screen opens from its notification; the app's own entry may open its call list instead (Google Phone).
-        if (hit.pkg in callApps() && NotifReader.showCall(this, callApps().filterNot(Gate::isPrivate).toSet())) return "opened the screen of the call that is on"
+        if (hit.pkg in callApps() && NotifReader.showCall(this, callApps().filterNot(Gate::shut).toSet())) return "opened the screen of the call that is on"
         return (if (byName) launchEntry(hit, fresh) else null) ?: launch(hit.pkg, fresh) ?: "error: no app matching \"$app\"; run `phone apps`"
     }
 

@@ -42,6 +42,13 @@ object Media {
         (m.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: m.getString(MediaMetadata.METADATA_KEY_TITLE))?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    // As NotifReader.open, for a player in the shade: one that outlives its app's session can't be told, so it isn't sure.
+    fun open(ctx: Context, card: Set<String>): Boolean {
+        val (kept, rest) = (sessions(ctx) ?: return false).partition { Gate.isPrivate(it.packageName) }
+        fun shows(c: MediaController) = title(c)?.replace(Regex("\\s+"), " ") in card
+        return rest.any(::shows) && kept.none(::shows)
+    }
+
     private fun line(ctx: Context, c: MediaController): String {
         val m = c.metadata
         val by = (m?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE))?.trim()?.takeIf { it.isNotEmpty() }
