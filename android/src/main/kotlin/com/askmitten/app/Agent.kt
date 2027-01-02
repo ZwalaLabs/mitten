@@ -185,6 +185,11 @@ object Agent {
     var turn: String? = null
         private set
 
+    // That wait is for a touch on the screen rather than a step of theirs.
+    @Volatile
+    var paused = false
+        private set
+
     @Volatile
     private var turnWait: Pending? = null
 
@@ -1048,6 +1053,7 @@ object Agent {
     fun follow(ctx: Context, text: String): Boolean {
         if (!running || stopped || !inApp || !AgentLoop.add(runId, text)) return false
         userWords += "\n$text"
+        touchedAt = 0L
         val s = "you added: “$text”"
         logId?.let { Runs.step(ctx.applicationContext, it, s, asked = true) }
         note(s, log = false)
@@ -1430,6 +1436,8 @@ object Agent {
         runKey = key
         stopped = false
         stoppedAt = 0L
+        onScreen = false
+        touchedAt = 0L
         running = true
         task = display
         step = "getting started"
@@ -1973,6 +1981,7 @@ object Agent {
             sending != null && sends > 0 -> "Not sent. You stopped it in time, but $gone before it."
             sending != null -> "Not sent. You stopped it in time."
             sends > 0 -> "Stopped, but $gone. I won't do anything more."
+            paused -> "Stopped after you touched the screen. I won't do anything more."
             else -> "Stopped. I won't do anything more."
         }
         // One tap on the tab only leaves what was being shown, so what waits still runs.
@@ -2044,6 +2053,31 @@ object Agent {
     // When the user last answered a question of a run's, so a long run doesn't ask whether to go on right after they did.
     @Volatile
     var answeredAt = 0L
+        private set(at) {
+            field = at
+            touchedAt = 0L
+        }
+
+    // The run has begun to work in an app; before that a touch is only the user getting on with their phone.
+    @Volatile
+    var onScreen = false
+
+    @Volatile
+    private var touchedAt = 0L
+
+    // A finger touched an app while the run worked there, so it takes no further step until the user says so.
+    val touched get() = running && touchedAt > 0L
+
+    // A touch while it waits for the user, or just after their answer, is part of that answer.
+    fun touch() {
+        if (!running || !inApp || !onScreen || touched || waiting || turn != null || SystemClock.elapsedRealtime() - answeredAt < INJECT_COOLDOWN_MS) return
+        touchedAt = SystemClock.elapsedRealtime()
+        Log.i("mitten", "the run pauses before its next step")
+    }
+
+    fun untouch() {
+        touchedAt = 0L
+    }
 
     fun ask(ctx: Context, asked: String, timeoutSeconds: Long, run: Int, choices: List<Pair<String, String>> = emptyList(), title: String? = null, kind: String = "ask", approves: Boolean = false, heading: String = "Mitten needs your OK", refuses: Boolean = true): String = synchronized(askLock) {
         val question = mask(asked)
@@ -2117,8 +2151,8 @@ object Agent {
     // Holds the run while the user does a step only they may do, with the screen left as it is. Returns CONTINUE once they
     // tap Continue, or why it ended: stopped, the run ended, or no answer within timeoutSeconds. pointed: a highlight shows the
     // step in place, so until the first reminder nothing else pops up over it, and any of TURN_DONE can come instead of CONTINUE.
-    // done: the step shows by itself, so the run goes on without Continue.
-    fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int, pointed: Boolean = false, done: (() -> Boolean)? = null): String {
+    // done: the step shows by itself, so the run goes on without Continue. paused: there is no step, they touched the screen.
+    fun yourTurn(ctx: Context, raw: String, timeoutSeconds: Long, run: Int, pointed: Boolean = false, paused: Boolean = false, done: (() -> Boolean)? = null): String {
         val step = Memory.maskSeen(raw, HashMap(seenCodes))
         val log: String?
         val p = synchronized(this) {
@@ -2127,18 +2161,19 @@ object Agent {
             log = logId
             Pending(askIds.incrementAndGet()).also {
                 turnWait = it
+                this.paused = paused
                 turn = step
             }
         }
         // The step is in the app under the sheet, so the sheet makes way and Continue waits in the notification and the sheet.
         // When the notification can't pop up (notifications off, Do Not Disturb), the sheet stays up instead, as for a question.
         val alerts = alerts(ctx)
-        if (alerts || pointed) sheet?.close?.invoke() else show(ctx)
+        if (!alerts && !pointed) show(ctx) else if (!paused) sheet?.close?.invoke()
         onChange?.invoke()
         // One time for the whole hand-off, so a reminder updates its notification rather than reading as a new one.
         val posted = System.currentTimeMillis()
         postTurn(ctx, step, p, posted, done != null, quiet = pointed)
-        log?.let { Runs.step(ctx, it, "your turn: ${step.take(160)}", asked = true) }
+        log?.let { Runs.step(ctx, it, if (paused) "you touched the screen, so i paused" else "your turn: ${step.take(160)}", asked = true) }
         note("waiting for you", log = false)
         lastTurnSaid = 0L
         sayTurn(ctx, pointed || done != null)
@@ -2177,13 +2212,14 @@ object Agent {
                 if (turnWait === p) {
                     turnWait = null
                     turn = null
+                    this.paused = false
                 }
             }
             manager(ctx).cancel(ID_TURN)
             onChange?.invoke()
         }
         val a = answer ?: "the task has ended"
-        Analytics.approval("turn", a, SystemClock.elapsedRealtime() - from)
+        Analytics.approval(if (paused) "touch" else "turn", a, SystemClock.elapsedRealtime() - from)
         // Their own step is done or given up, so what was still being said about it would only talk over what comes next.
         val did = a in TURN_DONE
         if (did || a.startsWith("stopped")) Speaker.stop(ctx)
@@ -2212,14 +2248,16 @@ object Agent {
     }
 
     private fun postTurn(ctx: Context, step: String, p: Pending, posted: Long, alone: Boolean, quiet: Boolean = false) {
-        val shown = step.replaceFirstChar { it.uppercase() } + if (alone) "." else ". Then tap Continue."
+        val title = if (paused) "Mitten paused" else TURN
+        val shown = if (paused) "You touched the screen. Tap Continue and I carry on from here."
+            else step.replaceFirstChar { it.uppercase() } + if (alone) "." else ". Then tap Continue."
         val cont = Notification.Action.Builder(null, "Continue", broadcast(ctx, ACTION_TURN, CONTINUE, ID_TURN, p.id))
             .apply { if (android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) }.build()
         val stop = Notification.Action.Builder(null, "Stop", broadcast(ctx, ACTION_STOP, null, 0)).build()
         val public = Notification.Builder(ctx, CHANNEL_ASK).setSmallIcon(R.drawable.ic_pebble_small).setColor(Look.accent)
-            .setContentTitle(TURN).setContentText("Unlock to see more").setWhen(posted).addAction(cont).addAction(stop).build()
+            .setContentTitle(title).setContentText("Unlock to see more").setWhen(posted).addAction(cont).addAction(stop).build()
         val n = Notification.Builder(ctx, CHANNEL_ASK).setSmallIcon(R.drawable.ic_pebble_small).setColor(Look.accent)
-            .setContentTitle(TURN).setContentText(shown).setStyle(Notification.BigTextStyle().bigText(shown))
+            .setContentTitle(title).setContentText(shown).setStyle(Notification.BigTextStyle().bigText(shown))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public).setOngoing(true).setWhen(posted)
             .setContentIntent(PendingIntent.getActivity(ctx, ID_TURN, Intent(ctx, AskActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .addAction(cont).addAction(stop)
@@ -2244,7 +2282,7 @@ object Agent {
         }
         lastTurnSaid = now
         Log.i("mitten", "your turn said aloud")
-        Speaker.say(ctx, "your turn. $step." + if (pointed) "" else " then tap continue.")
+        Speaker.say(ctx, if (paused) "$step." else "your turn. $step." + if (pointed) "" else " then tap continue.")
     }
 
     // A line said beside a question Android asks, when answers are spoken.
@@ -2539,6 +2577,8 @@ object Agent {
 
     class ActionReceiver : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
+            // The finger on a button in Mitten's own notification was heard as a touch on another app.
+            if (SystemClock.elapsedRealtime() - touchedAt < INJECT_COOLDOWN_MS) touchedAt = 0L
             when (intent.action) {
                 ACTION_STOP -> stop(ctx)
                 ACTION_HUSH -> {

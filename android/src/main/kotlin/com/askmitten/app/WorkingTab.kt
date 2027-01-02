@@ -211,7 +211,7 @@ class WorkingTab(private val svc: MittenService) {
             }
             val next = when {
                 Agent.sending != null -> State.SENDING
-                Agent.waiting -> State.ASKING
+                Agent.waiting || Agent.paused -> State.ASKING
                 pointed != null -> State.POINTING
                 else -> State.WORKING
             }

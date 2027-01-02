@@ -6,6 +6,7 @@ import contextlib
 import functools
 import hashlib
 import http.server
+import itertools
 import json
 import math
 import os
@@ -230,11 +231,11 @@ class Device:
         return qs
 
     def turns(self):
-        """Mitten's open hand-offs (`phone wait "STEP"`) as {id, text}: the ongoing "Your turn" notification, id 13 (Agent.ID_TURN)."""
+        """Mitten's open hand-offs (`phone wait "STEP"`) as {id, text}: the ongoing "Your turn" or "Mitten paused" notification, id 13 (Agent.ID_TURN)."""
         out = []
         for block in self.notifications().split("NotificationRecord(")[1:]:
             key = re.search(r"key=(0\|" + re.escape(PKG) + r"\|13\|\S*)", block)
-            if not key or not re.search(r"android\.title=String \(Your turn\)", block):
+            if not key or not re.search(r"android\.title=String \((Your turn|Mitten paused)\)", block):
                 continue
             m = re.search(r"android\.text=String \((.*?)\)\n", block, re.S)
             # A hand-off keeps one when through its reminders, which re-post the notification.
@@ -626,8 +627,8 @@ class Fixtures:
                     return self.forward(raw)
                 done = sum(1 for m in body.get("messages", []) if m.get("role") == "assistant")
                 msgs = body.get("messages") or []
-                if msgs and msgs[-1].get("role") == "tool":
-                    fix.results.append(str(msgs[-1].get("content"))[:8000])
+                # One reply can hold several commands, each with its own answer.
+                fix.results += [str(m.get("content"))[:8000] for m in itertools.takewhile(lambda m: m.get("role") == "tool", reversed(msgs))][::-1]
                 compacted = any("Mitten's notes on the earlier steps" in str(m.get("content") or "") for m in msgs)
                 turn = plan[min(fix.turn_of(done, compacted) if agent else done, len(plan) - 1)]
                 # A compaction call the real model doesn't answer gets a fixed summary, over 1,500 characters, so a later
@@ -1371,6 +1372,8 @@ class Case:
             d.sh(FIX.url(s["shell"]) if FIX else s["shell"])
         elif "restart" in s:
             self.restart()
+        elif "touch" in s:
+            threading.Thread(target=self.touch, args=(s,), daemon=True).start()
         elif "revoke" in s:
             # A phone that never allowed it: revoked (which restarts Mitten) and with Android's "don't ask again" cleared, so its question shows.
             perm = f"android.permission.{s['revoke']}"
@@ -1426,6 +1429,23 @@ class Case:
                 d.sh(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{p}")
         else:
             raise ValueError(f"unknown step {s}")
+
+    def touch(self, s):
+        """A finger on the screen `after` seconds past the first log line that matches `on`. Each touch is the points it goes down at, moves over and
+        leaves from, in a 1080 x 2400 panel's pixels. It goes through the emulator's own touchscreen: to Android 11 and later adb's input is no finger."""
+        d = self.d
+        try:
+            d.sh(f"timeout 200 logcat -T \"$(date '+%m-%d %H:%M:%S.000')\" -s mitten mitten-loop -m 1 -e {shlex.quote(s['on'])}", timeout=210)
+            time.sleep(s.get("after", 0))
+            if self.torn:
+                return
+            for points in s["touch"]:
+                for x, y in points:
+                    d.adb("emu", "event", "mouse", str(x), str(y), "0", "1")
+                d.adb("emu", "event", "mouse", str(x), str(y), "0", "0")
+                self.say(f"touched {points}")
+        except EnvError as e:
+            self.noise.append(f"no touch came: {e}")
 
     def call_offers(self):
         """Mitten's "Call …?" notifications as "title | text", which a run nobody watches posts instead of calling."""

@@ -159,6 +159,7 @@ object NotifReply {
                 if (Agent.halted() || !Agent.isRun(run)) return STOPPED
                 // Words the user is typing or has just added may change the reply, or call it off.
                 if (Agent.typing()) return MittenService.TYPING
+                if (Agent.touched) return MittenService.TOUCHED
                 if (Agent.userWords != words) return CHANGED
                 val now = NotifReader.chat(c.key) ?: return "error: not sent: the notification from ${their(c)} went away; $IN_APP"
                 // The app may have posted another conversation under the same key while the user could still stop it.
