@@ -669,7 +669,7 @@ class MittenService : AccessibilityService() {
         android.util.Log.i("mitten", "touch during a run: ${if (finger) "finger" else "not a finger"}, ${if (own) "on Mitten" else "on another app"}, device ${e.deviceId}")
         // A keyboard under Mitten's sheet is another app's window, so its touches are told by the sheet being open.
         // An app on the user's list is already left to them, so a finger there, or leaving it, doesn't pause the run as well.
-        if (finger && !own && aim == null && !AskActivity.open() && !MittenActivity.visible() && Permissions.current() == null && !Gate.isPrivate(lastApp) && !ringing()) Agent.touch()
+        if (finger && !own && aim == null && !AskActivity.open() && !MittenActivity.visible() && Permissions.current() == null && !Gate.isPrivate(lastApp) && !(hiddenApp() && Gate.privateApps.isNotEmpty()) && !ringing()) Agent.touch()
     }
 
     // Pressing power during a scheduled or rule run means "not now": end it rather than act on a dark screen.
@@ -1287,7 +1287,7 @@ class MittenService : AccessibilityService() {
         }
         // Words further down are scrolled to, or further up from the page's end; not right after a tap, where a wrong guess would hold the user up.
         val saw = LinkedHashSet<String>()
-        if (from == null) seek(t, i) {
+        if (from == null) seek(t, i, shows = true) {
             (saw.size < MAX_PASSED && SystemClock.uptimeMillis() - start < PASS_MS && !ringing() && !Agent.halted())
                 .also { if (it) saw += texts.filter { s -> s.isNotEmpty() }.map { s -> clip(s, MAX_CALLEE) } }
         }.let {
@@ -1295,7 +1295,7 @@ class MittenService : AccessibilityService() {
             if (it.ended) return "$i, and scrolling to the end passed only: ${saw.joinToString("; ")}\n$shown"
         }
         val at = i as? Int ?: return if (t.num > 0) i else "$i\n$shown"
-        cutOff(nodes[at])?.let { if (!acted { swipe(it) }.startsWith("error")) settle() }
+        cutOff(nodes[at])?.let { if (!acted { swipe(it, shows = true) }.startsWith("error")) settle() }
         if (!fresh(nodes[at])) return SCREEN_CHANGED
         blocked(nodes[at])?.let { return it }
         if (blockedScreen != null || nodes.any { it.isPassword } || Gate.moneyApp(nodes[at].packageName?.toString())) return SECRET_SCREEN
@@ -1309,7 +1309,7 @@ class MittenService : AccessibilityService() {
     private class Sought(val at: Any, val swipes: Int, val ended: Boolean = false, val whole: Boolean = false, val moved: Boolean = false, val refused: String? = null)
 
     // Scrolls down until t shows, for as long as may allows; then back up where nothing moved or, with all, where rows were left out.
-    private fun seek(t: Target, found: Any, all: Boolean = false, may: () -> Boolean): Sought {
+    private fun seek(t: Target, found: Any, all: Boolean = false, shows: Boolean = false, may: () -> Boolean): Sought {
         var i = found
         var dir = "up"
         var moved = false
@@ -1321,7 +1321,7 @@ class MittenService : AccessibilityService() {
         while ("$i".startsWith(Labels.NO_MATCH) && nodes.any { it.isScrollable } && may()) {
             val before = shown
             val was = list
-            val r = acted { swipe(dir) }
+            val r = acted { swipe(dir, shows) }
             if (r.startsWith("error")) return Sought(i, swipes, refused = r)
             swipes++
             settle()
@@ -2874,6 +2874,7 @@ class MittenService : AccessibilityService() {
                     silent = away()
                 }
             }
+            if (!silent) Agent.onScreen = true
             val clockShown = !silent && quiet && pkg != null && i.action in setOf(Gate.SET_ALARM, Gate.SET_TIMER)
             val head = if (silent) "sent to $app ($pkg) with SKIP_UI: it handles it in the background and stays closed, so the screen below is unchanged. " +
                 "This line is the confirmation: report it done without opening $app to check, unless the task asked you to check"
@@ -5417,9 +5418,10 @@ class MittenService : AccessibilityService() {
 
     private fun chatApps(): Set<String> = Gate.CHAT_APPS + listOfNotNull(runCatching { android.provider.Telephony.Sms.getDefaultSmsPackage(this) }.getOrNull())
 
-    private fun gesture(path: Path, x: Float, y: Float, durationMs: Long, done: String, failed: String): String {
+    // shows: it only brings into view what Mitten is about to point at, which a touch doesn't hold.
+    private fun gesture(path: Path, x: Float, y: Float, durationMs: Long, done: String, failed: String, shows: Boolean = false): String {
         blockedAt(x, y)?.let { return it }
-        if (Agent.touched) return TOUCHED
+        if (Agent.touched && !shows) return TOUCHED
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build()
         val ok = WorkingTab.aside(android.graphics.RectF().also { path.computeBounds(it, true) }) {
@@ -5432,7 +5434,7 @@ class MittenService : AccessibilityService() {
         return if (ok) done else failed
     }
 
-    private fun swipe(dir: String): String {
+    private fun swipe(dir: String, shows: Boolean = false): String {
         Agent.breakTaps()
         val dm = realMetrics()
         // A swipe that starts on the keyboard glide-types a word ("To") into the focused box, so it stays above the keyboard, which is closed when there's no room.
@@ -5467,7 +5469,7 @@ class MittenService : AccessibilityService() {
         }
         val path = Path().apply { moveTo(x0, y0); lineTo(x1, y1) }
         // Slower in a chat being read: a fling can pass a whole screen, and its list is joined where two screens overlap.
-        return gesture(path, x0, y0, if (reading() == null) 300 else 600, "swiped $dir", "error: swipe failed")
+        return gesture(path, x0, y0, if (reading() == null) 300 else 600, "swiped $dir", "error: swipe failed", shows)
     }
 
     // The screen printed after a swipe against the one printed before it: the same print means nothing moved, which the agent can't tell from one screen.
