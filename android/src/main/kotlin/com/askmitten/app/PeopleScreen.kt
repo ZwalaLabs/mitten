@@ -229,7 +229,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
 
         // The message goes along as shared text, never in the task itself: a task's words count as the user's own, and these may be the client's.
         private fun show(name: String) {
-            val task = "find this message from ${ClientPage.at(c, note.line.at)} in my WhatsApp chat with ‘$name’"
+            val task = "show me this message from ${ClientPage.at(c, note.line.at)} in my WhatsApp chat with ‘$name’"
             c.startActivity(AskActivity.retry(c, Agent.Retry(Shared.prompt(task, note.line.text), task, null, interactive = true, client = id)))
         }
 
