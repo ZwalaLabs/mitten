@@ -14,28 +14,47 @@ import android.widget.TextView
 import java.time.LocalDate
 
 private const val LOOKING_AT_CALL = "looking for what's pending on your call…"
+// For someone whose screen Mitten can't see, so it can't export the chat itself.
+private const val BY_HAND = "to add someone, open their chat in WhatsApp. tap ⋮, then More, then Export chat, and pick me. i'll make their page."
 
 class PeopleScreen(app: MittenActivity) : PageScreen(
     app,
     app.button("add a client", Btn.QUIET, small = true) { app.startActivity(AskActivity.open(app, AskActivity.OPEN_FILL, "add a client: ")) },
 ) {
     private var drawn: Any? = null
+    // Why the chat just shared made no page.
+    private var refused: String? = null
 
     override fun refresh() {
+        val came = Clients.arrival?.takeIf { it.here }
+        val reading = came != null && (came.said == null || came.client != null)
+        if (came?.client != null) view.post {
+            Clients.told(came)
+            app.push(MittenActivity.Page.CLIENT, came.client)
+        } else if (came?.said != null) {
+            Clients.told(came)
+            // Worded for a notification, in sentence case.
+            refused = Regex("(^|[.!?] )[A-Z]|\\bI\\b").replace(came.said) { it.value.lowercase() }
+        }
         val all = Clients.list(c)
         val calls = Calls.list(c)
-        val key = listOf(all, calls, all.map { ClientNotes.working(it.id) }, calls.map { CallNotes.working(it.id) }, LocalDate.now())
+        val byHand = !Setup.screenOn(c)
+        action?.visibility = if (byHand) View.GONE else View.VISIBLE
+        val key = listOf(all, calls, all.map { ClientNotes.working(it.id) }, calls.map { CallNotes.working(it.id) }, LocalDate.now(), reading, refused, byHand)
         if (key == drawn) return
         drawn = key
         body.removeAllViews()
-        title("people")
+        title("people", if (reading) "reading your chat…" else null)
+        if (reading) return
+        refused?.let { body.addView(c.banner(it), lp { topMargin = c.dp(Space.s16) }) }
         unclaimedCalls(app)?.let { body.addView(it) }
-        if (all.isEmpty()) return body.addView(empty())
+        if (all.isEmpty()) return body.addView(empty(byHand))
         val who = People(all, calls)
         if (who.unread.isNotEmpty()) body.addView(c.group(who.unread.map { row(it, unread(it, who.calls(it)), who.heard(it)) }), lp { topMargin = c.dp(Space.s24) })
         part("pending", who.pending, who)
         part("follow up", who.followUp, who)
         part("nothing pending", who.nothing, who)
+        if (byHand) body.addView(c.note(BY_HAND), lp { topMargin = c.dp(Space.s16) })
     }
 
     private fun unread(p: Client, calls: List<Call>) = when {
@@ -69,12 +88,12 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
         }
     }
 
-    private fun empty() = centred(c.column {
+    private fun empty(byHand: Boolean) = centred(c.column {
         gravity = Gravity.CENTER_HORIZONTAL
         setPadding(c.dp(Space.s16), c.dp(Space.s64), c.dp(Space.s16), 0)
         addView(PebbleView(c), lp(c.dp(Space.s96), c.dp(Space.s96)) { bottomMargin = c.dp(Space.s24) })
         addView(c.text(c.texts.section, "no one yet.", Look.ink, Weight.strong).apply { gravity = Gravity.CENTER })
-        addView(c.text(c.texts.row, "tap add a client and tell me who. i'll make their page from your WhatsApp chat.", Look.soft).apply {
+        addView(c.text(c.texts.row, if (byHand) BY_HAND else "tap add a client and tell me who. i'll make their page from your WhatsApp chat.", Look.soft).apply {
             gravity = Gravity.CENTER
             balanced()
             maxWidth = c.dp(Space.s256)

@@ -806,6 +806,8 @@ class Case:
         self.torn = False
         self.made_files = False
         self.shared = False
+        # Mitten's page in front after each shared file, or "" when none opened.
+        self.opened = []
         self.injected = set()
         # Settings a case's steps changed, with the value each had first.
         self.touched = {}
@@ -909,7 +911,13 @@ class Case:
         self.d.write("clients.json", json.dumps(out))
         self.restart()
 
+    def keep_clients(self):
+        self.clients = self.clients or [self.d.cat("clients.json"), self.d.files()]
+
     def restore_clients(self):
+        for f in self.d.files():
+            if f.startswith("client-") and f not in self.clients[1]:
+                self.d.adb("exec-out", "run-as", PKG, "rm", "-f", f"files/{f}")
         if self.clients[0] is None:
             self.d.adb("exec-out", "run-as", PKG, "rm", "-f", "files/clients.json")
         else:
@@ -1346,7 +1354,9 @@ class Case:
             if d.busy():
                 raise EnvError("Mitten is still busy after 300 s, and a share would be turned away")
             subject = f" --es android.intent.extra.SUBJECT {shlex.quote(s['subject'])}" if "subject" in s else ""
-            d.sh(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT {shlex.quote(s['share'])}{subject} -n {PKG}/com.askmitten.app.ShareActivity")
+            # selected: as Android's own menu hands over words selected in another app, found through the manifest as Android does.
+            how, to = (("PROCESS_TEXT", "PROCESS_TEXT"), f"-p {PKG}") if s.get("selected") else (("SEND", "TEXT"), f"-n {PKG}/com.askmitten.app.ShareActivity")
+            d.sh(f"am start -a android.intent.action.{how[0]} -t text/plain --es android.intent.extra.{how[1]} {shlex.quote(s['share'])}{subject} {to}")
             self.shared = True
         elif "photo" in s:
             # A picture from evals/fixtures/bills, shared as Photos does it: an address in the phone's media and leave to read that one.
@@ -1362,6 +1372,23 @@ class Case:
             uri = f"content://media/external/images/media/{row.group(1)}"
             d.sh(f"am start -a android.intent.action.SEND -d {uri} -t image/jpeg --eu android.intent.extra.STREAM {uri} --grant-read-uri-permission -n {PKG}/com.askmitten.app.ShareActivity")
             self.shared = True
+        elif "share_file" in s:
+            # As WhatsApp's Export chat does it: a file of its own, which Mitten may read only while that share lasts.
+            self.keep_clients()
+            name = os.path.basename(s["share_file"])
+            d.adb("push", os.path.join(HERE, "fixtures", s["share_file"]), f"/sdcard/Download/{name}")
+            d.sh(f"content call --uri content://media --method scan_file --arg {shlex.quote(f'/sdcard/Download/{name}')}")
+            rows = re.findall(r"_id=(\d+)", d.sh("content query --uri content://media/external/file --projection _id --where " + shlex.quote(f"_display_name='{name}'")))
+            if not rows:
+                raise EnvError(f"the phone doesn't list {name} after it was pushed")
+            uri = f"content://media/external/file/{rows[-1]}"
+            d.sh("input keyevent KEYCODE_HOME")
+            d.sh(f"am start -a android.intent.action.SEND -t text/plain -d {uri} --eu android.intent.extra.STREAM {uri} --grant-read-uri-permission -n {PKG}/com.askmitten.app.ShareActivity")
+            end = time.time() + 20
+            while not (front := re.search(rf"topResumedActivity=.* {re.escape(PKG)}/\S*\.(MittenActivity)\b", d.sh("dumpsys activity activities"))) and time.time() < end:
+                time.sleep(1)
+            self.opened.append(front.group(1) if front else "")
+            d.sh(f"rm -f {shlex.quote(f'/sdcard/Download/{name}')}")
         elif "wait" in s:
             self.idle(s["wait"])
         elif "rule_runs_done" in s:
@@ -1373,7 +1400,7 @@ class Case:
             items.insert(0, {"id": f"m{now}", "text": FIX.url(s["memory"]) if FIX else s["memory"], "at": now})
             d.write("memory.json", json.dumps(items))
         elif "clients" in s:
-            self.clients = self.clients or [d.cat("clients.json")]
+            self.keep_clients()
             self.set_clients(s["clients"])
         elif "calendar" in s:
             self.set_calendar(s["calendar"])
@@ -1986,6 +2013,8 @@ class Case:
             want = digits(number(chk["sms_others"], self.contacts))
             other = [f"{r['address']}: {r['body']}" for r in sms if r["address"][-10:] != want[-10:]]
             return len(other) == chk.get("count", 0), other
+        if "opened" in chk:
+            return self.opened == chk["opened"], self.opened
         if "sms_from" in chk:
             n = self.sms_rows(digits(number(chk["sms_from"], self.contacts))[-10:])
             return n == chk.get("count", 1), n
