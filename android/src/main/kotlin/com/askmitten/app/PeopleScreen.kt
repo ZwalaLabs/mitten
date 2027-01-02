@@ -83,10 +83,14 @@ class PeopleScreen(app: MittenActivity) : PageScreen(
     })
 }
 
-private fun openWhatsApp(app: MittenActivity, id: String): View? {
+private fun chat(app: MittenActivity, id: String): Intent? {
     val p = Clients.find(app, id)?.takeUnless { it.sample } ?: return null
     val number = Contacts.international(p.number.ifEmpty { p.name }, Contacts.country(app)) ?: return null
-    val chat = listOf(Gate.WHATSAPP, Gate.WHATSAPP_BUSINESS).firstNotNullOfOrNull { pkg -> Agent.chatIntent(app, pkg, Gate.chatLink(pkg, number))?.takeIf { it.data != null } } ?: return null
+    return listOf(Gate.WHATSAPP, Gate.WHATSAPP_BUSINESS).firstNotNullOfOrNull { pkg -> Agent.chatIntent(app, pkg, Gate.chatLink(pkg, number))?.takeIf { it.data != null } }
+}
+
+private fun openWhatsApp(app: MittenActivity, id: String): View? {
+    val chat = chat(app, id) ?: return null
     return app.button("open WhatsApp", Btn.QUIET, small = true) { runCatching { app.startActivity(chat.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
 }
 
@@ -120,14 +124,14 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         body.removeAllViews()
         title(p.name, ClientPage.upTo(c, p, theirs))
         if (aged) body.addView(c.button("get the latest chat", Btn.QUIET, small = true) {
-            val name = Clients.plain(p.name)
-            val task = "get the latest WhatsApp chat for my client ‘$name’"
+            val task = "get the latest WhatsApp chat for my client ‘${Clients.plain(p.name)}’"
             // A name only the shared file gives may be anyone's words, so the user reads it before it starts.
-            app.startActivity(if (p.contact != null || Contacts.isNumber(name)) AskActivity.retry(app, Agent.Retry(task, task, null, interactive = true)) else AskActivity.open(app, AskActivity.OPEN_FILL, task))
+            app.startActivity(if (sure(p)) AskActivity.retry(app, Agent.Retry(task, task, null, interactive = true)) else AskActivity.open(app, AskActivity.OPEN_FILL, task))
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s8) })
         body.addView(calls.asks)
         val who = People(Clients.list(c)).short(p)
-        items = notes.map { Item(it, who) }
+        val named = Clients.plain(p.name).takeIf { sure(p) && chat(app, id) != null }
+        items = notes.map { Item(it, who, named) }
         part("pending", items.filter { it.note.kind != NoteKind.WAIT }.map { it.view })
         part("follow up", items.filter { it.note.kind == NoteKind.WAIT }.map { it.view })
         val said = ClientPage.standing(p, notes.isNotEmpty(), theirs)?.let {
@@ -151,6 +155,8 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         }, lp(WRAP_CONTENT, WRAP_CONTENT) { topMargin = c.dp(Space.s32) })
     }
 
+    private fun sure(p: Client) = p.contact != null || Contacts.isNumber(Clients.plain(p.name))
+
     private fun part(label: String, rows: List<View>) {
         if (rows.isEmpty()) return
         body.addView(c.section(label))
@@ -167,7 +173,8 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         together()
     }
 
-    private inner class Item(val note: ClientNote, who: String) {
+    // named: who the chat is with, null when it can't be opened or only the shared file gives their name.
+    private inner class Item(val note: ClientNote, who: String, named: String?) {
         // The mark keeps "Layla, yesterday, 12:00" in that order when the name is in Arabic.
         private val source = "\u200e" + ClientPage.source(c, note, who)
         private val title = c.text(c.texts.row, note.what, Look.ink, Weight.strong).apply { gravity = Gravity.LEFT }
@@ -180,6 +187,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
                 background = c.box(Look.well, Radius.row)
                 setPadding(c.dp(Space.s12), c.dp(Space.s8), c.dp(Space.s12), c.dp(Space.s8))
             }, lp { topMargin = c.dp(Space.s8) })
+            if (note.call == null && named != null) addView(c.button("show in chat", Btn.QUIET, small = true) { show(named) }.apply { contentDescription = "show in chat, ${note.what}" }, lp(WRAP_CONTENT, WRAP_CONTENT))
             addView(c.button("remove", Btn.QUIET, small = true) { remove() }.apply { contentDescription = "remove, ${note.what}" }, lp(WRAP_CONTENT, WRAP_CONTENT))
         }
         private val check = c.glyph(R.drawable.ic_check, Look.card)
@@ -218,6 +226,12 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         }
 
         private fun remove() = Clients.settle(c, id, note, done = false)
+
+        // The message goes along as shared text, never in the task itself: a task's words count as the user's own, and these may be the client's.
+        private fun show(name: String) {
+            val task = "show me this message from ${ClientPage.at(c, note.line.at)} in my WhatsApp chat with ‘$name’"
+            c.startActivity(AskActivity.retry(c, Agent.Retry(Shared.prompt(task, note.line.text), task, null, interactive = true, client = id)))
+        }
 
         private fun mark() {
             val done = touched[note] != true
