@@ -33,6 +33,8 @@ data class Client(
     val theirs: Long? = null,
     // Null until they are first made.
     val notes: List<ClientNote>? = null,
+    // When the last message they were made from was sent.
+    val readTo: Long = 0,
     // Messages came in after the notes were made.
     val stale: Boolean = false,
     val settled: List<Settled> = emptyList(),
@@ -185,7 +187,7 @@ object Clients {
     // current: false when a newer reading of the chat has started, whose notes these would overwrite.
     fun keep(ctx: Context, id: String, notes: List<ClientNote>?, current: () -> Boolean) = io.execute {
         if (!current()) return@execute
-        if (notes != null) change(ctx, id) { it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), ClientNotes.left(notes, it.settled), null), stale = false) }
+        if (notes != null) change(ctx, id) { it.copy(notes = ClientNotes.merged(it.notes.orEmpty(), ClientNotes.left(notes, it.settled), null), readTo = it.upTo, stale = false) }
         changed()
     }
 
@@ -354,7 +356,7 @@ object Clients {
         // An older export may still go by the number the client had no name for.
         val name = if (old != null && chat.lines.last().at < old.upTo) old.name else chat.name
         val client = Client(id, name, contact, who?.number.orEmpty(), last.at, lines.lastOrNull { !it.mine }?.at,
-            old?.notes?.map(::now), old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty().map { ClientNotes.moved(it, kept, timed) }, System.currentTimeMillis())
+            old?.notes?.map(::now), ClientNotes.moved(old?.readTo ?: 0, kept, timed), old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty().map { ClientNotes.moved(it, kept, timed) }, System.currentTimeMillis())
         write(ctx, "client-$id.json", JSONArray(lines.map(::json)))
         save(ctx, (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo })
         // It has shown what a page is, and would stand among real clients.
@@ -424,6 +426,7 @@ object Clients {
         put("upTo", c.upTo)
         c.theirs?.let { put("theirs", it) }
         c.notes?.let { l -> put("notes", JSONArray(l.map(::json))) }
+        put("readTo", c.readTo)
         put("stale", c.stale)
         put("shared", c.shared)
         if (c.sample) put("sample", true)
@@ -434,7 +437,7 @@ object Clients {
         o.getString("id"), o.getString("name"), if (o.has("contact")) o.getLong("contact") else null, o.optString("number"), o.getLong("upTo"),
         if (o.has("theirs")) o.getLong("theirs") else null,
         o.optJSONArray("notes")?.let { a -> (0 until a.length()).map { note(a.getJSONObject(it)) } },
-        o.optBoolean("stale"),
+        o.optLong("readTo", o.getLong("upTo")), o.optBoolean("stale"),
         settled(o.optJSONArray("settled")),
         o.optLong("shared"), o.optBoolean("sample"),
     )

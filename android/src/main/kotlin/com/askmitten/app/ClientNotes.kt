@@ -44,7 +44,7 @@ data class ClientNote(val kind: NoteKind, val what: String, val quote: String, v
 }
 
 // An item the user marked done or removed. beside: the quotes of the items from the same message, or agreed for the same time, that stayed.
-// till: when the newest message of its chat was sent that Mitten had by then. A call doesn't go on.
+// till: when the newest message of its chat was sent that had been read by then. A call doesn't go on.
 data class Settled(val note: ClientNote, val done: Boolean, val beside: List<String>, val till: Long = Long.MAX_VALUE)
 
 // What is pending with a client, read out of their chat by one model call.
@@ -107,12 +107,12 @@ object ClientNotes {
         messages + "\n\n" + known.mapIndexed { i, (n) -> "T${i + 1} | ${DAY.format(n.day)}${n.time?.let { " $it" }.orEmpty()} | ${n.what}" }.joinToString("\n"))
 
     // Those of them that a later message here moves or calls off, as notes of this source, so that they go when it does.
-    fun off(said: String, lines: List<ChatLine>, known: List<List<ClientNote>>, upTo: Long) = said.lines().mapNotNull { s ->
+    fun off(said: String, lines: List<ChatLine>, known: List<List<ClientNote>>, readTo: Long) = said.lines().mapNotNull { s ->
         val p = s.trimEnd(' ', '|').split("|", limit = 4).map(::flat)
         val row = known.getOrNull((p[0].removePrefix("T").toIntOrNull() ?: 0) - 1) ?: return@mapNotNull null
         val n = row.first()
         val l = lines.getOrNull((p.getOrNull(2)?.toIntOrNull() ?: 0) - 1)
-        if (l == null || p.size < 4 || p[1] != "off" || l.at <= n.line.at || !clear(p[3]) || !holds(flat(l.text), p[3])) null else n.copy(kind = NoteKind.OFF, quote = p[3], line = l, call = null, over = row.map { Settled(it, false, beside(it, known.flatten()), till(it, upTo)) })
+        if (l == null || p.size < 4 || p[1] != "off" || l.at <= n.line.at || !clear(p[3]) || !holds(flat(l.text), p[3])) null else n.copy(kind = NoteKind.OFF, quote = p[3], line = l, call = null, over = row.map { Settled(it, false, beside(it, known.flatten()), till(it, readTo)) })
     }
 
     // The same for a call's words, which come with their own first paragraph.
@@ -146,7 +146,7 @@ object ClientNotes {
                 val known = p?.elsewhere(null).orEmpty()
                 val said = Endpoint.said(ctx, asked(prompt(settled.size), numbered(recent, ZoneId.systemDefault(), settled), known), MAX_TOKENS, RunSource.USER, whole = true, what = "client notes",
                     deadlineMs = if (p?.sample == true) SAMPLE_DEADLINE_MS else DEADLINE_MS, owned = false, traced = false, model = Chat.NOTES_MODEL)
-                (read(said, recent) ?: error("no usable line in the answer")) + off(said, recent, known, p?.upTo ?: 0)
+                (read(said, recent) ?: error("no usable line in the answer")) + off(said, recent, known, p?.readTo ?: 0)
             }.recoverCatching {
                 if (p?.sample != true) throw it
                 Log.i("mitten", "sample filled without the model: ${it.javaClass.simpleName}")
@@ -282,11 +282,11 @@ object ClientNotes {
         if (p.settled.any { covers(it, note) }) return p
         val beside = if (note.day != null) beside(note, p.notes.orEmpty())
             else p.notes.orEmpty().filter { pending(it) && same(it, note) && if (it.quote == note.quote) it.what != note.what else !within(it.quote, note.quote) && !within(note.quote, it.quote) }.map { it.quote }
-        val settled = p.settled + Settled(note, done, beside, till(note, p.upTo))
+        val settled = p.settled + Settled(note, done, beside, till(note, p.readTo))
         return p.copy(notes = p.notes?.let { open(it, settled) }, settled = settled)
     }
 
-    private fun till(n: ClientNote, upTo: Long) = if (n.call == null) upTo else Long.MAX_VALUE
+    private fun till(n: ClientNote, readTo: Long) = if (n.call == null) readTo else Long.MAX_VALUE
 
     private fun beside(n: ClientNote, all: List<ClientNote>) = all.filter { it.kind == n.kind && it.call == n.call && it.day == n.day && it.time == n.time && it.what != n.what }.map { it.quote }
 
@@ -316,10 +316,9 @@ object ClientNotes {
         return n.copy(line = if (i < 0) n.line else to[i], over = n.over.map { moved(it, from, to) })
     }
 
-    fun moved(s: Settled, from: List<ChatLine>, to: List<ChatLine>): Settled {
-        val i = if (s.note.call != null) -1 else from.indexOfLast { it.at <= s.till }
-        return s.copy(note = moved(s.note, from, to), till = if (i < 0) s.till else to[i].at)
-    }
+    fun moved(s: Settled, from: List<ChatLine>, to: List<ChatLine>) = s.copy(note = moved(s.note, from, to), till = if (s.note.call != null) s.till else moved(s.till, from, to))
+
+    fun moved(at: Long, from: List<ChatLine>, to: List<ChatLine>) = from.indexOfLast { it.at <= at }.let { if (it < 0) at else to[it].at }
 
     fun forget(p: Client, call: String): Client {
         fun rid(n: ClientNote) = n.copy(over = n.over.filter { it.note.call != call })
