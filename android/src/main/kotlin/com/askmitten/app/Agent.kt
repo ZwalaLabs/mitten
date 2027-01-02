@@ -947,8 +947,11 @@ object Agent {
     var sawThirdParty = false
         private set
 
-    fun readThirdParty() {
-        if (running) sawThirdParty = true
+    // What the web says may be read aloud beside a dark phone all the same.
+    fun readThirdParty(web: Boolean = false) {
+        if (!running) return
+        sawThirdParty = true
+        if (!web) readPrivate = true
     }
 
     // The user said no to, or didn't answer, a question in this run; its ending is then their choice, not a failure.
@@ -1091,6 +1094,11 @@ object Agent {
     @Volatile
     var woken = false
         private set
+
+    private var readPrivate = false
+
+    // Nobody may be near a phone that was dark, so a rule's answer and one from messages or the calendar wait; any other task saved to be read aloud is heard.
+    private fun unheard() = woken && (readPrivate || source == RunSource.RULE || !aloud)
 
     // When a rule or schedule last woke the screen to start, by origin; a run that starts soon after it is "woken".
     private val wokeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1428,6 +1436,7 @@ object Agent {
         steps = listOf(step)
         this.interactive = interactive
         this.watched = watched
+        readPrivate = false
         aloud = readsAloud(ctx, origin)
         val alone = !interactive && !watched && (origin?.startsWith(Rules.ORIGIN) == true || origin?.startsWith(Scheduler.ORIGIN) == true)
         woken = (origin != null && wokeAt.remove(origin)?.let { SystemClock.elapsedRealtime() - it < WOKEN_MS } == true) || (alone && litByUs)
@@ -1476,7 +1485,7 @@ object Agent {
         this.source = source
         val said = if (source == RunSource.USER) null else Shared.said(prompt)
         shared = if (source == RunSource.USER) prompt != display && Shared.attached(prompt) else said != null
-        if (shared) sawThirdParty = true
+        if (shared) readThirdParty()
         val words = said ?: display
         userWords = words
         draftKept = false
@@ -1656,7 +1665,7 @@ object Agent {
         // Right after a call tap the call may still be starting: the answer waits to see, and shows only if it doesn't go live.
         val pending = !callOn && tappedAt > 0 && SystemClock.elapsedRealtime() - tappedAt < LIVE_WAIT_MS
         val quiet = if (outcome == RunOutcome.STOPPED) "stopped" else if (callOn) "a call it placed is on" else if (pending) "a call it placed may be starting" else if (end == End.GLANCE && !there) "a glance"
-            else Speaker.quiet(ctx, asked, alone, woken)
+            else Speaker.quiet(ctx, asked, alone, unheard())
         // Asked to hear it, so read in full: a rule or schedule saved to read aloud, or the user's own `phone done --say`.
         val whole = aloud || (say && interactive)
         Log.i("mitten", "answer of run $runId (${source.name.lowercase()}): " + (quiet?.let { "not spoken, $it" } ?: if (whole) "spoken, all of it" else "spoken"))
@@ -2229,7 +2238,7 @@ object Agent {
         val now = SystemClock.elapsedRealtime()
         if (now - lastTurnSaid < TURN_SAID_MS) return
         val voiced = Features.SPEECH && (aloud || (watched && Prefs.speakAnswers(ctx)))
-        Speaker.quiet(ctx, voiced, alone(), woken)?.let {
+        Speaker.quiet(ctx, voiced, alone(), unheard())?.let {
             Log.i("mitten", "your turn not said aloud, $it")
             return
         }
@@ -2241,7 +2250,7 @@ object Agent {
     // A line said beside a question Android asks, when answers are spoken.
     fun sayAside(ctx: Context, line: String) {
         val voiced = Features.SPEECH && (aloud || (watched && Prefs.speakAnswers(ctx)))
-        if (Speaker.quiet(ctx, voiced, alone(), woken) != null) return
+        if (Speaker.quiet(ctx, voiced, alone(), unheard()) != null) return
         Speaker.say(ctx, line)
     }
 
@@ -2275,7 +2284,7 @@ object Agent {
     fun mask(text: String) = Memory.maskSeen(text, HashMap(seenCodes))
 
     // Why a question isn't read aloud, or null to read it: the answer's rules, for this run's own audience.
-    fun questionQuiet(ctx: Context) = Speaker.quiet(ctx, asked = true, alone = alone(), woken = woken)
+    fun questionQuiet(ctx: Context) = Speaker.quiet(ctx, asked = true, alone = alone(), woken = unheard())
 
     // Yes is never one tap in the shade: "Look" opens the sheet, where it takes the slide.
     private fun look(ctx: Context): PendingIntent = PendingIntent.getActivity(
