@@ -1136,7 +1136,10 @@ object Agent {
 
     // Everything Try again needs to run a task exactly as it ran: the same words, origin and trust.
     // source too, since a one-time task is gone once it has run.
-    class Retry(val prompt: String, val display: String, val origin: String?, val interactive: Boolean, val source: RunSource? = null, val draftOnly: Boolean? = null)
+    class Retry(val prompt: String, val display: String, val origin: String?, val interactive: Boolean, val source: RunSource? = null, val draftOnly: Boolean? = null, val tooOld: Boolean = false) {
+        // Trying again can't help a version the proxy turns away.
+        val label get() = if (tooOld) NewVersion.OPEN else "try again"
+    }
 
     @Volatile
     var source = RunSource.USER
@@ -1572,7 +1575,8 @@ object Agent {
     // other people's words; a rule or schedule speaks only if it was saved to.
     // glance: it ended with `phone done --glance`, or in one instant step.
     // seen: the screen already shows the user how it ended (an answer pointed at, their own last tap), so no sheet covers it.
-    fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, glance: Boolean = false, seen: Boolean = false) {
+    // tooOld: the proxy turned this version away, so only the newest one helps, and a one-time task is kept for it.
+    fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, glance: Boolean = false, seen: Boolean = false, tooOld: Boolean = false) {
         if (!running || id != runId) return
         // Replies stay in Activity and show as notifications, so a code read this run never comes back in one.
         val kept = heldSends.takeIf { it.isNotEmpty() }?.let { "\n" + Wording.heldBack(it) }.orEmpty()
@@ -1639,7 +1643,7 @@ object Agent {
         this.outcome = outcome
         Analytics.runEnded(outcome, declined)
         AgentLoop.ended(id, outcome, handedBack = turn != null)
-        val again = Retry(prompt, task, origin, interactive, source, draftOnly.takeIf { source != RunSource.USER })
+        val again = Retry(prompt, task, origin, interactive, source, draftOnly.takeIf { source != RunSource.USER }, tooOld)
         logId?.let { if (retry) retries[it] = again }
         stopped = false
         pending?.slot?.offer("the task has ended")
@@ -1698,7 +1702,7 @@ object Agent {
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
         // A saved task keeps its last answer apart from the activity log, where a deleted page couldn't take it along.
         val last = if (pagesRead) "" else result
-        main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, last) }
+        main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, last, keep = tooOld) }
         main.post { Rules.ended(ctx, from) }
         origin = null
         MittenService.watchRun(false)
@@ -1861,7 +1865,7 @@ object Agent {
     // agent's own input, and keeps the button working when it can't start.
     private fun retryAction(ctx: Context, r: Retry?, nid: Int): List<Pair<String, PendingIntent>> =
         if (r == null) emptyList()
-        else listOf("Try again" to PendingIntent.getActivity(ctx, 70_000 + nid, AskActivity.retry(ctx, r, nid), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT))
+        else listOf(r.label.replaceFirstChar(Char::uppercase) to PendingIntent.getActivity(ctx, 70_000 + nid, AskActivity.retry(ctx, r, nid), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT))
 
     private fun reply(ctx: Context) = "Reply" to PendingIntent.getActivity(
         ctx, REPLY_CODE, AskActivity.open(ctx, AskActivity.OPEN_TYPE).putExtra(AskActivity.EXTRA_RESULT, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -2320,9 +2324,9 @@ object Agent {
     }
 
     // False while the user has notifications off, so the version is told once they are on.
-    fun versionNotice(ctx: Context, version: String): Boolean {
+    fun versionNotice(ctx: Context, title: String, why: String = ""): Boolean {
         if (!manager(ctx).areNotificationsEnabled()) return false
-        post(ctx, ID_VERSION, CHANNEL_RUN, "Mitten $version is out", "Tap to open the download page.", ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_VERSION, NewVersion.page()))
+        post(ctx, ID_VERSION, CHANNEL_RUN, title, why + "Tap to open the download page.", ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_VERSION, NewVersion.page()))
         return true
     }
 
