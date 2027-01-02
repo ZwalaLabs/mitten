@@ -179,6 +179,10 @@ object AgentLoop {
                 Analytics.reason("limit")
                 r.why = "limit"
                 runCatching { end(ctx, r, e.message ?: "", failed = true) }
+            } catch (e: TooOld) {
+                Log.w(TAG, "run $id: this version is too old for the proxy")
+                r.why = TOO_OLD
+                runCatching { end(ctx, r, Endpoint.TOO_OLD, failed = true) }
             } catch (e: TooLarge) {
                 Log.w(TAG, "run $id: the request grew too large for the model")
                 Analytics.reason("too_large")
@@ -1155,6 +1159,7 @@ object AgentLoop {
                 check(r)
                 val e = unwrap(x)
                 if (e is Endpoint.Http && Endpoint.limited(e)) throw Limited(Endpoint.limitText(e, ZoneId.systemDefault()) { Wording.clockText(ctx, it) })
+                if (Endpoint.tooOld(e)) throw TooOld()
                 if (e is Endpoint.Http && e.code == 401 && ep.proxy && !renewed && bearer != null) {
                     Log.w(TAG, "turn $turn: the proxy refused this install's token; getting a new one")
                     renewed = true
@@ -1183,6 +1188,10 @@ object AgentLoop {
     private class ModelFailed(message: String, cause: Throwable, val retried: Boolean, val seconds: Long) : Exception(message, cause)
 
     private class TooLarge : Exception()
+
+    private class TooOld : Exception()
+
+    private const val TOO_OLD = "too_old"
 
     private class TurnTimeout : IOException("no answer within ${TURN_MS / 1000} s")
 
@@ -1367,6 +1376,6 @@ object AgentLoop {
         val said = synchronized(Agent) { unread(text, generateSequence { r.added.poll() }.toList()) }
         if (submitAt > 0) Log.i(TAG, "run ${r.id} ends ${SystemClock.elapsedRealtime() - submitAt} ms after submit")
         if (!offered) offerDraft(r, failed)
-        Agent.done(ctx, said, r.id, failed = failed, say = say, glance = glance, seen = seen)
+        Agent.done(ctx, said, r.id, failed = failed, say = say, glance = glance, seen = seen, tooOld = r.why == TOO_OLD)
     }
 }
