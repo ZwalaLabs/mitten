@@ -354,7 +354,7 @@ object Clients {
         // An older export may still go by the number the client had no name for.
         val name = if (old != null && chat.lines.last().at < old.upTo) old.name else chat.name
         val client = Client(id, name, contact, who?.number.orEmpty(), last.at, lines.lastOrNull { !it.mine }?.at,
-            old?.notes?.map(::now), old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty().map { it.copy(note = now(it.note)) }, System.currentTimeMillis())
+            old?.notes?.map(::now), old != null && (old.stale || old.notes != null && lines != kept), old?.settled.orEmpty().map { ClientNotes.moved(it, kept, timed) }, System.currentTimeMillis())
         write(ctx, "client-$id.json", JSONArray(lines.map(::json)))
         save(ctx, (list(ctx).filter { it.id != id } + client).sortedByDescending { it.upTo })
         // It has shown what a page is, and would stand among real clients.
@@ -445,9 +445,9 @@ object Clients {
     private fun note(o: JSONObject): ClientNote = ClientNote(NoteKind.valueOf(o.getString("kind")), o.getString("what"), o.getString("quote"), line(o.getJSONObject("line")), o.optString("call").ifEmpty { null },
         o.optString("day").ifEmpty { null }?.let(LocalDate::parse), o.optString("time").ifEmpty { null }?.let(LocalTime::parse), settled(o.optJSONArray("over")))
 
-    private fun json(s: Settled): JSONObject = json(s.note).put("done", s.done).put("beside", JSONArray(s.beside))
+    private fun json(s: Settled): JSONObject = json(s.note).put("done", s.done).put("beside", JSONArray(s.beside)).put("till", s.till)
 
-    private fun settled(a: JSONArray?): List<Settled> = (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }.map { s -> Settled(note(s), s.getBoolean("done"), s.getJSONArray("beside").let { b -> (0 until b.length()).map(b::getString) }) }
+    private fun settled(a: JSONArray?): List<Settled> = (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }.map { s -> Settled(note(s), s.getBoolean("done"), s.getJSONArray("beside").let { b -> (0 until b.length()).map(b::getString) }, s.optLong("till", Long.MAX_VALUE)) }
 
     private fun json(l: ChatLine) = JSONObject().apply {
         put("at", l.at)

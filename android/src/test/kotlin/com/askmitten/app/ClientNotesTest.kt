@@ -123,8 +123,8 @@ class ClientNotesTest {
     @Test
     fun aTimeMovedOrCalledOffLaterElsewhereGoes() {
         val known = listOf(listOf(viewing("c", LocalDate.of(2026, 12, 26).atTime(11, 0))))
-        fun off(said: String) = ClientNotes.off(said, plan, known).size
-        val off = ClientNotes.off("none\nT1 | off | 4 | lunch on Sunday", plan, known).single()
+        fun off(said: String) = ClientNotes.off(said, plan, known, 0).size
+        val off = ClientNotes.off("none\nT1 | off | 4 | lunch on Sunday", plan, known, 0).single()
         fun on(vararg more: ClientNote) = client(known[0][0], off, *more).let { p -> p.agreed(monday.atStartOfDay()).map { it.call } to p.off(monday.atStartOfDay()).size }
         assertEquals(emptyList<String>() to 1, on())
         // Agreed on again after that, on another call.
@@ -169,13 +169,13 @@ class ClientNotesTest {
     // What is on, and what is crossed out.
     private fun Client.page() = agreed(monday.atStartOfDay()).map { it.what }.sorted() to off(monday.atStartOfDay()).map { it.what }.sorted()
     private fun Client.remove(what: String) = ClientNotes.settle(this, (agreed(monday.atStartOfDay()) + off(monday.atStartOfDay())).single { it.what == what }, done = false)
-    private fun Client.read(call: String?, vararg new: ClientNote) = copy(notes = ClientNotes.merged(notes.orEmpty(), ClientNotes.left(new.toList(), settled), call))
+    private fun Client.read(call: String?, vararg new: ClientNote) = copy(upTo = maxOf(upTo, upTo(new.filter { call == null })), notes = ClientNotes.merged(notes.orEmpty(), ClientNotes.left(new.toList(), settled), call))
 
     // That source is read, the chat or a call, and takes off the row of this name.
     private fun Client.readOff(call: String?, what: String, minute: Int = 0): Client {
         val rows = copy(notes = notes?.filter { it.call != call }).rows(monday.atStartOfDay())
         val words = listOf(ChatLine(monday.atTime(10, minute).toInstant(ZoneOffset.UTC).toEpochMilli(), false, "Sorry, that won't work after all"))
-        return read(call, ClientNotes.off("T${rows.indexOfFirst { it.first().what == what } + 1} | off | 1 | that won't work", words, rows).single().copy(call = call))
+        return read(call, ClientNotes.off("T${rows.indexOfFirst { it.first().what == what } + 1} | off | 1 | that won't work", words, rows, upTo).single().copy(call = call))
     }
 
     @Test
@@ -205,7 +205,7 @@ class ClientNotesTest {
         // The chat is shared again, and told in other words or from another message.
         assertEquals(listOf("view the flat") to listOf("bring the contract"), contractOff.read(null, flatAgain, contractAgain).page())
         assertEquals(listOf("the contract") to listOf("see the flat"), p.readOff("c", "see the flat").read(null, on("view the flat", "Ten on Saturday?", ten, minute = 3), contractAgain).page())
-        assertEquals(emptyList<String>() to listOf("bring the contract"), client(contract).readOff("c", "bring the contract").read(null, on("the contract", "I'll have it on Saturday", null, minute = 3)).page())
+        assertEquals(emptyList<String>() to listOf("bring the contract"), client(contract).readOff("c", "bring the contract").read(null, on("the contract", "I'll have it on Saturday", null)).page())
         val both = client(flat, contract.copy(time = ten)).readOff("c", "bring the contract")
         assertEquals(listOf("view the flat") to listOf("bring the contract"), both.read(null, flatAgain, contractAgain.copy(time = ten)).page())
         // The chat takes off one of two that a call holds, and another call the other.
@@ -214,6 +214,30 @@ class ClientNotesTest {
         val none = calls.readOff("d", "see the flat", 1)
         assertEquals(emptyList<String>() to listOf("bring the contract", "see the flat"), none.page())
         assertEquals(listOf("bring the contract") to listOf("see the flat"), none.remove("bring the contract").page())
+    }
+
+    @Test
+    fun whatTheChatAgreedBeforeACallButWasReadAfterItStays() {
+        // The photos were agreed on between the last share of the chat and the call.
+        val p = client(contract).readOff("c", "bring the contract").read(null, contractAgain, photos)
+        assertEquals(listOf("bring the photos") to listOf("bring the contract"), p.page())
+        // Agreed on again in the chat after the call, the contract is on and no longer crossed out.
+        val again = on("the contract", "So do bring the contract on Saturday", null).let { it.copy(line = it.line.copy(at = it.line.at + 7_200_000)) }
+        assertEquals(listOf("the contract") to emptyList<String>(), client(contract).readOff("c", "bring the contract").read(null, again).page())
+        // The same for a time the user removed: it comes back only with a later message.
+        val gone = client(flat, photos).remove("see the flat")
+        assertEquals(listOf("bring the photos"), gone.read(null, photos, on("view the flat", "Ten on Saturday?", ten, minute = 2)).page().first)
+        assertEquals(listOf("bring the photos", "view the flat"), gone.read(null, photos, on("view the flat", "So ten on Saturday after all", ten, minute = 9)).page().first)
+    }
+
+    @Test
+    fun aTimeCalledOffLeavesAViewingThatOnlyAnotherCallHolds() {
+        val viewing = on("see the flat", "So ten on Saturday", ten, "c", minute = 5)
+        // Its row holds the photos too, which the chat has for that day without a time.
+        assertEquals(listOf("see the flat") to listOf("bring the contract"), client(photos, contract, viewing).readOff("d", "bring the contract").page())
+        // Read only once the user has said who is who on that call.
+        assertEquals(listOf("see the flat") to listOf("bring the contract"), client(contract).readOff("d", "bring the contract").read("c", viewing).page())
+        assertEquals(listOf("bring the photos") to listOf("bring the contract"), client(contract.copy(call = "c")).readOff("d", "bring the contract").read(null, photos).page())
     }
 
     @Test
@@ -237,6 +261,9 @@ class ClientNotesTest {
         assertEquals(listOf("see the flat") to emptyList<String>(), back.page())
         assertEquals(listOf("see the flat") to emptyList<String>(), back.readOff(null, "see the flat").page())
         assertEquals(emptyList<String>() to listOf("see the flat"), back.readOff(null, "see the flat", 5).page())
+        // The next reading takes the old words from another message, sent before the user put it back.
+        val told = p.copy(upTo = p.upTo + 120_000).remove("see the flat")
+        assertEquals(listOf("see the flat") to emptyList<String>(), told.readOff(null, "see the flat", 1).page())
     }
 
     @Test
@@ -315,7 +342,8 @@ class ClientNotesTest {
     }
 
     private fun asked(text: String, quote: String, at: Long = 0, mark: ChatMark? = null) = ClientNote(NoteKind.OWE, "some title", quote, ChatLine(at, false, text, mark))
-    private fun client(vararg notes: ClientNote) = Client("1", "Amara", upTo = 0, notes = notes.toList())
+    private fun client(vararg notes: ClientNote) = Client("1", "Amara", upTo = upTo(notes.toList()), notes = notes.toList())
+    private fun upTo(notes: List<ClientNote>) = notes.filter { it.call == null }.maxOfOrNull { it.line.at } ?: 0
 
     @Test
     fun whatTheUserSettledStaysAwayHoweverItIsWorded() {

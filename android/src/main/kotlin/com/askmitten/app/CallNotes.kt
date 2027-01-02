@@ -63,7 +63,7 @@ object CallNotes {
             ClientNotes.read(said, lines(call, emptySet())) ?: error("no usable line in the answer")
             // The user may have moved the call to someone else meanwhile.
             Calls.change(ctx, id) { if (it.client == client.id) it.copy(answer = said, me = seller(said, it)) else it }?.let {
-                Clients.hear(ctx, it, if (it.client == client.id) ClientNotes.off(said, lines(call, emptySet()), known).map { n -> n.copy(call = id) } else null)
+                Clients.hear(ctx, it, if (it.client == client.id) ClientNotes.off(said, lines(call, emptySet()), known, client.upTo).map { n -> n.copy(call = id) } else null)
             }
         }.onFailure {
             Log.w("mitten", "call notes not made: ${it.javaClass.simpleName}", it.takeIf { BuildConfig.DEBUG })
