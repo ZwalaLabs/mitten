@@ -283,7 +283,7 @@ class HomeScreen(app: MittenActivity) : Screen(app) {
                 })
                 line.text = if (outcome == RunOutcome.STOPPED) "you stopped me." else RunLog.firstSentence(ended.result, 120)
                 val again = if (outcome == RunOutcome.DIDNT_FINISH) Agent.retryFor(ended.id) else null
-                if (again != null) offer("try again") { c.startActivity(AskActivity.retry(c, again)) }
+                if (again != null) offer(again.label) { runCatching { c.startActivity(AskActivity.retry(c, again)) } }
                 view.postDelayed(expire, DONE_MS - (System.currentTimeMillis() - (ended.end ?: 0)) + 500)
                 "ended:${ended.id}"
             }
