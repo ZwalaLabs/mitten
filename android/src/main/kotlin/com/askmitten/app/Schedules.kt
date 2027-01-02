@@ -333,13 +333,14 @@ object Schedules {
         Scheduler.plan(ctx)
     }
 
-    fun finished(ctx: Context, id: String, title: String, text: String) {
+    // keep: a one-time task stays on the list, for the user to run by hand.
+    fun finished(ctx: Context, id: String, title: String, text: String, keep: Boolean = false) {
         val s = synchronized(this) {
             val list = load(ctx)
             val s = list.firstOrNull { it.id == id } ?: return
             val last = Last(System.currentTimeMillis(), title, text.take(500))
             // A one-time schedule is done once it has run or been missed.
-            save(ctx, if (s.once) list.filter { it.id != id } else list.map { if (it.id == id) it.copy(last = last) else it })
+            save(ctx, if (s.once && !keep) list.filter { it.id != id } else list.map { if (it.id == id) it.copy(last = last) else it })
             s
         }
         if (s.once) Rules.hideSaved(ctx, id)

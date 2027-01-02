@@ -178,7 +178,7 @@ class RunScreen(app: MittenActivity, private val id: String) : PageScreen(app) {
         body.addView(
             when {
                 live -> c.button("look", Btn.LINE) { c.startActivity(AskActivity.look(c)) }
-                again != null -> c.button("try again", Btn.PRIMARY) { c.startActivity(AskActivity.retry(c, again)) }
+                again != null -> c.button(again.label, Btn.PRIMARY) { runCatching { c.startActivity(AskActivity.retry(c, again)) } }
                 else -> c.button("ask this again", Btn.LINE) { c.startActivity(AskActivity.open(c, AskActivity.OPEN_FILL, e.task)) }
             },
             lp { topMargin = c.dp(Space.s16) },

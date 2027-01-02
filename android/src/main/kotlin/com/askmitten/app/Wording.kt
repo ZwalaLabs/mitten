@@ -105,7 +105,7 @@ object Wording {
     fun status(s: Schedules.Schedule): Pair<String, Tone> {
         if (s.paused) return "paused" to Tone.PLAIN
         if (running(s)) return "running now" to Tone.PLAIN
-        if (s.once) return "just this once" to Tone.PLAIN
+        if (s.once) return if (s.last == null) "just this once" to Tone.PLAIN else "couldn't do it" to Tone.EMBER
         val next = Schedules.nextOf(s)?.let { "next " + day(it.toLocalDate()) }
         val last = s.last?.takeIf { today(it.at) } ?: return (next ?: "") to Tone.PLAIN
         return when (last.title) {
