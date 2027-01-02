@@ -166,9 +166,11 @@ object Memory {
         return if (phoneTitle.matches(t) && t.count { it in '0'..'9' } in 9..15) t else maskNumbers(t)
     }
 
+    private const val PASSWORDS = "passwords?|pwd|cvvs?|passwort|mot de passe|contraseña|senha|पासवर्ड"
+    private val password = Regex("(?<!\\p{L})(?:$PASSWORDS|pass|pw|passphrase|clave|пароль)(?!\\p{L})", RegexOption.IGNORE_CASE)
     private val keyWord = Regex(
-        "(?<!\\p{L})(?:codes?|otps?|pins?|passwords?|passcodes?|pwd|cvvs?|verification|verify|passwort|mot de passe|contraseña|senha|" +
-            "código|codice|kod|kode|clave|tan|код\\p{L}{0,2}|पासवर्ड|ओटीपी|कोड)(?!\\p{L})|" +
+        "(?<!\\p{L})(?:$PASSWORDS|codes?|otps?|pins?|passcodes?|verification|verify|" +
+            "código|codice|kod|kode|clave|tan|код\\p{L}{0,2}|ओटीपी|कोड)(?!\\p{L})|" +
             // Chinese, Japanese and Arabic words sit glued to the words around them. Katakana around コード makes another
             // word (バーコード, コードレス); رمز بريدي is a postcode.
             "(?<![\\u30a0-\\u30ff])コード(?![\\u30a0-\\u30ff])|验证码|驗證碼|رمز(?!\\s*بريدي)",
@@ -181,12 +183,13 @@ object Memory {
     const val CODE_HIDDEN = "(code hidden: the user didn't ask for it)"
 
     // Code-shaped values out, the rest kept: card numbers, 4 to 8 digit groups, and code-like words after "code:" or "password is".
-    fun maskCodes(text: String): String {
-        val t = card.replace(maskGiven(text, CODE_HIDDEN), CODE_HIDDEN)
+    // asked: codes that stay in, as bare digits.
+    fun maskCodes(text: String, asked: List<String> = emptyList()): String {
+        val t = card.replace(maskGiven(text, CODE_HIDDEN, asked), CODE_HIDDEN)
         val dates = date.findAll(t).map { it.range }.toList()
         return number.replace(t) { m ->
             val r = m.range
-            if (dates.any { r.first >= it.first && r.last <= it.last } || amount(t, r)) m.value else CODE_HIDDEN
+            if (dates.any { r.first >= it.first && r.last <= it.last } || amount(t, r) || m.value.filter { it.isDigit() } in asked) m.value else CODE_HIDDEN
         }
     }
 
@@ -197,34 +200,53 @@ object Memory {
     // Chinese and Japanese put a code right after a word with no space, which number's letter lookbehind refuses.
     private val cjkNumber = Regex("(?<=[\\u3040-\\u30ff\\u3400-\\u9fff])\\d{4,8}(?!\\d)")
 
+    private val clauseEnd = Regex("[,;،、，；]|\\.\\s")
+
     // The numbers maskCodes would hide on a line with a code word, as bare digits. A notification line (its text capped at 300
     // characters) gives all of them, since bank texts put the amount, merchant and card between the word and the code
     // ("OTP for … Rs. 2500.00 at AMAZON thru State Bank Debit Card 1234 is 482913"); a screen line only those within 80
     // characters of the word. Dates, amounts, card tails, an Indian postcode after "pin code", helplines and numbers after
-    // + stay out.
-    fun codesIn(text: String, whole: Boolean = false): List<String> = text.lines().flatMap { line ->
+    // + stay out. passwords = false gives only the first number after each code word and in its clause, as any other may be a
+    // password's: "Gate code 4821, 84213377 is the wifi password".
+    fun codesIn(text: String, whole: Boolean = false, passwords: Boolean = true): List<String> = text.lines().flatMap { line ->
         val keys = keyWord.findAll(line).map { it.range }.toList()
         if (keys.isEmpty()) return@flatMap emptyList()
         val skip = (date.findAll(line) + postal.findAll(line) + plusPhone.findAll(line) + helpline.findAll(line)).map { it.range }.toList()
+        val pass = if (passwords) emptyList() else password.findAll(line).map { it.range }.toList()
         (number.findAll(line) + cjkNumber.findAll(line)).map { it.range }.filter { r ->
             skip.none { r.first >= it.first && r.last <= it.last } && !amount(line, r) &&
                 // Card tails are 4 digits and codes usually 6, so "card 482913" is still a code.
                 !(r.last - r.first == 3 && cardTail.containsMatchIn(line.substring(0, r.first))) &&
                 (whole || keys.any { r.first - it.last <= 80 && it.first - r.last <= 80 })
+        }.let { all ->
+            fun word(r: IntRange) = (keys + pass).filter { it.first <= r.first }.maxByOrNull { it.first }
+            if (passwords) all else all.sortedBy { it.first }.distinctBy(::word).filter { r ->
+                word(r).let { it != null && it !in pass && !clauseEnd.containsMatchIn(line.substring(minOf(it.last + 1, r.first), r.first)) }
+            }
         }.map { r -> line.substring(r).filter { it.isDigit() } }.filter { it.length >= 4 }.toList()
     }
 
-    // Each code wherever it appears whole, spaced, dashed or glued to a word, so "604217", "604 217" and "OTP604217" all go.
-    // One pass, so a mask's own words are never masked again.
+    // Each code wherever it appears whole, spaced, dashed or glued to a word, so "604217", "604 217" and "OTP604217" all go, and in
+    // any script's digits, as an answer in Arabic may write them. One pass, so a mask's own words are never masked again.
     fun maskSeen(text: String, codes: Map<String, String>): String {
         if (codes.isEmpty()) return text
-        val any = Regex("(?<!\\d)(?:" + codes.keys.sortedByDescending { it.length }.joinToString("|") { it.toList().joinToString("[ -]?") } + ")(?!\\d)")
-        return any.replace(text) { m -> codes[m.value.filter { it.isDigit() }] ?: m.value }
+        fun plain(s: String) = s.map { if (it.isDigit()) '0' + it.digitToInt() else it }.joinToString("")
+        val said = codes.mapKeys { plain(it.key) }
+        val any = Regex("(?<!\\d)(?:" + said.keys.sortedByDescending { it.length }.joinToString("|") { it.toList().joinToString("[ -]?") } + ")(?!\\d)")
+        val out = StringBuilder()
+        var at = 0
+        for (m in any.findAll(plain(text))) {
+            out.append(text, at, m.range.first).append(said[m.value.filter { it.isDigit() }])
+            at = m.range.last + 1
+        }
+        return out.append(text, at, text.length).toString()
     }
 
-    private fun maskGiven(text: String, with: String) = given.replace(text) { m ->
+    fun holds(text: String, code: String) = maskSeen(text, mapOf(code to "")) != text
+
+    private fun maskGiven(text: String, with: String, asked: List<String> = emptyList()) = given.replace(text) { m ->
         val g = m.groups[1] ?: m.groups[2]
-        if (g == null || !codeLike(g.value)) m.value
+        if (g == null || !codeLike(g.value) || g.value.none { it.isLetter() } && g.value.filter { it.isDigit() } in asked) m.value
         else {
             val tail = g.value.length - g.value.trimEnd('.', ',', '!', '?', ';', ':', ')', '"', '\'').length
             m.value.substring(0, g.range.first - m.range.first) + with + m.value.substring(g.range.last + 1 - tail - m.range.first)
@@ -269,11 +291,13 @@ object Memory {
 
     fun hideLinks(text: String) = link.replace(text) { if (tokenLink(it.value)) "(link hidden)" else it.value }
 
+    const val SECRET = "error: that looks like a password, code or card number; never save those"
+
     // Why a text can't be kept, or null when it can. Expects cleaned text.
     fun refuse(text: String): String? = when {
         text.isEmpty() -> "error: say what to remember"
         text.length > MAX_TEXT -> "error: keep it under $MAX_TEXT characters"
-        secret(text) -> "error: that looks like a password, code or card number; never save those"
+        secret(text) -> SECRET
         else -> null
     }
 

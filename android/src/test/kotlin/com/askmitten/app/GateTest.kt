@@ -525,6 +525,26 @@ class GateTest {
         for (t in listOf("+482913", "+1 482913", "(482) 913", "22395")) assertFalse(t, Memory.maskTitle(t).any { it.isDigit() })
     }
 
+    // The answer to "what's the gate code?" holds a code from the calendar; what is kept of it never does, and a password never shows.
+    @Test
+    fun aCodeAskedForShowsButIsNeverKept() {
+        val title = "Move in, wifi password: Kx7-tRqM, card 4111 1111 1111 1111, door code: 7306"
+        val hidden = Memory.CODE_HIDDEN
+        assertEquals("Move in, wifi password: $hidden, card $hidden, door code: 7306", Memory.maskCodes(title, Memory.codesIn(title, whole = true)))
+        assertTrue(Memory.maskCodes(title).endsWith("door code: $hidden"))
+        fun open(t: String) = Memory.codesIn(t, whole = true, passwords = false)
+        assertEquals(listOf("7306"), open("Router setup, wifi password: 84213377, door code: 7306"))
+        assertEquals(listOf("7306"), open("Door code 7306, wifi pass 84213377, cvv 1234"))
+        assertEquals(listOf("4821"), open("Gate code 4821, 84213377 is the wifi password"))
+        assertEquals(listOf("7306", "9034"), open("door code: 7306, lift code 9034"))
+        for (t in listOf("84213377 is the wifi password", "Wifi pw 84213377, gate code to follow", "84213377, gate code later", "Gate code later, clave 84213377", "Gate code on arrival, wifi 84213377"))
+            assertEquals(t, emptyList<String>(), open(t))
+        assertEquals("Router, wifi password: $hidden, door code: 7306", Memory.maskCodes("Router, wifi password: 84213377, door code: 7306", listOf("7306")))
+        for (t in listOf("it's 7306.", "7 3 0 6", "73-06", "code7306", "الرمز ٧٣٠٦", "कोड ७३०६"))
+            assertFalse(t, Memory.maskSeen(t, mapOf("7306" to "(hidden)")).any { it.isDigit() })
+        assertEquals("Flat 17306, at ११:०० (hidden)", Memory.maskSeen("Flat 17306, at ११:०० ७३०६", mapOf("7306" to "(hidden)")))
+    }
+
     @Test
     fun onlyTheRunsOwnWordsSend() {
         val wrote = listOf("running 10 minutes late", "Kenji")

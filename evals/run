@@ -995,9 +995,9 @@ class Case:
             if self.args.model or "proxy-base-url" in d.files():
                 raise EnvError("a scripted case needs the default proxy: no --model and no files/proxy-base-url")
             # A list of scripts gives each input its own; each run starts its script from the top.
-            script = self.auto.get("script") or [{"text": "ok"}]
+            script = self.dated(self.auto.get("script")) or [{"text": "ok"}]
             FIX.plan, FIX.relay = (script[0] if isinstance(script[0], list) else script), HOSTED
-            FIX.unattended, FIX.scripted = self.auto.get("unattended_script"), bool(self.auto.get("script"))
+            FIX.unattended, FIX.scripted = self.dated(self.auto.get("unattended_script")), bool(self.auto.get("script"))
             d.adb("reverse", f"tcp:{MODEL_PORT}", f"tcp:{FIX.port}")
             d.write("proxy-base-url", RELAY_URL + "\n")
         if d.ask_first():
@@ -1794,15 +1794,18 @@ class Case:
     # ---------- one run of the case ----------
 
     def clocked(self, text):
-        """{clock+N} becomes the device's local time N minutes on, so a routine case can set one that comes round during the run; {day+N} the weekday N days on
-        and, in a check, {date+N} a pattern for that day's date, as "3 January", "Jan 3" or "the 3rd"."""
+        """{clock+N} becomes the device's local time N minutes on, so a routine case can set one that comes round during the run; {day+N} the weekday N days on,
+        {iso+N} its date as 2027-01-03 and, in a check, {date+N} a pattern for that day's date, as "3 January", "Jan 3" or "the 3rd"."""
         def at(m):
             t = int(self.d.sh("date +%s").strip()) + int(m.group(2)) * (60 if m.group(1) == "clock" else 86_400)
             if m.group(1) != "date":
-                return self.d.sh(f"date -d @{t} +{'%H:%M' if m.group(1) == 'clock' else '%A'}").strip()
+                return self.d.sh(f"date -d @{t} +{dict(clock='%H:%M', iso='%F', day='%A')[m.group(1)]}").strip()
             day, month = self.d.sh(f"date -d @{t} +'%d %b'").split()
             return rf"(?:\b{int(day)}(?:(?:st|nd|rd|th)\b| {month})|\b{month}[a-z]* {int(day)}(?!\d))"
-        return re.sub(r"\{(clock|day|date)\+(\d+)\}", at, text)
+        return re.sub(r"\{(clock|day|date|iso)\+(\d+)\}", at, text)
+
+    def dated(self, script):
+        return json.loads(self.clocked(json.dumps(script)))
 
     def run(self):
         c = self.c
@@ -1812,7 +1815,7 @@ class Case:
         self.deleted_sms = []
         for n, text in enumerate(turns, 1):
             text = self.clocked(text)
-            script = self.auto.get("script") or [None]
+            script = self.dated(self.auto.get("script")) or [None]
             if isinstance(script[0], list):
                 self.wait_idle(300)
                 FIX.plan = script[min(n, len(script)) - 1]

@@ -921,6 +921,18 @@ object Agent {
     // One-time codes this run read in a notification or on the screen, each with the words its reply shows in their place.
     private val seenCodes = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    // Codes from the user's calendar that this run was shown: the answer they see may hold them, and nothing kept does.
+    private val toldCodes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun tellCodes(codes: Map<String, String>) {
+        if (running) for ((code, on) in codes) {
+            seenCodes.putIfAbsent(code, "(hidden: it's in your calendar$on)")
+            toldCodes += code
+        }
+    }
+
+    fun holdsTold(text: String) = toldCodes.any { Memory.holds(text, it) }
+
     // from: where every code in text came from, when its lines aren't notification lines ("in a message" for `phone replied`).
     fun sawCodes(text: String, notifs: Boolean, from: String? = null) {
         if (!running) return
@@ -1089,6 +1101,10 @@ object Agent {
     // The rule or schedule behind this run was saved to read its answer aloud.
     @Volatile
     private var aloud = false
+
+    // The user spoke this task or words added to it, so a code their answer shows may be said aloud too.
+    @Volatile
+    var heard = false
 
     // This run started by waking a dark phone, so nobody may be there to hear it.
     @Volatile
@@ -1438,6 +1454,7 @@ object Agent {
         this.watched = watched
         readPrivate = false
         aloud = readsAloud(ctx, origin)
+        heard = false
         val alone = !interactive && !watched && (origin?.startsWith(Rules.ORIGIN) == true || origin?.startsWith(Scheduler.ORIGIN) == true)
         woken = (origin != null && wokeAt.remove(origin)?.let { SystemClock.elapsedRealtime() - it < WOKEN_MS } == true) || (alone && litByUs)
         if (interactive || watched) {
@@ -1458,7 +1475,9 @@ object Agent {
         callTapAt = 0L
         callOn = false
         tappedAt = 0L
-        seenCodes.clear()
+        // The last task's draft may be carried into this run, so a calendar code in it stays out of what is kept of this one too.
+        toldCodes.retainAll { code -> lastDraft?.let { Memory.holds(it.text, code) } == true }
+        seenCodes.keys.retainAll(toldCodes)
         Gate.emergencyIn = emptySet()
         sent.clear()
         wrote.clear()
@@ -1587,6 +1606,7 @@ object Agent {
         forgotForRoom = false
         val held = if (draftKept && sends == 0) "\n" + Wording.DRAFT_KEPT else ""
         val text = Memory.maskSeen(said, HashMap(seenCodes)) + held + kept + noted
+        val shown = if (!interactive) text else Memory.maskSeen(said, seenCodes.filterKeys { it !in toldCodes }) + held + kept + noted
         lastDraft = when {
             // Any other answer shown since the draft's question ends it: "send it" after a rule's "reply to Amara ready" isn't about it.
             source != RunSource.USER || !inApp -> null
@@ -1652,8 +1672,10 @@ object Agent {
         this.turn = null
         // A question can outlive its asker (a rebind of the service ends the wait), and must never outlive the run.
         settle(ctx, null)
-        result = RunLog.plain(text).ifBlank { "(no answer)" }
-        logId?.let { Runs.close(ctx, it, outcome, result) }
+        result = RunLog.plain(shown).ifBlank { "(no answer)" }
+        val filed = if (shown == text) result else RunLog.plain(text)
+        if (filed != result) Log.i("mitten", "answer of run $runId shows a code the user asked for; it is hidden in the notification and the activity list")
+        logId?.let { Runs.close(ctx, it, outcome, filed) }
         step = ""
         if (clear && !there) WorkingTab.glance(logId, result)
         onChange?.invoke()
@@ -1668,7 +1690,8 @@ object Agent {
             else Speaker.quiet(ctx, asked, alone, unheard())
         // Asked to hear it, so read in full: a rule or schedule saved to read aloud, or the user's own `phone done --say`.
         val whole = aloud || (say && interactive)
-        Log.i("mitten", "answer of run $runId (${source.name.lowercase()}): " + (quiet?.let { "not spoken, $it" } ?: if (whole) "spoken, all of it" else "spoken"))
+        val words = if (whole || heard) result else filed
+        Log.i("mitten", "answer of run $runId (${source.name.lowercase()}): " + (quiet?.let { "not spoken, $it" } ?: ((if (whole) "spoken, all of it" else "spoken") + if (words != result) ", its code hidden" else "")))
         // The sheet rises with the answer; a chime tells someone who can't read it how the task ended.
         val chime = if (watched && outcome != RunOutcome.STOPPED && !callOn && !pending) Chimes.play(ctx, if (resultOk) Chimes.Chime.DONE else Chimes.Chime.FAILED) else 0L
         val keep = quiet == Speaker.WOKE && aloud
@@ -1683,7 +1706,7 @@ object Agent {
         if (end == End.GLANCE && !there || seen && outcome == RunOutcome.STOPPED && sends == 0) manager(ctx).cancel(ID_RESULT)
         else if (answered) answer(ctx, runId, heading, if (retry) again else null, listOfNotNull(back) + hush, back?.second)
         else post(
-            ctx, ID_RESULT, CHANNEL_RUN, heading, result, ongoing = false,
+            ctx, ID_RESULT, CHANNEL_RUN, heading, filed, ongoing = false,
             actions = retryAction(ctx, if (retry) again else null, ID_RESULT) + listOfNotNull(back ?: if (repliable && outcome != RunOutcome.STOPPED) reply(ctx) else null) + hush, tap = back?.second, autoCancel = true,
             clients = about.toSet(),
         )
@@ -1693,7 +1716,7 @@ object Agent {
             heldAloud += Kept(o, result, now, nid)
             Log.i("mitten", "answer of run $runId kept to read at the next unlock")
         }
-        if (quiet == null) Speaker.say(ctx, result, whole, lead = chime, after = keptAloud) {
+        if (quiet == null) Speaker.say(ctx, words, whole, lead = chime, after = keptAloud) {
             unhush(ctx)
             next(ctx)
             Rules.ended(ctx, null)
@@ -1701,7 +1724,7 @@ object Agent {
         val from = origin
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
         // A saved task keeps its last answer apart from the activity log, where a deleted page couldn't take it along.
-        val last = if (pagesRead) "" else result
+        val last = if (pagesRead) "" else filed
         main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, last, keep = tooOld) }
         main.post { Rules.ended(ctx, from) }
         origin = null

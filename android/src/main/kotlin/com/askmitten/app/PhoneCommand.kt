@@ -166,7 +166,7 @@ object PhoneCommand {
                 else route("/remember", "text" to (args.subList(1, i) + args.drop(i + 2)).joinToString(" "), "replace" to args.getOrNull(i + 1).orEmpty())
             }
             "people" -> route("/people", "who" to rest(2))
-            "calendar" -> route("/calendar", "from" to arg(2), "to" to arg(3))
+            "calendar" -> route("/calendar", "from" to arg(2), "to" to "${arg(3)} ${arg(4)}".trim())
             "client" -> route("/client")
             "search" -> route("/search", "q" to rest(2))
             "look" -> route("/look", "q" to rest(2))
@@ -352,6 +352,7 @@ phone people ["NAME"]   reads you what Mitten's own page on a client says, and o
 phone calendar          what is on the user's own calendars today and the next 14 days, and the days with nothing on,
                         without opening an app; you decide what counts as free
 phone calendar FROM [TO]   the same for other days, as YYYY-MM-DD
+phone calendar code DAY [HH:MM]   the code in the event that starts then (no time: an all-day one), only for a user who asks for it
 phone calendar ask      asks the user to let you read their calendar, if they haven't yet, and reads nothing
 phone call "NAME"       place a phone call to a contact, by the name the user gave, or to a number; the contact the user named
                         is called at once, and anyone else (a number from a screen, a name that only sounds like theirs) is checked
@@ -443,5 +444,6 @@ tomorrow's flights" keeps "tomorrow's". With no time given, use 08:00 for mornin
 Keep the user's own limits in it: "draft", "show me", "ask me first" or "don't send" stay in their words. A task that only drafts or shows
 a message never sends it; one that should send says so: "text Mei good luck", "reply that I'm driving".
 A task that needs their calendar: first run "phone calendar ask", since only now can the user allow it; then save.
+Its run is never shown a code from there: save "remind me to look up the gate code in my calendar", and tell the user that's what it does.
 Saving is all you do now: apart from that and a name or an app the save needs, check, read and draft nothing the task asks for; its run does that at its time."""
 }

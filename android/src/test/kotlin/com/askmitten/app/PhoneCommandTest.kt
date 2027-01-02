@@ -50,6 +50,7 @@ class PhoneCommandTest {
         assertEquals(Call.Route("/calendar", listOf("from" to "", "to" to "")), route("phone calendar"))
         assertEquals(Call.Route("/calendar", listOf("from" to "2027-01-08", "to" to "")), route("phone calendar 2027-01-08"))
         assertEquals(Call.Route("/calendar", listOf("from" to "2027-01-08", "to" to "2027-01-12")), route("calendar 2027-01-08 2027-01-12"))
+        assertEquals(Call.Route("/calendar", listOf("from" to "code", "to" to "2027-01-08 11:00")), route("phone calendar code 2027-01-08 11:00"))
     }
 
     @Test

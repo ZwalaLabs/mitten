@@ -1814,6 +1814,7 @@ class AskActivity : Activity() {
     // Only the length of what was sent: the words themselves never go to analytics.
     private fun submittedNow(prompt: String, voice: Boolean, added: Boolean) {
         submitted = true
+        if (voice) Agent.heard = true
         Analytics.capture("sheet_submitted", "from" to openedFrom, "mode" to if (voice) "voice" else "typed", "chars" to prompt.length,
             "added_to_run" to added, "ms_to_submit" to openedAt.takeIf { it > 0 }?.let { SystemClock.elapsedRealtime() - it })
     }
