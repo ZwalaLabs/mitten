@@ -529,7 +529,7 @@ object AgentLoop {
                 }
                 val no = c is PhoneCommand.Call.Route && notApproved(c.path, out)
                 if (no) declined = if (unanswered(out)) UNANSWERED_END else DECLINED_END
-                messages.put(Chat.tool(call.id, told(out) + note + if (no) "\n\n$DECLINED" else ""))
+                messages.put(Chat.tool(call.id, told(out, t0) + note + if (no) "\n\n$DECLINED" else ""))
                 if (c is PhoneCommand.Call.Route && (c.path == "/ask" && out.trim() != "approved" || no)) refused = true
                 if (!reads(c)) showed = MittenService.tapped(out)
                 // The rest of this reply was planned before the user's own step changed the screen.
@@ -1074,7 +1074,8 @@ object AgentLoop {
     }
 
     // Above the screen, and for the model alone: code that reads a result for how a step went must never take an app's words for it.
-    private fun told(out: String) = SCREEN_APP.find(out)?.range?.first?.let { out.substring(0, it) + MittenService.flashes() + out.substring(it) } ?: out
+    private fun told(out: String, since: Long) =
+        SCREEN_APP.find(out)?.let { out.substring(0, it.range.first) + MittenService.flashes(it.groupValues[1], since) + out.substring(it.range.first) } ?: out
 
     private fun clip(s: String): String {
         if (s.length <= MAX_RESULT) return s
@@ -1124,7 +1125,7 @@ object AgentLoop {
         if (confirms(c, out) && finish(ctx, r, pick.reply, failed = false, glance = pick.glance, why = "instant")) return null
         turn1.cancel(true)
         val opening = messages.getJSONObject(1)
-        opening.put("content", opening.getString("content") + "\n\nMitten already ran `${pick.command}` for you:\n\n${told(out)}")
+        opening.put("content", opening.getString("content") + "\n\nMitten already ran `${pick.command}` for you:\n\n${told(out, t0)}")
         return ask(ctx, ep, r, messages, 1)
     }
 

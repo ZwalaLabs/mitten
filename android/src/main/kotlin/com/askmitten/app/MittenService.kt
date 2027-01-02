@@ -159,11 +159,12 @@ class MittenService : AccessibilityService() {
         fun watchRun(on: Boolean, lit: Boolean = false) {
             val svc = instance ?: return
             svc.flashes.clear()
+            svc.onScreen.clear()
             android.os.Handler(android.os.Looper.getMainLooper()).post { svc.runWindow(on, lit) }
         }
 
-        // What apps flashed by since this was last asked, a line each.
-        fun flashes(): String = instance?.toldFlashes().orEmpty()
+        // What apps flashed by since the screen before this one, a line each. app: the one on this screen; since: when its step began.
+        fun flashes(app: String, since: Long): String = instance?.toldFlashes(app, since).orEmpty()
 
         private const val MAX_LABEL = 120
         // A run's last tap can report its click just after the run ends.
@@ -180,9 +181,11 @@ class MittenService : AccessibilityService() {
         private const val MAX_IDLE_TAPS = 20
         private const val TOAST = "android.widget.Toast"
         private const val MAX_FLASHES = 3
+        // An app can send any number of them.
+        private const val MAX_QUEUED = 20
         // A late one waits for the next screen: behind a phone wait, of 60 s at most, or a model turn, of which the slowest took 45 s.
         private const val FLASH_MS = 60_000L
-        // An app that closes or opens a page as its message shows can leave or come to the front a moment before or after it.
+        // An app that closes its page as its message shows can leave the front a moment before it.
         private const val FRONT_MS = 1_500L
         private const val UNDER_WAIT_MS = 400L
         // Android holds each kind of event back up to the service's notificationTimeout (100 ms), so quiet means two of those.
@@ -562,6 +565,7 @@ class MittenService : AccessibilityService() {
         if (!AskActivity.showing) behind = null
         if (u == null || !Agent.running || Agent.shared || SystemClock.elapsedRealtime() - u.at > UNDER_MS) return null
         u.effects.forEach { it() }
+        u.pkg?.let(onScreen::add)
         u.chat?.let(Agent::askedIn)
         Agent.sawCodes(u.text, notifs = false)
         return u.text
@@ -581,13 +585,9 @@ class MittenService : AccessibilityService() {
     @Volatile
     private var lastApp: String? = null
         set(v) {
-            if (v != field) cameAt = System.currentTimeMillis()
             field?.takeIf { it != v }?.let { leftAt[it] = System.currentTimeMillis() }
             field = v
         }
-
-    @Volatile
-    private var cameAt = 0L
 
     @Volatile
     private var leftTermuxAt = 0L
@@ -781,27 +781,34 @@ class MittenService : AccessibilityService() {
         }
     }
 
-    private class Flash(val pkg: String, val text: String, val front: Boolean, val at: Long = System.currentTimeMillis())
+    private class Flash(val pkg: String, val text: String, val front: Boolean, val at: Long = SystemClock.elapsedRealtime())
 
     private val flashes = java.util.concurrent.ConcurrentLinkedQueue<Flash>()
+
+    // The apps on the screens read since the run was last told. Any app can send the events that set lastApp, so this decides whose messages count.
+    private val onScreen = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     // Android shows a background app's message too. Beside the words it draws the app's icon, described by the app's name.
     private fun flashed(e: AccessibilityEvent) {
         val pkg = e.packageName?.toString()?.takeIf { Gate.offLimits(it) == null } ?: return
         val name = appName(pkg)
         val text = flat(e.text.filter { it?.toString() != name }.joinToString(" "))
+        while (flashes.size >= MAX_QUEUED) flashes.poll()
         if (text.isNotEmpty()) flashes.add(Flash(pkg, text, pkg == lastApp || System.currentTimeMillis() - (leftAt[pkg] ?: 0L) < FRONT_MS))
     }
 
-    private fun toldFlashes(): String {
-        val now = System.currentTimeMillis()
-        return generateSequence { flashes.poll() }.filter { now - it.at < FLASH_MS && (it.front || it.pkg == lastApp && cameAt - it.at < FRONT_MS) }
-            .distinctBy { it.pkg to it.text }.toList().takeLast(MAX_FLASHES).joinToString("") {
-                if (!Gate.safeScreen(it.pkg)) Agent.readThirdParty()
-                Agent.sawCodes(it.text, notifs = false, from = "in a message that flashed by")
-                Log.i("mitten", "told the run a message that flashed by in ${it.pkg}")
-                "a message flashed by in ${flat(appName(it.pkg))}: \"${hideCodes(it.text).replace('"', '\'')}\"\n"
-            }
+    private fun toldFlashes(app: String, since: Long): String {
+        val now = SystemClock.elapsedRealtime()
+        val lines = generateSequence { flashes.poll() }.filter { now - it.at < FLASH_MS && it.pkg in onScreen && (it.front || it.pkg == app && it.at >= since) }
+            .distinctBy { Triple(it.pkg, it.text, it.at < since) }.toList().takeLast(MAX_FLASHES)
+        onScreen.retainAll(setOf(app))
+        return lines.joinToString("") {
+            val name = flat(appName(it.pkg))
+            if (!Gate.safeScreen(it.pkg)) Agent.readThirdParty()
+            Agent.sawCodes(it.text, notifs = false, from = "in a message $name showed for a moment")
+            Log.i("mitten", "told the run a message that flashed by in ${it.pkg}")
+            "a message flashed by in $name${if (it.at < since) " before this step" else ""}: \"${hideCodes(it.text).replace('"', '\'')}\"\n"
+        }
     }
 
     private fun flat(s: String) = clip(s.replace(Regex("\\s+"), " ").trim())
@@ -3682,6 +3689,7 @@ class MittenService : AccessibilityService() {
         val star = root.packageName?.toString()?.let { Skills.star(this, it) }?.let { " | ★ phone skill $it" }.orEmpty()
         val sb = StringBuilder("app: ${root.packageName} | screen ${dm.widthPixels}x${dm.heightPixels}$star\n")
         val pkg = root.packageName?.toString()
+        pkg?.let(onScreen::add)
         val run = Agent.running || snapping != null
         // Any screen but a few of the phone's own (home, Settings, Clock, Calculator, Camera, quick settings) may hold
         // someone else's words, so reading it means a later app link in a message is refused.
