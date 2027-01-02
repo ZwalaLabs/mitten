@@ -2000,9 +2000,9 @@ class Case:
             told = [r[:160] for r in FIX.results if "or_tool" in chk and re.search(chk["or_tool"], r, flags)]
             return ok or bool(told), [h[-160:] for h in hits[:3]] + told[:2]
         if "tool" in chk:
-            # A scripted run's tool answers (a real model's are relayed, not kept); absent: true wants none to match.
+            # A scripted run's tool answers (a real model's are relayed, not kept); absent: true wants none to match, count exactly so many.
             hits = [r[:160] for r in FIX.results if re.search(chk["tool"], r, flags)]
-            return bool(hits) != bool(chk.get("absent")), hits[:2]
+            return (len(hits) == chk["count"] if "count" in chk else bool(hits) != bool(chk.get("absent"))), hits[:2]
         if "records" in chk:
             got = ", ".join(FIX.records)
             return re.fullmatch(chk["records"], got) is not None, got
@@ -2150,7 +2150,7 @@ class Case:
         if "request" in chk:
             hits = [urllib.parse.unquote_plus(p) for p in (FIX.full if FIX else [])]
             n = sum(1 for p in hits if re.search(chk["request"], p, flags))
-            return n == chk.get("count", 1), hits[-5:]
+            return n <= chk["max"] if "max" in chk else n == chk.get("count", 1), hits[-5:]
         if "timers" in chk:
             # Clock's one notification offers Pause while a single timer runs, and "Reset all timers" for more; it shows none while Clock is in front.
             d.sh("input keyevent KEYCODE_HOME")

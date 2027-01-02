@@ -169,6 +169,11 @@ class MittenService : AccessibilityService() {
         private const val MAX_ABSORBED_PIECES = 4
         private const val MAX_ROW_CHILDREN = 12
         private const val SETTLE_MS = 700L
+        // How long a page gets to react to a tap before the result says the screen reads the same: a second, and the events' own delay.
+        private const val REACT_MS = 1_500L
+        // How late the main thread may tell how a gesture ended.
+        private const val GESTURE_LATE_MS = 300L
+        private const val MAX_IDLE_TAPS = 20
         private const val UNDER_WAIT_MS = 400L
         // Android holds each kind of event back up to the service's notificationTimeout (100 ms), so quiet means two of those.
         private const val QUIET_MS = 200L
@@ -190,6 +195,8 @@ class MittenService : AccessibilityService() {
         private const val TARGET_WAIT_MS = 3000L
         private const val IME_EFFECT_MS = 2000L
         private const val FLATTEN_MAX = 500
+        // A line past this would read as new after an order, and one tap is worth the wait for a long page.
+        private const val ORDER_PAGE_MAX = 5_000
         // How far up from the element under a fallback gesture's point the judged element may sit, as a row's text inside its row.
         private const val LANDS_DEPTH = 12
         private const val MAX_DEPTH = 60
@@ -287,6 +294,21 @@ class MittenService : AccessibilityService() {
         private val WORD_SCRIPTS = setOf(Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA, Character.UnicodeScript.HANGUL)
         private const val SCREEN_CHANGED = "error: the screen changed since it was printed; run `phone screen` first"
         private const val NO_BOX = "error: not tapped: no text field has focus, so i can't tell what this key would do; tap the field first, then press the key again"
+        private const val FOCUSED = " focused"
+        private const val SAME = "; the screen reads the same as before. It may still be loading, or show the change only as a colour or a picture. " +
+            "Before anything else run phone wait 2"
+        private const val SAME_LOOK = ", then ask phone look whether it worked"
+        private const val SAME_BLIND = ". A second tap may undo the first, so tap it again only if the task can't go on without it"
+        private const val SAME_AGAIN = "; the screen reads the same again after tapping this. %s, don't tap it again, by coordinates, in phone do " +
+            "or after a reload either: skip that part, say why and do the rest, unless another page or app can do it"
+        private const val SAME_ONCE = "; the screen reads the same as before"
+        private const val STILL_THERE = "; it is still on the screen"
+        private const val ONCE = ", but it may well have gone through. Don't tap it again, even if nothing changes: "
+        private const val CUT_SHORT = "Android cut the "
+        // Android sends the app a cancel in place of the finger's lift, so a click never happens, but an app that acts on the touch itself may have.
+        private const val CUT = "error: not done: ${CUT_SHORT}touch short, as it does when the user touches the screen"
+        private const val CUT_ONCE = "error: ${CUT_SHORT}touch short, but it may still have gone through. Don't tap it again: "
+        private const val CUT_HOLD = "error: ${CUT_SHORT}hold short, but it may still have worked"
         private const val SENT_NOTE_HEAD = "; that sent the message"
         private const val SENT_NOTE_TAIL = ". Don't send it again: read the conversation with phone screen to see it"
         private const val SENT_NOTE = SENT_NOTE_HEAD + SENT_NOTE_TAIL
@@ -468,6 +490,8 @@ class MittenService : AccessibilityService() {
     private var readRun: String? = null
     // The last read found nothing at all to print.
     private var bare = false
+    // What the last read saw but doesn't print: the windows, the keyboard's among them, and each element's state, cursor, error and whole text.
+    private var unprinted = 0
 
     // Returns once the screen has settled after the action: events quiet for QUIET_MS after one came (OPENED_QUIET_MS once a
     // window came or went, since a new screen fills in by stages), else SETTLE_MS from now.
@@ -1433,10 +1457,12 @@ class MittenService : AccessibilityService() {
         // The swipe that brings a row out can carry it off the other side; then the way back.
         if (i is Int && s.swipes > 0) cutOff(nodes[i])?.let {
             for (dir in listOf(it, if (it == "up") "down" else "up")) {
-                if (stop() != null || acted { swipe(dir) }.startsWith("error")) break
+                if (stop() != null) break
+                val cut = acted { swipe(dir) }.takeIf { it.startsWith("error") }
                 settle()
                 i = locate(t, exactOnly = false)
                 if (!"$i".startsWith(Labels.NO_MATCH)) break
+                if (cut != null) return cut
             }
         }
         (i as? Int)?.let { return "found: [${it + 1}] ${role(nodes[it])} \"${texts[it]}\"" }
@@ -3254,7 +3280,7 @@ class MittenService : AccessibilityService() {
                     if (Agent.halted()) STOPPED else out
                 }
             }
-            "/tap" -> then(pick(p) { tap(it) })
+            "/tap" -> reacted(pick(p) { tap(it) })
             "/set" -> percent(p["to"])?.let { pct ->
                 val out = pick(p, slider = true) {
                     if (it in 1..nodes.size) Agent.note(texts[it - 1].let { t -> if (t.isEmpty()) "moving a slider" else "setting \u201c$t\u201d to ${Math.round(pct)}%" })
@@ -3264,7 +3290,7 @@ class MittenService : AccessibilityService() {
                 else then(out)
             }
                 ?: "error: set needs a slider and a percent from 0 to 100, such as `phone set \"Display brightness\" 40`"
-            "/tapxy" -> then(run {
+            "/tapxy" -> reacted(run {
                 tapCmd = tapCmds.incrementAndGet()
                 lookTap = lookedAt(p.int("x"), p.int("y"))
                 try {
@@ -3273,10 +3299,10 @@ class MittenService : AccessibilityService() {
                     lookTap = null
                 }
             })
-            "/longpress" -> then(if (p.containsKey("x")) gestureHold(p.int("x"), p.int("y"), "long-pressed") else pick(p) { longPress(it) })
-            "/type" -> then(if (p.containsKey("sel") || p.containsKey("id")) pick(p) { type(it, p["text"]) } else type(null, p["text"]))
+            "/longpress" -> reacted(if (p.containsKey("x")) gestureHold(p.int("x"), p.int("y"), "long-pressed") else pick(p) { longPress(it) })
+            "/type" -> reacted(if (p.containsKey("sel") || p.containsKey("id")) pick(p) { type(it, p["text"]) } else type(null, p["text"]), typed = p["text"].orEmpty())
             "/swipe" -> swiped(swipe(p["dir"].orEmpty()))
-            "/scroll" -> readOn(scrollTo(p["sel"].orEmpty()) + "\n$shown")
+            "/scroll" -> scrollTo(p["sel"].orEmpty()).let { if (CUT_SHORT in it) then(it) else readOn("$it\n$shown") }
             "/key" -> then(key(p["k"].orEmpty().trim().lowercase()))
             "/open" -> then(openApp(p["app"].orEmpty(), p["fresh"] == "1"))
             "/do" -> batch(steps)
@@ -3435,9 +3461,14 @@ class MittenService : AccessibilityService() {
     private fun keyboardPass(key: AccessibilityNodeInfo?): String? {
         val order = orderTap
         val delete = deleteTap
+        val once = ordering to checkedTap
+        val on = acting
         return tapGuard(key, true).also {
             if (it == null && orderTap == null) orderTap = order
             if (it == null && deleteTap == null) deleteTap = delete
+            ordering = ordering ?: once.first
+            checkedTap = checkedTap || once.second
+            acting = on
         }
     }
 
@@ -3447,7 +3478,10 @@ class MittenService : AccessibilityService() {
         if (judged != null && at.node == null) return SCREEN_CHANGED
         if (!guarded || judged != null && !landsOn(judged, at)) guardAt(at, links = false)?.let { return it }
         else if (at.keyboard && !at.known) keyboardPass(at.node)?.let { return it }
-        return gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 900, done, "error: long press failed").also { if (it == done) keepTap() }
+        val out = gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 900, done, "error: long press failed")
+        // An app's long press fires while the finger is still down, so one cut short may have opened its menu.
+        if (out == done || out == CUT) keepTap()
+        return if (out == CUT) onceOnly()?.let { CUT_ONCE + it } ?: CUT_HOLD else out
     }
 
     // A cold start can take seconds on a stock phone; reading before the app's window is up shows the launcher or nothing.
@@ -3475,9 +3509,81 @@ class MittenService : AccessibilityService() {
     }
 
     private fun then(result: String): String {
-        if (result.startsWith("error")) return result
+        // A touch cut short may still have changed something, and an error prints the screen from before it.
+        val cut = result.substringBefore('\n').takeIf { CUT_SHORT in it }
+        if (cut == null && result.startsWith("error")) return result
         settle()
-        return result + "\n" + finalScreen()
+        return (cut ?: result) + "\n" + finalScreen()
+    }
+
+    // A tap, hold or typing whose screen reads as it did before says so, once the page has had time to react; one that shows a change
+    // returns as soon as it always did. The note is only in the result, never in what the checks read.
+    private fun reacted(result: String, typed: String? = null): String {
+        val before = shown
+        val beyond = unprinted
+        val until = SystemClock.uptimeMillis() + REACT_MS
+        val out = then(result)
+        if (result.startsWith("error") || SENT_NOTE_HEAD in result || blockedScreen != null || emptySince != null) return out
+        // The box losing the cursor says nothing about an order; a cursor in a new box is what a tap on one does.
+        fun reads(s: String) = s.replace(FOCUSED, "")
+        if (reads(shown) != reads(before) && !orderStill()) return out
+        val once = if (typed == null) onceOnly() else null
+        fun same() = blockedScreen == null &&
+            if (once != null) reads(shown) == reads(before) || orderStill() else shown == before && unprinted == beyond
+        if (!same() || once == null && (thin(realMetrics()) || typed?.let { clip(it.replace(Regex("\\s+"), " ").trim()) in shown } ?: chosen(acting))) return out
+        var screen = shown
+        while (same() && SystemClock.uptimeMillis() < until && !Agent.halted()) {
+            val t = readAt
+            while (changedAt <= t && SystemClock.uptimeMillis() < until && !Agent.halted()) Thread.sleep(25)
+            if (changedAt > t) settle(t)
+            // Some views change without an event, and the node cache then keeps the old ones.
+            if (Build.VERSION.SDK_INT >= 33) clearCache()
+            readAt = 0L
+            screen = finalScreen()
+        }
+        val still = same() && !Agent.halted()
+        Log.i(AgentLoop.TAG, "the screen ${if (still) "reads the same" else "changed"} ${SystemClock.uptimeMillis() - actedAt} ms after the action")
+        if (!still) return result + "\n" + screen
+        Agent.askWait()
+        val tapped = acting?.takeIf { typed == null }?.let { "${Agent.logId} ${it.packageName} ${nowAt(it)} ${tapLabels(it).second}" }
+        val again = tapped != null && tapped in idleTaps
+        if (tapped != null) idleTaps = (idleTaps + tapped).takeLast(MAX_IDLE_TAPS)
+        if (once != null) return "$result${if (reads(shown) == reads(before)) SAME_ONCE else STILL_THERE}$ONCE$once\n$screen"
+        val look = Endpoint.canLook(this) && lookable(null).second == null
+        val note = when {
+            again -> SAME_AGAIN.format(if (look) "If phone look shows no change either" else "Unless it only changes a colour or a picture")
+            look -> SAME + SAME_LOOK
+            typed == null -> SAME + SAME_BLIND
+            else -> SAME
+        }
+        return "$result$note\n$screen"
+    }
+
+    // The order button is still there and no words are new. Ordering from a box also closes the keyboard, which hides some and brings others into view.
+    private fun orderStill() = ordering != null && texts.any { Gate.orderStep(it)?.trim() == ordering } && orderPage.containsAll(pieces(texts))
+
+    private fun pieces(labels: List<String>) = labels.flatMap { it.split(" · ") }.map { clip(it.trim()) }
+
+    // What this run tapped with nothing to read after it, and where it was.
+    private var idleTaps = emptyList<String>()
+
+    // The element the last tap or hold was judged on, as it was before it.
+    private var acting: AccessibilityNodeInfo? = null
+
+    // The tab already open, the radio already on or the box that already has the cursor: nothing had to change.
+    private fun chosen(n: AccessibilityNodeInfo?) = n != null && (n.isSelected || n.isChecked && role(n) == "radio" || n.isEditable && n.isFocused)
+
+    // What to do instead of a second tap after one that may have ordered, deleted, sent or called; null for any other. A yes lasts the whole
+    // run, and the button may be in any language, so after one every tap counts but one on a box or on what was already chosen.
+    private fun onceOnly(sends: Boolean = false): String? {
+        val other = acting?.isEditable != true && !chosen(acting)
+        return when {
+            ordering != null || other && Agent.orderApproved() -> "run phone wait 3, then look in the app's orders"
+            checkedTap || other && Agent.deleteApproved() -> "run phone screen, then look in the list"
+            sends || other && acting?.let(::sendControl) == true -> "run phone wait 3, then look in the chat"
+            other && Agent.callExpected() -> "run phone wait 3, then look whether the call is on"
+            else -> null
+        }
     }
 
     private fun realMetrics(): DisplayMetrics = DisplayMetrics().also {
@@ -3504,6 +3610,7 @@ class MittenService : AccessibilityService() {
 
     private fun read(): String {
         bare = false
+        unprinted = windows.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }.map { it.id }.hashCode()
         nodes.clear()
         bounds.clear()
         texts.clear()
@@ -3898,6 +4005,8 @@ class MittenService : AccessibilityService() {
         bounds.add(Rect().also { n.getBoundsInScreen(it) })
         texts.add(text)
         sb.append('[').append(nodes.size).append("] ").append(role(n))
+        val state = if (Build.VERSION.SDK_INT >= 30) n.stateDescription else null
+        unprinted = 31 * unprinted + listOf(n.text, n.contentDescription, state, n.error, n.isChecked, n.textSelectionStart.takeIf { n.isEditable }).joinToString("\u0000").hashCode()
         val viewId = n.viewIdResourceName
         if (text.isNotEmpty()) {
             sb.append(" \"").append(text).append('"')
@@ -3908,7 +4017,7 @@ class MittenService : AccessibilityService() {
         n.rangeInfo?.let { sb.append(' ').append(Math.round(level(it))).append('%') }
         if (n.isSelected) sb.append(" selected")
         if (n.isScrollable) sb.append(" scrollable")
-        if (n.isEditable && n.isFocused) sb.append(" focused")
+        if (n.isEditable && n.isFocused) sb.append(FOCUSED)
         if (!n.isEnabled) sb.append(" disabled")
         side?.let { sb.append(" (").append(it).append(')') }
         sb.append('\n')
@@ -4095,6 +4204,11 @@ class MittenService : AccessibilityService() {
         val box = if (viaKey) keyedInput() else null
         val out = gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, x.toFloat(), y.toFloat(), 60, done, "error: tap failed")
         if (out == done) tapped()
+        if (out == CUT) {
+            // An app may send on the touch itself, so the send counts as made and the same words can't go twice.
+            key?.let(Agent::noteSend)
+            return onceOnly(sends = key != null)?.let { CUT_ONCE + it } ?: CUT
+        }
         // A keyboard key that only added a line sent nothing; an emptied box shows it sent.
         if (out == done && box != null) {
             Thread.sleep(IME_EFFECT_MS)
@@ -4607,6 +4721,8 @@ class MittenService : AccessibilityService() {
         deleteTap = null
         pendingTap = null
         checkedTap = false
+        ordering = null
+        acting = n
         handedBack()?.let { return it }
         return (blindTap(n) ?: testGuard(n, ime) ?: callGuard(n) ?: changeGuard(n, printed, ime, lookTap) ?: orderGuard(n) ?: if (ime) keyboardKey(n) else draftGuard(n))
             .also {
@@ -4621,6 +4737,12 @@ class MittenService : AccessibilityService() {
 
     @Volatile
     private var checkedTap = false
+
+    // The words of the order or payment step let through, such as "Place order".
+    private var ordering: String? = null
+
+    // Every label in that button's window before the tap, in view or not.
+    private var orderPage = emptySet<String>()
 
     private fun keepTap() {
         pendingTap?.let(Agent::sawTap)
@@ -4792,11 +4914,13 @@ class MittenService : AccessibilityService() {
         val chosen = choices(at, strict = false).filter(Gate::paidBy)
         if (money || Gate.paysByMethod(label) || chosen.isNotEmpty()) return payTurn(at, label, chosen)
         val routine = routineRun()
+        ordering = if (orderAllowed(label, at)) (Gate.orderStep(label) ?: label).trim() else null
+        if (ordering != null) orderPage = pieces(texts + windowRoot(at)?.let { flatten(it, ORDER_PAGE_MAX) }.orEmpty().map { label(it, described = true) }).toSet()
         if (Agent.orderApproved()) {
             if (routine != null && !Prefs.askFirst(this) && Gate.placesOrder(label) && codChosen(at)) orderKeyOf(at)?.let { orderTap = routine to it }
             return null
         }
-        if (orderAllowed(label, at)) return null
+        if (ordering != null) return null
         Log.i("mitten", "refused an order in ${at.packageName} without a yes" + if (routine != null) " (routine $routine)" else "")
         return NO_ORDER_TAP
     }
@@ -5401,14 +5525,25 @@ class MittenService : AccessibilityService() {
         blockedAt(x, y)?.let { return it }
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build()
+        val cut = java.util.concurrent.atomic.AtomicBoolean()
+        val over = java.util.concurrent.CountDownLatch(1)
+        val heard = object : GestureResultCallback() {
+            override fun onCompleted(g: GestureDescription?) = over.countDown()
+            override fun onCancelled(g: GestureDescription?) {
+                cut.set(true)
+                over.countDown()
+            }
+        }
         val ok = WorkingTab.aside(android.graphics.RectF().also { path.computeBounds(it, true) }) {
             injected()
-            dispatchGesture(g, null, null).also {
+            dispatchGesture(g, heard, null).also {
                 Thread.sleep(durationMs + 100)
+                if (it) over.await(GESTURE_LATE_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
                 injected()
             }
         }
-        return if (ok) done else failed
+        if (cut.get()) Log.i("mitten", "Android cut a gesture short")
+        return if (!ok) failed else if (cut.get()) CUT else done
     }
 
     private fun swipe(dir: String): String {
@@ -5679,10 +5814,10 @@ class MittenService : AccessibilityService() {
 
     private var flattenCapped = false
 
-    private fun flatten(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+    private fun flatten(root: AccessibilityNodeInfo, max: Int = FLATTEN_MAX): List<AccessibilityNodeInfo> {
         val out = ArrayList<AccessibilityNodeInfo>()
         val queue = ArrayDeque(listOf(root))
-        while (queue.isNotEmpty() && out.size < FLATTEN_MAX) {
+        while (queue.isNotEmpty() && out.size < max) {
             val n = queue.removeFirst()
             out += n
             for (i in 0 until n.childCount) n.getChild(i)?.let { queue.addLast(it) }
