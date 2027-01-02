@@ -812,7 +812,9 @@ class MittenService : AccessibilityService() {
             if (!Gate.safeScreen(it.pkg)) Agent.readThirdParty()
             Agent.sawCodes(it.text, notifs = false, from = "in a message $name showed for a moment")
             Log.i("mitten", "told the run a message that flashed by in ${it.pkg}")
-            "a message flashed by in $name${if (it.at < since) " before this step" else ""}: \"${hideCodes(it.text).replace('"', '\'')}\"\n"
+            // Any app can call itself what the one on the screen is called.
+            val from = if (it.pkg == app) name else "$name (${it.pkg})"
+            "a message flashed by in $from${if (it.at < since) " before this step" else ""}: \"${hideCodes(it.text, whole = true).replace('"', '\'')}\"\n"
         }
     }
 
@@ -2038,8 +2040,8 @@ class MittenService : AccessibilityService() {
 
     // The numbers the run treats as codes on a screen (near a code word: an OTP, not a score or a price) are hidden,
     // unless the user's own task asks for a code, as phone notifs does.
-    private fun hideCodes(s: String) = if (Agent.interactive && Memory.keyword(Agent.task)) s
-        else Memory.maskSeen(s, s.lines().flatMap { Memory.codesIn(it) }.associateWith { Memory.CODE_HIDDEN })
+    private fun hideCodes(s: String, whole: Boolean = false) = if (Agent.interactive && Memory.keyword(Agent.task)) s
+        else Memory.maskSeen(s, s.lines().flatMap { Memory.codesIn(it, whole) }.associateWith { Memory.CODE_HIDDEN })
 
     private class Looked(val label: String, val x: Int, val y: Int, val run: String?)
 

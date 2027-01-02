@@ -710,10 +710,10 @@ object AgentLoop {
     fun stub(content: String): String {
         if (content.length <= STUB_UNDER || content.startsWith(PLAN_NOTED) || content.endsWith(DROPPED)) return content
         val notes = content.split("\n\n").filter { it.startsWith("note from Mitten") }
-        val at = content.indexOf("app: ")
-        val kept = if (at < 0) content.take(STUB_UNDER) + "\n[${content.length - STUB_UNDER} more characters $DROPPED"
-        else content.substring(0, at).trim().let { if (it.isEmpty()) it else "$it\n" } +
-            "[screen of ${SCREEN_APP.find(content)?.groupValues?.get(1) ?: "?"}, ${content.substring(at).lines().size} lines, $DROPPED"
+        val screen = SCREEN_APP.find(content)
+        val kept = if (screen == null) content.take(STUB_UNDER) + "\n[${content.length - STUB_UNDER} more characters $DROPPED"
+        else content.substring(0, screen.range.first).trim().let { if (it.isEmpty()) it else "$it\n" } +
+            "[screen of ${screen.groupValues[1]}, ${content.substring(screen.range.first).lines().size} lines, $DROPPED"
         return (listOf(kept) + notes).joinToString("\n\n")
     }
 
