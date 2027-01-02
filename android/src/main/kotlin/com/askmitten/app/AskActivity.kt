@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
@@ -87,14 +88,15 @@ class AskActivity : Activity() {
     private lateinit var quote: LinearLayout
     private lateinit var quoteText: TextView
     private lateinit var quoteCut: TextView
+    private lateinit var quotePhoto: ImageView
     private lateinit var fix: LinearLayout
     private lateinit var field: EditText
     private lateinit var action: ImageButton
     private lateinit var inputRow: View
     private lateinit var talkRow: View
     private lateinit var talkMic: View
-    // Text another app shared: it goes along with the next task sent from here, and is gone once the sheet is.
-    private var shared: String? = null
+    // What another app shared: it goes along with the next task sent from here, and is gone once the sheet is.
+    private var shared: Shared.Given? = null
     // At rest the sheet offers the mic, as home does; the field shows once the user picks the keyboard.
     private var typed = false
     // Android refuses the keyboard to a window without focus, as this one is while the shade it was opened from closes.
@@ -237,10 +239,9 @@ class AskActivity : Activity() {
         if (savedInstanceState == null && assisted && !Agent.running && fresh(intent) && Prefs.listenOnOpen(this)) autoListen()
         if (savedInstanceState == null) fromApp(intent)
         if (savedInstanceState == null) rose(intent)
-        savedInstanceState?.getString(STATE_SHARED)?.let {
-            shared = it
-            put(savedInstanceState.getString(STATE_FIELD).orEmpty())
-        }
+        @Suppress("DEPRECATION")
+        shared = lastNonConfigurationInstance as? Shared.Given ?: savedInstanceState?.getString(STATE_SHARED)?.let { Shared.Given(it) } ?: shared
+        savedInstanceState?.getString(STATE_FIELD)?.takeIf { shared != null }?.let(::put)
         if (savedInstanceState?.getBoolean(STATE_REPLAY) == true) handle(intent, draw = false)
     }
 
@@ -249,11 +250,15 @@ class AskActivity : Activity() {
         outState.putBoolean(STATE_RESULT, showResult)
         outState.putBoolean(STATE_RUNNING, wasRunning)
         outState.putBoolean(STATE_REPLAY, replay)
-        if (shared != null) {
-            outState.putString(STATE_SHARED, shared)
+        shared?.let {
+            if (it.photo == null) outState.putString(STATE_SHARED, it.text)
             outState.putString(STATE_FIELD, field.text.toString())
         }
     }
+
+    // A photo is too big for the saved state, which also outlives the app; this only carries it to the rebuilt sheet.
+    @Deprecated("Deprecated in Java")
+    override fun onRetainNonConfigurationInstance(): Any? = shared
 
     override fun onNewIntent(intent: Intent?) {
         if (!resumed) MittenService.readUnder()
@@ -500,9 +505,16 @@ class AskActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         quoteCut = text(Type.text16, "it's long, so i'll read only the first part.", Look.soft)
+        quotePhoto = ImageView(this).apply {
+            adjustViewBounds = true
+            background = box(Look.well, Radius.r8)
+            clipToOutline = true
+            contentDescription = "the photo you shared"
+        }
         quote = column {
             background = box(Look.card, Radius.card)
             setPadding(dp(Space.s16), dp(Space.s16), dp(Space.s16), dp(Space.s16))
+            addView(quotePhoto, lp(WRAP_CONTENT, dp(Space.s96)))
             addView(quoteText)
             addView(quoteCut, lp { topMargin = dp(Space.s8) })
         }
@@ -698,7 +710,8 @@ class AskActivity : Activity() {
             OPEN_LISTEN -> if (!Agent.running && awake()) autoListen()
             OPEN_TYPE -> type(null, reply = i.getBooleanExtra(EXTRA_RESULT, false))
             OPEN_FILL -> type(i.getStringExtra(EXTRA_TEXT))
-            OPEN_SHARED -> attach(i.getStringExtra(EXTRA_TEXT).orEmpty())
+            OPEN_SHARED -> attach(Shared.Given(i.getStringExtra(EXTRA_TEXT).orEmpty()))
+            OPEN_PHOTO -> handed?.let { handed = null; attach(Shared.Given(photo = it)) }
             OPEN_FAILED -> if (!Agent.running) {
                 if (Checks.blocking(this) != null) setupFailed()
                 else fail(Trouble.START, i.getStringExtra(EXTRA_TEXT) ?: ENGINE_LINE) { openHome(MittenActivity.Page.SETTINGS) }
@@ -725,12 +738,12 @@ class AskActivity : Activity() {
     private fun keys() = field.post { getSystemService(InputMethodManager::class.java).showSoftInput(field, 0) }
 
     // It never joins a task under way, nor words typed before it came: those wait in `draft`.
-    private fun attach(text: String) {
+    private fun attach(given: Shared.Given) {
         if (Agent.running) {
             busy = true
             return
         }
-        shared = text
+        shared = given
         showResult = false
         oops = false
         trouble = null
@@ -1098,8 +1111,16 @@ class AskActivity : Activity() {
         talkRow.visibility = if (talk) View.VISIBLE else View.GONE
         quote.visibility = if (inputOk && shared != null) View.VISIBLE else View.GONE
         shared?.let {
-            quoteText.say(it.take(QUOTED).replace(Regex("\\s+"), " ") + if (it.length > QUOTED) "…" else "")
-            quoteCut.visibility = if (it.length > Shared.MAX) View.VISIBLE else View.GONE
+            quoteText.say(it.text.take(QUOTED).replace(Regex("\\s+"), " ") + if (it.text.length > QUOTED) "…" else "")
+            quoteCut.visibility = if (it.text.length > Shared.MAX) View.VISIBLE else View.GONE
+            quoteText.visibility = if (it.photo == null) View.VISIBLE else View.GONE
+            quotePhoto.visibility = if (it.photo == null) View.GONE else View.VISIBLE
+        }
+        shared?.photo.let {
+            if (quotePhoto.tag !== it) {
+                quotePhoto.tag = it
+                quotePhoto.setImageBitmap(it?.let { p -> BitmapFactory.decodeByteArray(p, 0, p.size, BitmapFactory.Options().apply { inSampleSize = 4 }) })
+            }
         }
         setChips(chipList)
         renderAction()
@@ -1804,7 +1825,7 @@ class AskActivity : Activity() {
             return
         }
         // Only words sent from the field clear it; a Try again leaves the user's draft alone.
-        val r = Agent.Retry(shared?.let { Shared.prompt(prompt, it) } ?: prompt, prompt, null, interactive = true)
+        val r = Agent.Retry(shared?.let { Shared.prompt(prompt, it.text, it.photo != null) } ?: prompt, prompt, null, interactive = true)
         if (start(r)) {
             submittedNow(prompt, voice, added = false)
             clearSent(r)
@@ -1823,7 +1844,7 @@ class AskActivity : Activity() {
         i?.getStringExtra(EXTRA_RETRY) != null -> "retry"
         i?.getBooleanExtra(EXTRA_ROSE, false) == true -> "answer_rose"
         i?.getBooleanExtra(EXTRA_RESULT, false) == true -> "answer"
-        i?.getStringExtra(EXTRA_APP) == MittenActivity.KEY -> if (i.getStringExtra(EXTRA_OPEN) == OPEN_SHARED) "share" else "app"
+        i?.getStringExtra(EXTRA_APP) == MittenActivity.KEY -> if (i.getStringExtra(EXTRA_OPEN) in setOf(OPEN_SHARED, OPEN_PHOTO)) "share" else "app"
         else -> "other"
     }
 
@@ -1875,7 +1896,7 @@ class AskActivity : Activity() {
         AgentLoop.submitAt = at
         val kept = shared
         shared = null
-        val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, draftOnly = r.draftOnly, client = r.client)
+        val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, draftOnly = r.draftOnly, client = r.client, photo = kept?.photo)
         if (error != null) {
             shared = kept
             Log.w(TAG, "could not start: $error")
@@ -1886,7 +1907,8 @@ class AskActivity : Activity() {
             render()
             return false
         }
-        asked = r
+        // A photo is gone once its run is over, so there is nothing to start over with.
+        asked = r.takeIf { kept?.photo == null }
         trouble = null
         submitted = true
         Agent.sheet = Agent.Sheet(userOpened = false, close = closer)
@@ -1955,6 +1977,7 @@ class AskActivity : Activity() {
         const val OPEN_FILL = "fill"
         const val OPEN_FAILED = "failed"
         const val OPEN_SHARED = "shared"
+        private const val OPEN_PHOTO = "photo"
         // More than its three lines hold on any phone, so TalkBack never reads out a whole article.
         private const val QUOTED = 300
         private const val SETUP_LINE = "i can't see your screen yet. it takes a minute to fix."
@@ -1990,6 +2013,9 @@ class AskActivity : Activity() {
         // Agent.show() reads this from service threads.
         private val sheets = java.util.concurrent.CopyOnWriteArrayList<AskActivity>()
 
+        // A shared photo on its way to the sheet; an intent can't carry one.
+        private var handed: ByteArray? = null
+
         // The field's text while no sheet shows it.
         private var draft = ""
 
@@ -2024,6 +2050,8 @@ class AskActivity : Activity() {
 
         fun open(ctx: Context, how: String, text: String? = null): Intent = Intent(ctx, AskActivity::class.java)
             .putExtra(EXTRA_APP, MittenActivity.KEY).putExtra(EXTRA_OPEN, how).putExtra(EXTRA_TEXT, text)
+
+        fun open(ctx: Context, photo: ByteArray): Intent = open(ctx, OPEN_PHOTO).also { handed = photo }
 
         fun look(ctx: Context): Intent = Intent(ctx, AskActivity::class.java)
 

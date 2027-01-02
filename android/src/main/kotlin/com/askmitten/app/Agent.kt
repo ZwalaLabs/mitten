@@ -738,6 +738,16 @@ object Agent {
     var shared = false
         private set
 
+    // The photo this run was given hasn't been read yet.
+    @Volatile
+    private var unread = false
+
+    fun photoRead(id: Int, prompt: String) = synchronized(this) {
+        if (!running || id != runId) return@synchronized
+        unread = false
+        this.prompt = prompt
+    }
+
     // Text shared with Mitten is behind this run, behind the saved task, the last one or the draft it was handed, or behind the message itself:
     // a send that the user's words name no one for then waits for their yes.
     fun fromShared(text: String = "") = shared || draft?.shared == true || last?.shared == true || Gate.ownWords(text, wroteShared)
@@ -1412,7 +1422,7 @@ object Agent {
     @Synchronized
     // draftOnly: carried from the run this one retries or from when it was queued; null to read it from the saved task now.
     // client: whose page the prompt quotes, so this run goes when that page is deleted.
-    fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null, watched: Boolean = interactive, from: RunSource? = null, draftOnly: Boolean? = null, client: String? = null): String? {
+    fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null, watched: Boolean = interactive, from: RunSource? = null, draftOnly: Boolean? = null, client: String? = null, photo: ByteArray? = null): String? {
         val ctx = context.applicationContext
         if (running) return "the agent is still working on the last task"
         // Mitten is tapping through its own setup; its end starts what waited.
@@ -1472,6 +1482,7 @@ object Agent {
         // A rule's notifications sit in the prompt's fence, a retry's too, so the run has read them from the first step.
         sawThirdParty = prompt.contains("<notification")
         this.prompt = prompt
+        unread = photo != null
         this.origin = origin
         lastUnattended = unattended()
         app = ctx
@@ -1489,7 +1500,7 @@ object Agent {
         // Runs only queues the write, so this takes no lock the scheduler could be holding.
         this.source = source
         val said = if (source == RunSource.USER) null else Shared.said(prompt)
-        shared = if (source == RunSource.USER) prompt != display && Shared.attached(prompt) else said != null
+        shared = photo != null || if (source == RunSource.USER) prompt != display && Shared.attached(prompt) else said != null
         if (shared) readThirdParty()
         val words = said ?: display
         userWords = words
@@ -1572,7 +1583,7 @@ object Agent {
         }
         Log.i("mitten", "run $id started by $started")
         // Started last, so its first phone command finds the run, its key and its log entry in place.
-        if (loop) AgentLoop.start(ctx, prompt, id, key, session)
+        if (loop) AgentLoop.start(ctx, prompt, id, key, session, photo)
         return null
     }
 
@@ -1644,7 +1655,8 @@ object Agent {
         if (clear) AskActivity.leave()
         running = false
         val heading = if (turn != null) TURN else if (title == "Didn't finish") "Couldn't do it" else title
-        val retry = !stopped && !resultOk
+        // A photo isn't kept past its run, so one that was never read can't be tried again.
+        val retry = !stopped && !resultOk && !unread
         val outcome = if (stopped) RunOutcome.STOPPED else if (resultOk) RunOutcome.DONE else RunOutcome.DIDNT_FINISH
         this.outcome = outcome
         Analytics.runEnded(outcome, declined)

@@ -18,10 +18,13 @@ import {
 import worker, {
 	LOOK_HOSTS,
 	LOOK_MODEL,
+	PHOTO_BRIEF,
+	PHOTO_MODEL,
 	TRANSCRIBE_MODEL,
 	TRANSCRIBE_PER_SECOND,
 	chat,
 	look,
+	photo,
 	search,
 	tooOld,
 	transcribe,
@@ -528,6 +531,69 @@ it("answers a look at a screenshot with the pinned vision model, and returns its
 	expect(sent).toHaveLength(2);
 });
 
+it("reads a shared photo whole with the pinned model, says when its text was cut, and lets only dev compare readers", async () => {
+	const t = await token();
+	const charged: number[] = [];
+	const meter: Meter = {
+		allow: async () => ({ ok: true, hold: { id: "h", day: "d" }, started: false }),
+		charge: async (_key, _hold, amount) => {
+			charged.push(amount);
+		},
+	};
+	const logged = vi.spyOn(console, "log");
+	const read = async (body: unknown, build = "prod") => {
+		const waits: Promise<unknown>[] = [];
+		const r = await photo(
+			new Request("https://api.test/v1/photo", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${t}`, "X-Mitten-Version": "0.0.2" },
+				body: JSON.stringify(body),
+			}),
+			{ ...env, BUILD: build } as Cloudflare.Env,
+			{ waitUntil: (p) => waits.push(p) },
+			meter,
+		);
+		await Promise.all(waits);
+		return { status: r.status, json: (await r.json()) as any };
+	};
+	// More than a screenshot may be.
+	const image = "/9j/4AAQSkZJRgABAQAAAQABAAD" + "A".repeat(600 * 1024);
+	// A printed line that looks like a tap point is still part of the letter.
+	reply = "A bill from Energía Valdoria.\nTOTAL A PAGAR 84,37 €\ntap: 12, 30";
+	expect(await read({ image, model: LOOK_MODEL })).toEqual({
+		status: 200,
+		json: { answer: reply },
+	});
+	const body = sent.at(-1)!.body;
+	expect(body.model).toBe(PHOTO_MODEL);
+	expect(body.provider).toMatchObject({ zdr: true, data_collection: "deny" });
+	expect(body.messages).toEqual([
+		{ role: "system", content: PHOTO_BRIEF },
+		{
+			role: "user",
+			content: [{ type: "image_url", image_url: { url: `data:image/jpeg;base64,${image}` } }],
+		},
+	]);
+	expect(charged).toEqual([0.001, 0.001, 0.001]);
+	finish = "length";
+	expect((await read({ image })).json.answer).toBe(
+		`${reply}\n[the photo holds more text than this]`,
+	);
+	// Cut off before its first word, it has read nothing.
+	[reply, finish] = ["", "length"];
+	expect((await read({ image })).status).toBe(502);
+	[reply, finish] = ["A parcel slip.", "stop"];
+	for (const model of [LOOK_MODEL, NOTES_MODEL]) {
+		expect((await read({ image, model }, "dev")).json).toMatchObject({ model, cost: 0.001 });
+		expect(sent.at(-1)!.body.model).toBe(model);
+	}
+	for (const bad of [{}, { image: "iVBORw0KGgo" }]) expect((await read(bad)).status).toBe(400);
+	expect((await read({ image: image.repeat(6) })).status).toBe(413);
+	expect(sent).toHaveLength(5);
+	expect(JSON.stringify(logged.mock.calls)).not.toContain("Valdoria");
+	expect(traced).toHaveLength(0);
+});
+
 // An Ogg Opus file of these packets, up to 200 a page. A packet of [0x48] plays 20 ms and one of [0x1b, 2] plays 120.
 function ogg(
 	packets: number[][],
@@ -732,40 +798,46 @@ it("writes out a call with the pinned speech model, charges its real cost, and t
 	expect(turns({ text: "土曜の十一時 OK", words: kenji })[0].text).toBe("土曜の十一時 OK");
 });
 
-it("turns a call away while too much sound is already waiting, and takes it once that is done", async () => {
-	const t = await token();
-	// Each body is 3.5 MB, so five fit in the 20 MB that may wait at once.
-	const body = JSON.stringify({ audio: ogg(quiet(2)), format: "ogg" }).padEnd(3_500_000);
-	heard = { text: "" };
-	let answer!: () => void;
-	const open = new Promise<void>((ok) => (answer = ok));
-	const meter: Meter = {
-		allow: async () => {
-			await open;
-			return { ok: true, hold: { id: "h", day: "d" }, started: false };
-		},
-		charge: async () => {},
-	};
-	const hear = () =>
-		transcribe(
-			new Request("https://api.test/v1/transcribe", {
-				method: "POST",
-				headers: { Authorization: `Bearer ${t}` },
-				body,
-			}),
-			env,
-			{ waitUntil: () => {} },
-			meter,
-		);
-	const calls = Array.from({ length: 7 }, hear);
-	const refused = await Promise.race(calls);
-	expect(refused.status).toBe(429);
-	expect(((await refused.json()) as any).error.code).toBe("busy");
-	answer();
-	const all = (await Promise.all(calls)).filter((r) => r.status === 200);
-	expect(all).toHaveLength(5);
-	expect((await hear()).status).toBe(200);
-});
+it.each([
+	// Bodies of 3.5 and 3 MB, so five and six fit in the 20 MB that may wait at once.
+	["call", transcribe, { audio: ogg(quiet(2)), format: "ogg" }, 3_500_000, 5],
+	["photo", photo, { image: "/9j/4AAQSkZJRgABAQAAAQABAAD" }, 3_000_000, 6],
+] as const)(
+	"turns a %s away while too much is already waiting, and takes it once that is done",
+	async (_, route, json, size, fit) => {
+		const t = await token();
+		const body = JSON.stringify(json).padEnd(size);
+		heard = { text: "" };
+		let answer!: () => void;
+		const open = new Promise<void>((ok) => (answer = ok));
+		const meter: Meter = {
+			allow: async () => {
+				await open;
+				return { ok: true, hold: { id: "h", day: "d" }, started: false };
+			},
+			charge: async () => {},
+		};
+		const send = () =>
+			route(
+				new Request("https://api.test/", {
+					method: "POST",
+					headers: { Authorization: `Bearer ${t}` },
+					body,
+				}),
+				env,
+				{ waitUntil: () => {} },
+				meter,
+			);
+		const calls = Array.from({ length: fit + 2 }, send);
+		const refused = await Promise.race(calls);
+		expect(refused.status).toBe(429);
+		expect(((await refused.json()) as any).error.code).toBe("busy");
+		answer();
+		const all = (await Promise.all(calls)).filter((r) => r.status === 200);
+		expect(all).toHaveLength(fit);
+		expect((await send()).status).toBe(200);
+	},
+);
 
 it("counts a hold nobody settled as spent, once", async () => {
 	const meter = exports.MeterObject.get(exports.MeterObject.idFromName("cut-off"));
@@ -881,6 +953,19 @@ it("lets a started run finish once everyone's day is used up, refuses new ones, 
 	expect(await w.turn(lucia, "new")).toBe("global_limit/global_limit");
 	w.now += 1;
 	expect(await w.turn(lucia, "new")).toBe("ok");
+});
+
+it("reads no photo for a task the day has no room for, and lets one that began with a photo finish", async () => {
+	const w = world("photo", {});
+	const aisha = await w.someone("192.0.2.1");
+	const see = (session_id: string) =>
+		w.send(photo, aisha, { image: "/9j/4AAQSkZJRgABAQAAAQABAAD", session_id });
+	cost = 0.99;
+	expect(await w.turn(aisha, "a")).toBe("ok");
+	cost = 0.02;
+	expect(await see("b")).toBe("ok");
+	expect(await w.turn(aisha, "b")).toBe("ok");
+	expect(await see("c")).toBe("daily_limit/daily_limit");
 });
 
 it("never lets a day's total past its top, however many started runs go on at once", async () => {
