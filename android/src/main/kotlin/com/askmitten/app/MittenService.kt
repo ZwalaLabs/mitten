@@ -158,8 +158,13 @@ class MittenService : AccessibilityService() {
         // Shown for as long as a run: it hears touches outside Mitten, and keeps the screen on when lit.
         fun watchRun(on: Boolean, lit: Boolean = false) {
             val svc = instance ?: return
+            svc.flashes.clear()
+            svc.onScreen.clear()
             android.os.Handler(android.os.Looper.getMainLooper()).post { svc.runWindow(on, lit) }
         }
+
+        // What apps flashed by since the screen before this one, a line each. app: the one on this screen; since: when its step began.
+        fun flashes(app: String, since: Long): String = instance?.toldFlashes(app, since).orEmpty()
 
         private const val MAX_LABEL = 120
         // A run's last tap can report its click just after the run ends.
@@ -174,6 +179,14 @@ class MittenService : AccessibilityService() {
         // How late the main thread may tell how a gesture ended.
         private const val GESTURE_LATE_MS = 300L
         private const val MAX_IDLE_TAPS = 20
+        private const val TOAST = "android.widget.Toast"
+        private const val MAX_FLASHES = 3
+        // An app can send any number of them.
+        private const val MAX_QUEUED = 20
+        // A late one waits for the next screen: behind a phone wait, of 60 s at most, or a model turn, of which the slowest took 45 s.
+        private const val FLASH_MS = 60_000L
+        // An app that closes or opens a page as its message shows can leave or come to the front a moment before or after it.
+        private const val FRONT_MS = 1_500L
         private const val UNDER_WAIT_MS = 400L
         // Android holds each kind of event back up to the service's notificationTimeout (100 ms), so quiet means two of those.
         private const val QUIET_MS = 200L
@@ -552,6 +565,7 @@ class MittenService : AccessibilityService() {
         if (!AskActivity.showing) behind = null
         if (u == null || !Agent.running || Agent.shared || SystemClock.elapsedRealtime() - u.at > UNDER_MS) return null
         u.effects.forEach { it() }
+        u.pkg?.let(onScreen::add)
         u.chat?.let(Agent::askedIn)
         Agent.sawCodes(u.text, notifs = false)
         return u.text
@@ -571,9 +585,13 @@ class MittenService : AccessibilityService() {
     @Volatile
     private var lastApp: String? = null
         set(v) {
+            if (v != field) cameAt = SystemClock.elapsedRealtime()
             field?.takeIf { it != v }?.let { leftAt[it] = System.currentTimeMillis() }
             field = v
         }
+
+    @Volatile
+    private var cameAt = 0L
 
     @Volatile
     private var leftTermuxAt = 0L
@@ -741,6 +759,7 @@ class MittenService : AccessibilityService() {
         }
         if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             (event.parcelableData as? android.app.Notification)?.let { n -> event.packageName?.let { NotifReader.shown(it.toString(), n) } }
+            if (event.className?.toString() == TOAST && Agent.running) flashed(event)
             return
         }
         // A tap is someone using the phone, which a phone with no lock screen never reports with an unlock. Mitten's own sheet
@@ -765,6 +784,41 @@ class MittenService : AccessibilityService() {
             if (callUi) watchCalls()
         }
     }
+
+    private class Flash(val pkg: String, val text: String, val front: Boolean, val at: Long = SystemClock.elapsedRealtime())
+
+    private val flashes = java.util.concurrent.ConcurrentLinkedQueue<Flash>()
+
+    // The apps on the screens read since the run was last told. Any app can send the events that set lastApp, so this decides whose messages count.
+    private val onScreen = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    // Android shows a background app's message too. Beside the words it draws the app's icon, described by the app's name.
+    private fun flashed(e: AccessibilityEvent) {
+        val pkg = e.packageName?.toString()?.takeIf { Gate.offLimits(it) == null } ?: return
+        val name = appName(pkg)
+        val text = flat(e.text.filter { it?.toString() != name }.joinToString(" "))
+        while (flashes.size >= MAX_QUEUED) flashes.poll()
+        if (text.isNotEmpty()) flashes.add(Flash(pkg, text, pkg == lastApp || System.currentTimeMillis() - (leftAt[pkg] ?: 0L) < FRONT_MS))
+    }
+
+    private fun toldFlashes(app: String, since: Long): String {
+        val now = SystemClock.elapsedRealtime()
+        val lines = generateSequence { flashes.poll() }
+            .filter { now - it.at < FLASH_MS && it.pkg in onScreen && (it.front || it.pkg == app && (it.at >= since || cameAt - it.at < FRONT_MS)) }
+            .distinctBy { Triple(it.pkg, it.text, it.at < since) }.toList().takeLast(MAX_FLASHES)
+        onScreen.retainAll(setOf(app))
+        return lines.joinToString("") {
+            val name = flat(appName(it.pkg))
+            if (!Gate.safeScreen(it.pkg)) Agent.readThirdParty()
+            Agent.sawCodes(it.text, notifs = false, from = "in a message $name showed for a moment")
+            Log.i("mitten", "told the run a message that flashed by in ${it.pkg}")
+            // Any app can call itself what the one on the screen is called.
+            val from = if (it.pkg == app) name else "$name (${it.pkg})"
+            "a message flashed by in $from${if (it.at < since) " before this step" else ""}: \"${hideCodes(it.text, whole = true).replace('"', '\'')}\"\n"
+        }
+    }
+
+    private fun flat(s: String) = clip(s.replace(Regex("\\s+"), " ").trim())
 
     // Asks the app what was touched, which it answers late while it opens its next page, and he must not stop in mid-air for that.
     private fun heard(e: AccessibilityEvent, by: (AccessibilityEvent) -> Unit) {
@@ -1973,10 +2027,7 @@ class MittenService : AccessibilityService() {
         if (Agent.halted() || !Agent.isRun(run)) return STOPPED
         if (seen.failed) return seen.answer
         Agent.readThirdParty()
-        // The numbers the run treats as codes on a screen (near a code word: an OTP, not a score or a price) are hidden,
-        // unless the user's own task asks for a code, as phone notifs does.
-        val answer = if (Agent.interactive && Memory.keyword(Agent.task)) seen.answer
-            else Memory.maskSeen(seen.answer, seen.answer.lines().flatMap { Memory.codesIn(it) }.associateWith { Memory.CODE_HIDDEN })
+        val answer = hideCodes(seen.answer)
         val x = seen.x
         val y = seen.y
         if (x == null || y == null) return "the screenshot shows: $answer"
@@ -1986,6 +2037,11 @@ class MittenService : AccessibilityService() {
         looked = Looked(clip("$LOOKED_PREFIX$answer", 240), px, py, Agent.logId)
         return "the screenshot shows: $answer\nto tap it: phone tapxy $px $py"
     }
+
+    // The numbers the run treats as codes on a screen (near a code word: an OTP, not a score or a price) are hidden,
+    // unless the user's own task asks for a code, as phone notifs does.
+    private fun hideCodes(s: String, whole: Boolean = false) = if (Agent.interactive && Memory.keyword(Agent.task)) s
+        else Memory.maskSeen(s, s.lines().flatMap { Memory.codesIn(it, whole) }.associateWith { Memory.CODE_HIDDEN })
 
     private class Looked(val label: String, val x: Int, val y: Int, val run: String?)
 
@@ -3640,6 +3696,7 @@ class MittenService : AccessibilityService() {
         val star = root.packageName?.toString()?.let { Skills.star(this, it) }?.let { " | ★ phone skill $it" }.orEmpty()
         val sb = StringBuilder("app: ${root.packageName} | screen ${dm.widthPixels}x${dm.heightPixels}$star\n")
         val pkg = root.packageName?.toString()
+        pkg?.let(onScreen::add)
         val run = Agent.running || snapping != null
         // Any screen but a few of the phone's own (home, Settings, Clock, Calculator, Camera, quick settings) may hold
         // someone else's words, so reading it means a later app link in a message is refused.

@@ -529,7 +529,7 @@ object AgentLoop {
                 }
                 val no = c is PhoneCommand.Call.Route && notApproved(c.path, out)
                 if (no) declined = if (unanswered(out)) UNANSWERED_END else DECLINED_END
-                messages.put(Chat.tool(call.id, out + note + if (no) "\n\n$DECLINED" else ""))
+                messages.put(Chat.tool(call.id, told(out, t0) + note + if (no) "\n\n$DECLINED" else ""))
                 if (c is PhoneCommand.Call.Route && (c.path == "/ask" && out.trim() != "approved" || no)) refused = true
                 if (!reads(c)) showed = MittenService.tapped(out)
                 // The rest of this reply was planned before the user's own step changed the screen.
@@ -710,10 +710,10 @@ object AgentLoop {
     fun stub(content: String): String {
         if (content.length <= STUB_UNDER || content.startsWith(PLAN_NOTED) || content.endsWith(DROPPED)) return content
         val notes = content.split("\n\n").filter { it.startsWith("note from Mitten") }
-        val at = content.indexOf("app: ")
-        val kept = if (at < 0) content.take(STUB_UNDER) + "\n[${content.length - STUB_UNDER} more characters $DROPPED"
-        else content.substring(0, at).trim().let { if (it.isEmpty()) it else "$it\n" } +
-            "[screen of ${SCREEN_APP.find(content)?.groupValues?.get(1) ?: "?"}, ${content.substring(at).lines().size} lines, $DROPPED"
+        val screen = SCREEN_APP.find(content)
+        val kept = if (screen == null) content.take(STUB_UNDER) + "\n[${content.length - STUB_UNDER} more characters $DROPPED"
+        else content.substring(0, screen.range.first).trim().let { if (it.isEmpty()) it else "$it\n" } +
+            "[screen of ${screen.groupValues[1]}, ${content.substring(screen.range.first).lines().size} lines, $DROPPED"
         return (listOf(kept) + notes).joinToString("\n\n")
     }
 
@@ -1073,6 +1073,10 @@ object AgentLoop {
         }
     }
 
+    // Above the screen, and for the model alone: code that reads a result for how a step went must never take an app's words for it.
+    private fun told(out: String, since: Long) =
+        SCREEN_APP.find(out)?.let { out.substring(0, it.range.first) + MittenService.flashes(it.groupValues[1], since) + out.substring(it.range.first) } ?: out
+
     private fun clip(s: String): String {
         if (s.length <= MAX_RESULT) return s
         val head = MAX_RESULT * 3 / 4
@@ -1121,7 +1125,7 @@ object AgentLoop {
         if (confirms(c, out) && finish(ctx, r, pick.reply, failed = false, glance = pick.glance, why = "instant")) return null
         turn1.cancel(true)
         val opening = messages.getJSONObject(1)
-        opening.put("content", opening.getString("content") + "\n\nMitten already ran `${pick.command}` for you:\n\n$out")
+        opening.put("content", opening.getString("content") + "\n\nMitten already ran `${pick.command}` for you:\n\n${told(out, t0)}")
         return ask(ctx, ep, r, messages, 1)
     }
 
