@@ -267,10 +267,10 @@ object AgentLoop {
         var got: Pair<String?, String>? = null
         // Listed with the run's own requests, so Stop closes this one too.
         timed(r, "/photo", 60) { got = Endpoint.photo(ctx, photo, r.session) { r.conns += it; check(r) }; "" }
-        val (text, why) = got ?: (null to "Reading the photo took too long.")
+        val (text, why) = got ?: (null to "I couldn't read the photo. ${Endpoint.PHOTO_AGAIN}")
         Log.i(TAG, "photo ${if (text == null) "not read" else "read"} in ${SystemClock.elapsedRealtime() - t0} ms, ${photo.size / 1024} KB sent")
         if (text == null) {
-            end(ctx, r, "$why I don't keep photos, so to try again, share it again.", failed = true, why = "photo")
+            end(ctx, r, why, failed = true, why = "photo")
             return false
         }
         r.task = Shared.prompt(Agent.task, text, photo = true)

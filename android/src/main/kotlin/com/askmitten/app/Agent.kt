@@ -1500,7 +1500,7 @@ object Agent {
         // Runs only queues the write, so this takes no lock the scheduler could be holding.
         this.source = source
         val said = if (source == RunSource.USER) null else Shared.said(prompt)
-        shared = if (source == RunSource.USER) prompt != display && Shared.attached(prompt) else said != null
+        shared = photo != null || if (source == RunSource.USER) prompt != display && Shared.attached(prompt) else said != null
         if (shared) readThirdParty()
         val words = said ?: display
         userWords = words
