@@ -1141,7 +1141,7 @@ object Agent {
 
     // Everything Try again needs to run a task exactly as it ran: the same words, origin and trust.
     // source too, since a one-time task is gone once it has run.
-    class Retry(val prompt: String, val display: String, val origin: String?, val interactive: Boolean, val source: RunSource? = null, val draftOnly: Boolean? = null, val tooOld: Boolean = false) {
+    class Retry(val prompt: String, val display: String, val origin: String?, val interactive: Boolean, val source: RunSource? = null, val draftOnly: Boolean? = null, val client: String? = null, val tooOld: Boolean = false) {
         // Trying again can't help a version the proxy turns away.
         val label get() = if (tooOld) NewVersion.OPEN else "try again"
     }
@@ -1231,7 +1231,10 @@ object Agent {
     }
 
     @Volatile
-    private var pagesRead = false
+    var pagesRead = false
+        private set
+
+    private var client: String? = null
 
     @Volatile
     var askedAt = 0L
@@ -1413,7 +1416,8 @@ object Agent {
 
     @Synchronized
     // draftOnly: carried from the run this one retries or from when it was queued; null to read it from the saved task now.
-    fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null, watched: Boolean = interactive, from: RunSource? = null, draftOnly: Boolean? = null): String? {
+    // client: whose page the prompt quotes, so this run goes when that page is deleted.
+    fun run(context: Context, prompt: String, display: String, interactive: Boolean, origin: String? = null, watched: Boolean = interactive, from: RunSource? = null, draftOnly: Boolean? = null, client: String? = null): String? {
         val ctx = context.applicationContext
         if (running) return "the agent is still working on the last task"
         // Mitten is tapping through its own setup; its end starts what waited.
@@ -1480,6 +1484,7 @@ object Agent {
         logId = "$id-$now"
         about.clear()
         pagesRead = false
+        this.client = client
         val source = from ?: when {
             interactive -> RunSource.USER
             origin?.startsWith(Scheduler.ORIGIN) == true ->
@@ -1540,6 +1545,7 @@ object Agent {
         Runs.open(ctx, "$id-$now", display, source, origin?.takeIf { it.startsWith(Scheduler.ORIGIN) }?.removePrefix(Scheduler.ORIGIN), now)
         if (source == RunSource.RULE) Rules.firedBy(origin)?.let { Runs.step(ctx, "$id-$now", it) }
         last?.clients?.takeIf { it.isNotEmpty() }?.let { readPages(ctx, it.toList()) }
+        client?.let { readPages(ctx, listOf(it)) }
         val session = java.util.UUID.randomUUID().toString()
         Analytics.runStarted(source, loop, session.takeIf { loop })
         MittenService.watchRun(true, lit = unattended())
@@ -1648,7 +1654,7 @@ object Agent {
         this.outcome = outcome
         Analytics.runEnded(outcome, declined)
         AgentLoop.ended(id, outcome, handedBack = turn != null)
-        val again = Retry(prompt, task, origin, interactive, source, draftOnly.takeIf { source != RunSource.USER }, tooOld)
+        val again = Retry(prompt, task, origin, interactive, source, draftOnly.takeIf { source != RunSource.USER }, client, tooOld)
         logId?.let { if (retry) retries[it] = again }
         stopped = false
         pending?.slot?.offer("the task has ended")
