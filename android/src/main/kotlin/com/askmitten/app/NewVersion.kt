@@ -21,6 +21,8 @@ object NewVersion {
 
     fun available(ctx: Context) = Prefs.latestVersion(ctx).takeIf { newer(it, BuildConfig.VERSION_NAME) }
 
+    const val OPEN = "open the download page"
+
     fun page() = Intent(Intent.ACTION_VIEW, Uri.parse("https://askmitten.com/download/"))
 
     fun check(context: Context) {
@@ -33,9 +35,19 @@ object NewVersion {
                 Prefs.setLatestVersion(ctx, latest(ctx))
                 val v = available(ctx) ?: return@runCatching
                 Agent.onChange?.invoke()
-                if (!BuildConfig.DEBUG && Prefs.toldVersion(ctx) != v && Agent.versionNotice(ctx, v)) Prefs.setToldVersion(ctx, v)
+                if (!BuildConfig.DEBUG && Prefs.toldVersion(ctx) != v && Agent.versionNotice(ctx, "Mitten $v is out")) Prefs.setToldVersion(ctx, v)
             }.onFailure { Log.i("mitten", "couldn't check for a new version: ${it.javaClass.simpleName}") }
         }
+    }
+
+    @Volatile
+    private var saidTooOld = false
+
+    // A rule's check that was turned away ends in no answer that could say so.
+    fun tooOld(ctx: Context) {
+        if (saidTooOld) return
+        saidTooOld = Agent.versionNotice(ctx, "Mitten needs its newest version", "This one is too old, so your rules can't run. ")
+        Log.i("mitten", "told that this version is too old: $saidTooOld")
     }
 
     private fun latest(ctx: Context): String {
