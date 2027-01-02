@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Mitten</string>
+    <string name="ask_mitten">Ask Mitten</string>
     <string name="ask_label">Mitten</string>
     <string name="people">people</string>
     <string name="copied">copied</string>
