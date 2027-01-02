@@ -669,7 +669,7 @@ class MittenService : AccessibilityService() {
         android.util.Log.i("mitten", "touch during a run: ${if (finger) "finger" else "not a finger"}, ${if (own) "on Mitten" else "on another app"}, device ${e.deviceId}")
         // A keyboard under Mitten's sheet is another app's window, so its touches are told by the sheet being open.
         // An app on the user's list is already left to them, so a finger there, or leaving it, doesn't pause the run as well.
-        if (finger && !own && aim == null && !AskActivity.open() && !MittenActivity.visible() && Permissions.current() == null && !Gate.isPrivate(lastApp) && !(hiddenApp() && Gate.privateApps.isNotEmpty()) && !ringing()) Agent.touch()
+        if (finger && !own && aim == null && !AskActivity.open() && !MittenActivity.visible() && Permissions.current() == null && !Gate.isPrivate(lastApp) && !(Gate.privateApps.isNotEmpty() && hiddenApp()) && !ringing()) Agent.touch()
     }
 
     // Pressing power during a scheduled or rule run means "not now": end it rather than act on a dark screen.
@@ -2874,7 +2874,7 @@ class MittenService : AccessibilityService() {
                     silent = away()
                 }
             }
-            if (!silent) Agent.onScreen = true
+            if (!quiet || topApp()?.packageName?.toString() == pkg) Agent.onScreen = true
             val clockShown = !silent && quiet && pkg != null && i.action in setOf(Gate.SET_ALARM, Gate.SET_TIMER)
             val head = if (silent) "sent to $app ($pkg) with SKIP_UI: it handles it in the background and stays closed, so the screen below is unchanged. " +
                 "This line is the confirmation: report it done without opening $app to check, unless the task asked you to check"
