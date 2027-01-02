@@ -947,8 +947,11 @@ object Agent {
     var sawThirdParty = false
         private set
 
-    fun readThirdParty() {
-        if (running) sawThirdParty = true
+    // What the web says may be read aloud beside a dark phone all the same.
+    fun readThirdParty(web: Boolean = false) {
+        if (!running) return
+        sawThirdParty = true
+        if (!web) readPrivate = true
     }
 
     // The user said no to, or didn't answer, a question in this run; its ending is then their choice, not a failure.
@@ -1092,6 +1095,11 @@ object Agent {
     var woken = false
         private set
 
+    private var readPrivate = false
+
+    // Nobody may be near a phone that was dark, so a rule's answer and one from messages or the calendar wait; any other task saved to be read aloud is heard.
+    private fun unheard() = woken && (readPrivate || source == RunSource.RULE || !aloud)
+
     // When a rule or schedule last woke the screen to start, by origin; a run that starts soon after it is "woken".
     private val wokeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private const val WOKEN_MS = 10 * 60_000L
@@ -1128,7 +1136,10 @@ object Agent {
 
     // Everything Try again needs to run a task exactly as it ran: the same words, origin and trust.
     // source too, since a one-time task is gone once it has run.
-    class Retry(val prompt: String, val display: String, val origin: String?, val interactive: Boolean, val source: RunSource? = null, val draftOnly: Boolean? = null)
+    class Retry(val prompt: String, val display: String, val origin: String?, val interactive: Boolean, val source: RunSource? = null, val draftOnly: Boolean? = null, val tooOld: Boolean = false) {
+        // Trying again can't help a version the proxy turns away.
+        val label get() = if (tooOld) NewVersion.OPEN else "try again"
+    }
 
     @Volatile
     var source = RunSource.USER
@@ -1425,6 +1436,7 @@ object Agent {
         steps = listOf(step)
         this.interactive = interactive
         this.watched = watched
+        readPrivate = false
         aloud = readsAloud(ctx, origin)
         val alone = !interactive && !watched && (origin?.startsWith(Rules.ORIGIN) == true || origin?.startsWith(Scheduler.ORIGIN) == true)
         woken = (origin != null && wokeAt.remove(origin)?.let { SystemClock.elapsedRealtime() - it < WOKEN_MS } == true) || (alone && litByUs)
@@ -1473,7 +1485,7 @@ object Agent {
         this.source = source
         val said = if (source == RunSource.USER) null else Shared.said(prompt)
         shared = if (source == RunSource.USER) prompt != display && Shared.attached(prompt) else said != null
-        if (shared) sawThirdParty = true
+        if (shared) readThirdParty()
         val words = said ?: display
         userWords = words
         draftKept = false
@@ -1563,7 +1575,8 @@ object Agent {
     // other people's words; a rule or schedule speaks only if it was saved to.
     // glance: it ended with `phone done --glance`, or in one instant step.
     // seen: the screen already shows the user how it ended (an answer pointed at, their own last tap), so no sheet covers it.
-    fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, glance: Boolean = false, seen: Boolean = false) {
+    // tooOld: the proxy turned this version away, so only the newest one helps, and a one-time task is kept for it.
+    fun done(ctx: Context, said: String, id: Int?, failed: Boolean = false, say: Boolean = false, glance: Boolean = false, seen: Boolean = false, tooOld: Boolean = false) {
         if (!running || id != runId) return
         // Replies stay in Activity and show as notifications, so a code read this run never comes back in one.
         val kept = heldSends.takeIf { it.isNotEmpty() }?.let { "\n" + Wording.heldBack(it) }.orEmpty()
@@ -1630,7 +1643,7 @@ object Agent {
         this.outcome = outcome
         Analytics.runEnded(outcome, declined)
         AgentLoop.ended(id, outcome, handedBack = turn != null)
-        val again = Retry(prompt, task, origin, interactive, source, draftOnly.takeIf { source != RunSource.USER })
+        val again = Retry(prompt, task, origin, interactive, source, draftOnly.takeIf { source != RunSource.USER }, tooOld)
         logId?.let { if (retry) retries[it] = again }
         stopped = false
         pending?.slot?.offer("the task has ended")
@@ -1652,7 +1665,7 @@ object Agent {
         // Right after a call tap the call may still be starting: the answer waits to see, and shows only if it doesn't go live.
         val pending = !callOn && tappedAt > 0 && SystemClock.elapsedRealtime() - tappedAt < LIVE_WAIT_MS
         val quiet = if (outcome == RunOutcome.STOPPED) "stopped" else if (callOn) "a call it placed is on" else if (pending) "a call it placed may be starting" else if (end == End.GLANCE && !there) "a glance"
-            else Speaker.quiet(ctx, asked, alone, woken)
+            else Speaker.quiet(ctx, asked, alone, unheard())
         // Asked to hear it, so read in full: a rule or schedule saved to read aloud, or the user's own `phone done --say`.
         val whole = aloud || (say && interactive)
         Log.i("mitten", "answer of run $runId (${source.name.lowercase()}): " + (quiet?.let { "not spoken, $it" } ?: if (whole) "spoken, all of it" else "spoken"))
@@ -1689,7 +1702,7 @@ object Agent {
         // Posted, never called under this lock: the scheduler takes its own lock and then this one.
         // A saved task keeps its last answer apart from the activity log, where a deleted page couldn't take it along.
         val last = if (pagesRead) "" else result
-        main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, last) }
+        main.post { Scheduler.finished(ctx, from, if (turn != null) TURN else title, last, keep = tooOld) }
         main.post { Rules.ended(ctx, from) }
         origin = null
         MittenService.watchRun(false)
@@ -1852,7 +1865,7 @@ object Agent {
     // agent's own input, and keeps the button working when it can't start.
     private fun retryAction(ctx: Context, r: Retry?, nid: Int): List<Pair<String, PendingIntent>> =
         if (r == null) emptyList()
-        else listOf("Try again" to PendingIntent.getActivity(ctx, 70_000 + nid, AskActivity.retry(ctx, r, nid), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT))
+        else listOf(r.label.replaceFirstChar(Char::uppercase) to PendingIntent.getActivity(ctx, 70_000 + nid, AskActivity.retry(ctx, r, nid), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT))
 
     private fun reply(ctx: Context) = "Reply" to PendingIntent.getActivity(
         ctx, REPLY_CODE, AskActivity.open(ctx, AskActivity.OPEN_TYPE).putExtra(AskActivity.EXTRA_RESULT, true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -2225,7 +2238,7 @@ object Agent {
         val now = SystemClock.elapsedRealtime()
         if (now - lastTurnSaid < TURN_SAID_MS) return
         val voiced = Features.SPEECH && (aloud || (watched && Prefs.speakAnswers(ctx)))
-        Speaker.quiet(ctx, voiced, alone(), woken)?.let {
+        Speaker.quiet(ctx, voiced, alone(), unheard())?.let {
             Log.i("mitten", "your turn not said aloud, $it")
             return
         }
@@ -2237,7 +2250,7 @@ object Agent {
     // A line said beside a question Android asks, when answers are spoken.
     fun sayAside(ctx: Context, line: String) {
         val voiced = Features.SPEECH && (aloud || (watched && Prefs.speakAnswers(ctx)))
-        if (Speaker.quiet(ctx, voiced, alone(), woken) != null) return
+        if (Speaker.quiet(ctx, voiced, alone(), unheard()) != null) return
         Speaker.say(ctx, line)
     }
 
@@ -2271,7 +2284,7 @@ object Agent {
     fun mask(text: String) = Memory.maskSeen(text, HashMap(seenCodes))
 
     // Why a question isn't read aloud, or null to read it: the answer's rules, for this run's own audience.
-    fun questionQuiet(ctx: Context) = Speaker.quiet(ctx, asked = true, alone = alone(), woken = woken)
+    fun questionQuiet(ctx: Context) = Speaker.quiet(ctx, asked = true, alone = alone(), woken = unheard())
 
     // Yes is never one tap in the shade: "Look" opens the sheet, where it takes the slide.
     private fun look(ctx: Context): PendingIntent = PendingIntent.getActivity(
@@ -2311,9 +2324,9 @@ object Agent {
     }
 
     // False while the user has notifications off, so the version is told once they are on.
-    fun versionNotice(ctx: Context, version: String): Boolean {
+    fun versionNotice(ctx: Context, title: String, why: String = ""): Boolean {
         if (!manager(ctx).areNotificationsEnabled()) return false
-        post(ctx, ID_VERSION, CHANNEL_RUN, "Mitten $version is out", "Tap to open the download page.", ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_VERSION, NewVersion.page()))
+        post(ctx, ID_VERSION, CHANNEL_RUN, title, why + "Tap to open the download page.", ongoing = false, actions = emptyList(), tap = pageTap(ctx, ID_VERSION, NewVersion.page()))
         return true
     }
 
