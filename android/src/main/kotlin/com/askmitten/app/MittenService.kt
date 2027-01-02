@@ -1020,6 +1020,7 @@ class MittenService : AccessibilityService() {
         runCatching { server?.close() }
         // Some phones rebind the service mid-run; a `phone ask` still waiting must get its answer on its open connection.
         workers.shutdown()
+        Scheduler.plan(this)
         super.onDestroy()
     }
 

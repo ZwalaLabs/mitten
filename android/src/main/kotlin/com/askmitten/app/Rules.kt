@@ -97,6 +97,8 @@ object Rules {
         }
         file(ctx).writeText(a.toString(2))
         cache = rules
+        // The notice about lost screen access names what is saved.
+        main.post { Scheduler.plan(ctx) }
     }
 
     // Rules bind to a package, not a label: any app can call itself "WhatsApp", but it cannot take WhatsApp's package name.
@@ -379,6 +381,11 @@ object Rules {
                     Agent.onChange?.invoke()
                 }
                 return@forEach
+            }
+            // Nothing runs without the screen, and one notice says so for everything saved.
+            if (Checks.accessOff(ctx)) {
+                main.post { Scheduler.plan(ctx) }
+                return@forEach skip(o, "screen access was off", now)
             }
             val line = line(r, name, heading, text)
             val raw = "$heading\u0000$text"

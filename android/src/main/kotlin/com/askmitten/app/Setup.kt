@@ -61,7 +61,9 @@ object Setup {
     }
 
     // Android's list of enabled services is read too, since the service can still be reconnecting just after a restart.
-    fun screenOn(ctx: Context) = MittenService.running ||
+    fun screenOn(ctx: Context) = MittenService.running || screenEnabled(ctx)
+
+    fun screenEnabled(ctx: Context) =
         Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':')
             .any { ComponentName.unflattenFromString(it)?.packageName == ctx.packageName }
 
