@@ -164,6 +164,12 @@ object Endpoint {
     // The proxy's spending limits; none is worth retrying before the reset.
     fun limited(e: Http) = e.code == 429 && e.kind?.endsWith("_limit") == true
 
+    // The proxy takes no version this old any more (MIN_VERSION in proxy/cloudflare.config.ts). Nothing remembers it, so the next
+    // request goes through once it does again.
+    fun tooOld(e: Throwable) = e is Http && e.kind == "too_old"
+
+    const val TOO_OLD = "This version of me is too old to work. Install the newest one over it, and everything you saved stays."
+
     // What the user reads when a limit stops a task, with the reset in the phone's own time.
     fun limitText(e: Http, zone: ZoneId, can: String = "take new tasks", clock: (LocalTime) -> String): String {
         val at = e.resetsAt?.let { clock(it.atZone(zone).toLocalTime()) } ?: "midnight UTC"
@@ -244,6 +250,7 @@ object Endpoint {
         if (code == 404) return null to "writing out calls isn't available yet."
         if (code !in 200..299) {
             val e = http(code, text)
+            if (tooOld(e)) return null to TOO_OLD.lowercase()
             if (!limited(e)) return null to CALL_FAILED
             val why = limitText(e, ZoneId.systemDefault(), "write out calls") { Wording.clockText(ctx, it) }.lowercase()
             // The next call may come in on another network, which has its own allowance.
@@ -272,6 +279,7 @@ object Endpoint {
                 c.setRequestProperty("Content-Type", "application/json")
                 c.setRequestProperty("Accept-Encoding", "identity")
                 c.setRequestProperty("Authorization", "Bearer $bearer")
+                c.setRequestProperty("X-Mitten-Version", BuildConfig.VERSION_NAME)
                 c.setFixedLengthStreamingMode(body.size)
                 c.outputStream.use { it.write(body) }
                 val code = c.responseCode
