@@ -115,7 +115,8 @@ object Checks {
 
     fun screenSwitch(ctx: Context): Intent {
         val page = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-        return page.setPackage(page.resolveActivity(ctx.packageManager)?.packageName).putExtra(HIGHLIGHT, ComponentName(ctx, MittenService::class.java).flattenToString())
+        val by = page.resolveActivity(ctx.packageManager)
+        return page.setPackage(if (by != null) by.packageName else "com.android.settings").putExtra(HIGHLIGHT, ComponentName(ctx, MittenService::class.java).flattenToString())
     }
 
     private fun open(a: MittenActivity, vararg intents: Intent) {
