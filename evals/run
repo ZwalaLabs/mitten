@@ -892,7 +892,9 @@ class Case:
         now = self.d.now_ms()
         def note(n):
             line = {"at": now - int(n["days"] * 86_400_000), "mine": n.get("mine", False), "text": n["said"]}
-            return {"kind": n["kind"], "what": n["what"], "quote": n["said"], "line": line}
+            # on: how many days from the device's today an agreed time is; "at" is HH:MM there.
+            when = {"day": self.d.sh(f"date -d @{now // 1000 + n['on'] * 86_400} +%F").strip()} if "on" in n else {}
+            return {"kind": n["kind"], "what": n["what"], "quote": n["said"], "line": line, **when, **({"time": n["at"]} if "at" in n else {})}
         out = []
         for i, p in enumerate(people):
             upto = now - int(p["days"] * 86_400_000)

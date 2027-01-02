@@ -7,6 +7,7 @@ import java.time.format.DateTimeFormatter
 // A client's page in words, for the screens and `phone people` alike, so an answer can't differ from what the page shows.
 object ClientPage {
     const val LOOKING = "looking for what's pending in the chat…"
+    const val COMING = "coming up"
     const val NOT_LOOKED = "i didn't get to look for what's pending."
     val FACTS = linkedMapOf(NoteKind.WANTS to "wants", NoteKind.BUDGET to "budget", NoteKind.PRICE to "your price")
     private const val LONG = 240
@@ -24,8 +25,14 @@ object ClientPage {
     fun upTo(ctx: Context, p: Client, calls: List<Call>) = if (p.sample) "a sample. i made up this person and their chat."
         else if (p.upTo > 0) "from your chat up to ${at(ctx, p.upTo)}." + (if (p.aged(System.currentTimeMillis())) "\nthings may have changed since." else "") else if (calls.isNotEmpty()) "from your calls." else null
 
-    fun source(ctx: Context, note: ClientNote, who: String) = listOfNotNull(if (note.kind == NoteKind.OPEN) "one of you" else if (note.line.mine) "you" else who, note.call?.let { onCall(ctx, it) },
-        at(ctx, note.call?.let { Calls.find(ctx, it) }?.began ?: note.line.at)).joinToString(", ")
+    // When something agreed is on: "sat, 11:00 am".
+    fun due(ctx: Context, note: ClientNote) = listOfNotNull(note.day?.let { day(it) }, note.time?.let { Wording.clockText(ctx, it) }, if (note.kind == NoteKind.OFF) "moved or called off" else null).joinToString(", ")
+
+    fun source(ctx: Context, note: ClientNote, who: String): String {
+        val call = note.call?.let { Calls.find(ctx, it) }
+        val by = if (note.kind == NoteKind.OPEN || note.kind == NoteKind.OFF && note.call != null || call?.both == true) "one of you" else if (note.line.mine) "you" else who
+        return listOfNotNull(by, note.call?.let { onCall(ctx, it) }, at(ctx, call?.began ?: note.line.at)).joinToString(", ")
+    }
 
     fun words(note: ClientNote) = "“${if (note.line.text.length > LONG) "…${note.quote}…" else note.line.text}”"
 
@@ -51,10 +58,10 @@ object ClientPage {
             " If the task is to set them up, go on with the export. If the user asked what someone wants, wrote or said, the answer is in their messages: `phone notifs`, else their chat, and not a word about pages. " +
             "If the user asked about a client or what is pending, that is the answer, with no chat opened: say you have no page so you can't tell, and that you can make one from their WhatsApp chat if the user says " +
             "\"set up ${who.ifEmpty { "Mei" }} as a client\"${if (who.isEmpty()) ", with the client's name" else ""}; don't start on it now."
-        Agent.readPages(ctx, found.filter { who.isNotEmpty() || it.top != null || unseen(it, people) }.map { it.id })
+        Agent.readPages(ctx, found.filter { who.isNotEmpty() || it.top != null || it.agreed().isNotEmpty() || unseen(it, people) }.map { it.id })
         Agent.readThirdParty()
         AgentLoop.untrace()
-        if (who.isEmpty()) return "$HEAD\n${everyone(all, people, ::name, ::safe)}\nThe days are when it was said, not when it is due. The two lists answer different questions: \"who am I keeping waiting\" is the first alone, \"who is keeping me waiting\" the second alone; name nobody from the other, not even as an aside.\n$end"
+        if (who.isEmpty()) return "$HEAD\n${everyone(ctx, all, people, ::name, ::safe)}\nA day after \"said\" is when it was said, not when it is due. The two waiting lists answer different questions: \"who am I keeping waiting\" is the first alone, \"who is keeping me waiting\" the second alone; name nobody from the other, not even as an aside.\n$end"
         val several = if (found.size == 1) "" else "${found.size} pages fit \"$who\": " + found.joinToString("; ") { "${name(it)}, up to ${day(RunRows.date(people.heard(it)))}" } +
             ". If you can't tell which the user means, ask them.\n"
         val pages = if (found.size > MAX_PAGES) "Run it again with the full name." else found.joinToString("\n\n") { page(ctx, it, people, ::name, ::safe) } + "\n$end" + ask(found, ::name)
@@ -74,6 +81,7 @@ object ClientPage {
         val short = people.short(p).let { if (it == p.name) name(p) else safe(it) }
         fun items(label: String, some: List<ClientNote>) = if (some.isEmpty()) emptyList() else listOf(label) + some.sortedByDescending { it.line.at }.map { "- ${what(it, safe)} (${source(ctx, it, short)}: ${safe(words(it))})" }
         val lines = listOfNotNull("${name(p)}: ${upTo(ctx, p, calls).orEmpty()}") +
+            p.agreed().map { "$COMING, agreed by both: ${safe(it.what)}, ${due(ctx, it)} (${source(ctx, it, short)}: ${safe(words(it))})" } +
             items("pending, for you to do:", p.pending) + items("follow up, for $short to do:", p.followUp) +
             FACTS.mapNotNull { (k, label) -> p.notes.orEmpty().firstOrNull { it.kind == k }?.let { "$label: ${safe(it.what)}" } } +
             (if (calls.isEmpty()) emptyList() else listOf("calls: " + calls.take(MAX_CALLS).joinToString("; ") { "${ctx.name(it)} (${RunRows.took(it.ms)}${if (CallNotes.waits(it)) ", not looked through yet" else ""})" } + more(calls.size - MAX_CALLS))) +
@@ -81,7 +89,7 @@ object ClientPage {
         return lines.joinToString("\n")
     }
 
-    private fun everyone(all: List<Client>, people: People, name: (Client) -> String, safe: (String) -> String): String {
+    private fun everyone(ctx: Context, all: List<Client>, people: People, name: (Client) -> String, safe: (String) -> String): String {
         fun part(label: String, items: (Client) -> List<ClientNote>): List<String> {
             val some = all.map { p -> p to items(p).sortedBy { it.line.at } }.filter { it.second.isNotEmpty() }.sortedBy { it.second.first().line.at }
             if (some.isEmpty()) return emptyList()
@@ -89,8 +97,10 @@ object ClientPage {
                 "- ${name(p)} (page read up to ${day(RunRows.date(people.heard(p)))}): " + l.take(MAX_ITEMS).joinToString("; ") { "${what(it, safe)} (said ${day(RunRows.date(it.line.at))})" } + more(l.size - MAX_ITEMS)
             } + listOfNotNull(more(some.size - MAX_PEOPLE).ifEmpty { null })
         }
+        val coming = all.flatMap { p -> p.agreed().map { p to it } }.sortedWith(compareBy({ it.second.day }, { it.second.time }))
         val unseen = all.filter { unseen(it, people) }
         return (part("you keep these people waiting, for you to do", Client::pending) + part("these people keep you waiting, for them to do", Client::followUp)).ifEmpty { listOf("nothing pending in what i've seen.") }.joinToString("\n") +
+            (if (coming.isEmpty()) "" else "\n$COMING, agreed by both, when it is: " + coming.take(MAX_PEOPLE).joinToString("; ") { (p, n) -> "${name(p)}, ${safe(n.what)}, ${due(ctx, n)}" } + more(coming.size - MAX_PEOPLE)) +
             if (unseen.isEmpty()) "" else "\nnot all looked through yet, so there may be more: " + unseen.take(MAX_PEOPLE).joinToString("; ", transform = name) + more(unseen.size - MAX_PEOPLE)
     }
 

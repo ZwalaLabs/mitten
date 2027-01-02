@@ -51,6 +51,13 @@ class CallNotesTest {
         assertEquals(listOf("a", "c"), ClientNotes.merged(old, emptyList(), "c1").map { it.what })
     }
 
+    @Test
+    fun aCallThatDoesNotSayWhenItWasGivesNoDay() {
+        val one = call(setOf(1)).copy(answer = "$answer\n3 | agreed | bring the deposit | 2 | none | Monday | none | the deposit on Monday")
+        fun agreed(call: Call) = CallNotes.notes(call).count { it.kind == NoteKind.AGREED }
+        assertEquals(listOf(1, 0), listOf(one, one.copy(at = null)).map(::agreed))
+    }
+
     private val twoOnOneLine = """
         seller | B
         2 | promised | send the floor plan | none | none | open | send you the floor plan tonight
