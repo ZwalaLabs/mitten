@@ -23,6 +23,7 @@ import worker, {
 	chat,
 	look,
 	search,
+	tooOld,
 	transcribe,
 	turns,
 } from "../src/index.ts";
@@ -152,6 +153,53 @@ it("accepts a minted token and refuses a missing, forged or tampered one", async
 		expect(r.code()).toBe("bad_token");
 	}
 	expect(sent).toHaveLength(1);
+});
+
+it("refuses an app below the lowest version and keeps nothing of it, and refuses no app when either version is missing or odd", async () => {
+	for (const [app, min] of [
+		["0.0.9", "0.0.10"],
+		["0.9.9", "1.0.0"],
+	])
+		expect(tooOld(app, min), `${app} < ${min}`).toBe(true);
+	for (const [app, min] of [
+		["0.0.10", "0.0.9"],
+		["0.0.3", "0.0.3"],
+		["0.0.2", ""],
+		["0.0.2", "0.1"],
+		["0.0.2", "v0.0.3"],
+		[null, "0.0.3"],
+		["0.0.2-beta", "0.0.3"],
+	] as const)
+		expect(tooOld(app, min), `${app} < ${min}`).toBe(false);
+
+	const t = await token();
+	const logged = vi.spyOn(console, "log");
+	const call = async (path: string, version: string) => {
+		const req = new Request<unknown, IncomingRequestCfProperties>(`https://api.test/v1/${path}`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${t}`, "X-Mitten-Version": version },
+			body: JSON.stringify({ task: "text Amara", messages: [{ role: "user", content: "hi" }] }),
+		});
+		const waits: Promise<unknown>[] = [];
+		const r = await worker.fetch(
+			req,
+			{ ...env, MIN_VERSION: "0.0.3" as string } as typeof env,
+			{ exports, waitUntil: (p: Promise<unknown>) => waits.push(p) } as unknown as ExecutionContext,
+		);
+		const body = await r.text();
+		await Promise.all(waits);
+		return { status: r.status, code: () => JSON.parse(body).error.code };
+	};
+	for (const path of ["chat/completions", "search", "look", "transcribe", "runs/end"]) {
+		const no = await call(path, "0.0.2");
+		expect([no.status, no.code()]).toEqual([426, "too_old"]);
+	}
+	expect(sent).toHaveLength(0);
+	expect(traced).toHaveLength(0);
+	expect(new Set(logged.mock.calls.map((c) => c.join(" ")))).toEqual(
+		new Set([JSON.stringify({ at: "too_old", status: 426, version: "0.0.2" })]),
+	);
+	expect((await call("chat/completions", "0.0.3")).status).toBe(200);
 });
 
 it("rebuilds the request with the pinned model and routing, and refuses OpenRouter's server tools and file parts", async () => {

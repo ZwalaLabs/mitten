@@ -635,6 +635,9 @@ class Fixtures:
                 if compaction:
                     turn = {"text": "Task: the scripted task.\nDone: " + "the steps so far, as scripted; " * 60 +
                             "\nLeft: the rest of the script.\nFailed or skipped: none.\nValues still needed: none.\nOn screen now: the last screen."}
+                # The proxy turning the request away, as proxy/src/index.ts words it.
+                if "refuse" in turn:
+                    return self.reply(turn["status"], "application/json", json.dumps({"error": {"code": turn["refuse"], "message": "no"}}).encode())
                 # A device change at this point of the run, such as CallProbe faking a call going live.
                 if turn.get("shell") and fix.device:
                     fix.device.sh(turn["shell"])
@@ -1394,6 +1397,7 @@ class Case:
                 FIX.relay = HOSTED
                 d.write("proxy-base-url", RELAY_URL + "\n")
             else:
+                FIX.relay = None
                 d.write("model-base-url", f"http://127.0.0.1:{MODEL_PORT}/v1\n")
         elif "press_call" in s:
             self.press_call(s.get("within", 120), s.get("busy", False))
@@ -2014,6 +2018,11 @@ class Case:
                       for m in [re.search(r"android\.title=\S+ \(([^)]*)\)", blk)] if m]
             # present: false wants it gone, for a task that asked to clear notifications.
             return any(chk["notif_kept"].lower() in t.lower() for t in titles) == chk.get("present", True), titles
+        if "notice" in chk:
+            # What Mitten itself has in the shade: a title, its text or a button.
+            mine = [b for b in d.notifications().split("mArchive=")[0].split("NotificationRecord(")[1:] if f"pkg={PKG} " in b]
+            hits = re.findall(chk["notice"], "\n".join(mine), flags)
+            return bool(hits) != bool(chk.get("absent")), hits[:3]
         if "inbox" in chk:
             return self.in_inbox(chk["inbox"]) == chk.get("present", True), chk["inbox"]
         if "step_not" in chk:
