@@ -74,6 +74,9 @@ export default defineConfig(({ mode }) => {
 				// Well above what routed hosts charged in our runs ($0.0002–0.0008 a 4k-token turn), and never below what they charge: they are also max_price.
 				HOLD_PRICE_IN_PER_M: bindings.text("1"),
 				HOLD_PRICE_OUT_PER_M: bindings.text("4"),
+				// The lowest app version let in, such as "0.0.3"; "" lets in every one. Older apps can only send people to the download
+				// page, so deploy.sh takes only a version that is out. To undo a wrong one, put "" back and run ./deploy.sh prod.
+				MIN_VERSION: bindings.text(""),
 				BUILD: bindings.text(dev ? "dev" : "prod"),
 				LANGFUSE_HOST: bindings.text(
 					mode === "fake" ? "http://127.0.0.1:8796" : "https://cloud.langfuse.com",
