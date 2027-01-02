@@ -19,6 +19,7 @@ Answer none when the request:
 - asks a question, or to check, read, show or explain something
 - gives a number, or more or less, without saying of what ("make it 3", "half an hour instead", "a bit longer"): it follows on from something you can't see
 - asks for more than one thing, or for something later ("in 10 minutes turn on the torch", "remind me to …")
+- is about something they are told, once or regularly (a reminder, a note, a summary): to get it, move it, bring it back or no longer hear it ("tell me … at 9", "stop telling me …")
 - is anything else, or you are unsure
 "Wake me up at …" and "set an alarm" are alarms; "remind me" is not.
 
