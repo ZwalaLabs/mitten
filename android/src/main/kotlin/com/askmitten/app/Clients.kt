@@ -1,5 +1,6 @@
 package com.askmitten.app
 
+import android.app.NotificationManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -110,7 +111,8 @@ object Clients {
 
     // How the last shared chat went, and the run it came in during: that run can't see Mitten's own pages, so it asks here.
     // said: null until the chat is read, which waits for a call that is being written out.
-    class Arrival(val run: String?, val client: String? = null, val said: String? = null)
+    // here: nothing else can tell the user, with notifications off and no run to answer, so the people page does.
+    class Arrival(val run: String?, val here: Boolean, val client: String? = null, val said: String? = null)
 
     @Volatile
     var arrival: Arrival? = null
@@ -217,11 +219,12 @@ object Clients {
         val ctx = context.applicationContext
         val run = Agent.logId.takeIf { Agent.running }
         val came = SystemClock.elapsedRealtime()
-        arrival = Arrival(run)
+        val here = run == null && !ctx.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+        arrival = Arrival(run, here)
         fun tell(client: String?, title: String, text: String) {
-            arrival = Arrival(run, client, "$title. $text")
+            arrival = Arrival(run, here, client, "$title. $text")
             if (client != null && run != null && run == Agent.logId) Agent.about(listOf(client))
-            Agent.pageNotice(ctx, client, title, text)
+            if (!here) Agent.pageNotice(ctx, client, title, text)
         }
         held(ctx) {
             runCatching {
