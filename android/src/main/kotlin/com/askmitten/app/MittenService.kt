@@ -185,7 +185,7 @@ class MittenService : AccessibilityService() {
         private const val MAX_QUEUED = 20
         // A late one waits for the next screen: behind a phone wait, of 60 s at most, or a model turn, of which the slowest took 45 s.
         private const val FLASH_MS = 60_000L
-        // An app that closes its page as its message shows can leave the front a moment before it.
+        // An app that closes or opens a page as its message shows can leave or come to the front a moment before or after it.
         private const val FRONT_MS = 1_500L
         private const val UNDER_WAIT_MS = 400L
         // Android holds each kind of event back up to the service's notificationTimeout (100 ms), so quiet means two of those.
@@ -585,9 +585,13 @@ class MittenService : AccessibilityService() {
     @Volatile
     private var lastApp: String? = null
         set(v) {
+            if (v != field) cameAt = SystemClock.elapsedRealtime()
             field?.takeIf { it != v }?.let { leftAt[it] = System.currentTimeMillis() }
             field = v
         }
+
+    @Volatile
+    private var cameAt = 0L
 
     @Volatile
     private var leftTermuxAt = 0L
@@ -799,7 +803,8 @@ class MittenService : AccessibilityService() {
 
     private fun toldFlashes(app: String, since: Long): String {
         val now = SystemClock.elapsedRealtime()
-        val lines = generateSequence { flashes.poll() }.filter { now - it.at < FLASH_MS && it.pkg in onScreen && (it.front || it.pkg == app && it.at >= since) }
+        val lines = generateSequence { flashes.poll() }
+            .filter { now - it.at < FLASH_MS && it.pkg in onScreen && (it.front || it.pkg == app && (it.at >= since || cameAt - it.at < FRONT_MS)) }
             .distinctBy { Triple(it.pkg, it.text, it.at < since) }.toList().takeLast(MAX_FLASHES)
         onScreen.retainAll(setOf(app))
         return lines.joinToString("") {
