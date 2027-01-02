@@ -95,13 +95,22 @@ private fun openWhatsApp(app: MittenActivity, id: String): View? {
 }
 
 class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app, openWhatsApp(app, id)) {
-    // What the user marked done on this visit, and whether it still is: those rows stay until the page is left.
+    // What was marked done on this visit, or by a call since the last one, and whether it still is: those rows stay until the page is left.
     private val touched = LinkedHashMap<ClientNote, Boolean>()
+    // Those a call marked done, as shown here.
+    private val kept = HashSet<ClientNote>()
     private var items = emptyList<Item>()
     private var opened: ClientNote? = null
     private val calls = ClientCalls(app, id)
     private var read = emptyMap<String?, Any>()
     private var drawn: Any? = null
+
+    init {
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) = Clients.seen(c, id, kept)
+        })
+    }
 
     override fun refresh() {
         calls.refresh()
@@ -113,6 +122,10 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         val reading = mapOf<String?, Any>(null to (ClientNotes.turn(id) to p.unread)) + theirs.associate { it.id to listOf(it.answer, it.me, it.both) }
         touched.keys.removeAll { reading[it.call] != read[it.call] }
         read = reading
+        p.settled.filter { it.by != null && !it.seen }.forEach {
+            touched.putIfAbsent(it.note, true)
+            kept += it.note
+        }
         val waits = theirs.any(CallNotes::waits)
         val now = p.pending + p.followUp + touched.keys
         val notes = (items.map { it.note }.filter { it in now } + now).distinct().sortedByDescending { it.line.at }
@@ -218,7 +231,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
             val done = touched[note] == true
             title.setTextColor(if (done) Look.soft else Look.ink)
             title.paintFlags = if (done) title.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG else title.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
-            line.say(if (done) "done. tap again to undo." else source)
+            line.say(if (!done) source else if (note in kept) "done on your call. tap to undo." else "done. tap again to undo.")
             said.visibility = if (opened == note && !done) View.VISIBLE else View.GONE
             check.visibility = if (done) View.VISIBLE else View.INVISIBLE
             circle.background = Look.pill(if (done) Look.good else 0, c.dp(Radius.pill(Size.icon)).toFloat(), if (done) 0 else c.dp(Border.strong), Look.soft)
@@ -236,6 +249,7 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         private fun mark() {
             val done = touched[note] != true
             touched[note] = done
+            kept -= note
             if (done) Clients.settle(c, id, note, done = true) else Clients.putBack(c, id, note)
             redraw()
         }
