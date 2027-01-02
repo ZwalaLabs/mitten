@@ -304,7 +304,9 @@ object Scheduler {
         }
         if (ids.isEmpty()) return
         save(ctx)
-        ids.forEach { if (off == null) start(ctx, it) else settle(ctx, it, "Missed", off) }
+        // Paused while it waited, it is kept as it is.
+        val paused = Schedules.load(ctx).filter { it.paused }.map { it.id }
+        ids.forEach { if (off == null) start(ctx, it) else if (it !in paused) settle(ctx, it, "Missed", off) }
         plan(ctx)
     }
 
@@ -543,7 +545,11 @@ object Scheduler {
                 }
                 ACTION_SKIP -> skip(ctx)
                 ACTION_RUN_NOW -> runNow(ctx)
-                ACTION_ACCESS_SWIPED -> prefs(ctx).edit().putLong(TELL_AT, -1).apply()
+                // It can come late: after a plan put the notice back, or once access is on again.
+                ACTION_ACCESS_SWIPED -> if (prefs(ctx).getLong(TELL_AT, -1) == 0L) {
+                    prefs(ctx).edit().putLong(TELL_AT, -1).apply()
+                    Agent.cancel(ctx, Agent.ID_ACCESS)
+                }
                 // Boot, a clock or time-zone change, an update or a new exact-alarm grant: report what was missed and plan again.
                 else -> {
                     fire(ctx)

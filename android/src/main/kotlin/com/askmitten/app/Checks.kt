@@ -113,7 +113,10 @@ object Checks {
     // The switch itself is off. Android leaves it on through an update, a restart or a crash, which only disconnect Mitten for a while.
     fun accessOff(ctx: Context) = MittenService.service() == null && !Setup.screenEnabled(ctx)
 
-    fun screenSwitch(ctx: Context) = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).putExtra(HIGHLIGHT, ComponentName(ctx, MittenService::class.java).flattenToString())
+    fun screenSwitch(ctx: Context): Intent {
+        val page = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        return page.setPackage(page.resolveActivity(ctx.packageManager)?.packageName).putExtra(HIGHLIGHT, ComponentName(ctx, MittenService::class.java).flattenToString())
+    }
 
     private fun open(a: MittenActivity, vararg intents: Intent) {
         val i = intents.firstOrNull { it.resolveActivity(a.packageManager) != null } ?: intents.last()
