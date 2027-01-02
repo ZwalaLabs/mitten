@@ -11,7 +11,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 
 // Every page below Home: a back button, an optional action on the right, a title, then the page's own rows.
-abstract class PageScreen(app: MittenActivity, action: View? = null) : Screen(app) {
+abstract class PageScreen(app: MittenActivity, protected val action: View? = null) : Screen(app) {
     protected val c = app
     val content: LinearLayout = c.column { setPadding(c.dp(Space.s16), 0, c.dp(Space.s16), 0); clipToPadding = false }
     val body: LinearLayout = c.column()

@@ -56,6 +56,8 @@ class MittenActivity : Activity() {
         Runs.warm(this)
         // A force stop drops the alarm, and with screen access off nothing else sets it again.
         Scheduler.fire(this)
+        // Before screen access can be turned on from anywhere else: without this mark, an install that has it counts as set up long ago.
+        Setup.begin(this)
         edgeToEdge()
         host = FrameLayout(this)
         root = FrameLayout(this).apply {
@@ -75,8 +77,8 @@ class MittenActivity : Activity() {
             stack.addAll(kept)
         } else {
             val asked = trusted(intent)?.takeIf { it.page != Page.HOME }
-            // A new install opens on setup, and so does each fresh start until it is finished, at the step left off.
-            if (asked != null) stack.add(asked) else if (Setup.unfinished(this)) stack.add(Entry(Page.SETUP))
+            // Once screen access is on, each fresh start opens on setup until it is finished, at the step left off. Before that, home offers it.
+            if (asked != null) stack.add(asked) else if (Setup.unfinished(this) && Setup.screenOn(this)) stack.add(Entry(Page.SETUP))
         }
         show(0)
     }
