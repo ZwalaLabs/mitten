@@ -609,7 +609,18 @@ object Rules {
 
     // A no-reply check that runs has answered for itself, so the reply alert waiting beside it goes.
     @Synchronized
-    fun dropPaired(ctx: Context, id: String) = load(ctx).filter { it.cancels == id }.forEach { remove(ctx, it) }
+    fun dropPaired(ctx: Context, id: String) {
+        paired = id to load(ctx).filter { it.cancels == id }.onEach { remove(ctx, it) }
+    }
+
+    private var paired: Pair<String, List<Rule>>? = null
+
+    // The check couldn't run after all and stays saved, so its alert does too.
+    @Synchronized
+    fun keepPaired(ctx: Context, id: String) {
+        paired?.takeIf { it.first == id && it.second.isNotEmpty() }?.let { save(ctx, load(ctx) + it.second) }
+        paired = null
+    }
 
     // Called once the alert's run has started and read the rule's limits, so a skipped or declined alert leaves the check in place.
     fun spend(ctx: Context, r: Rule) {

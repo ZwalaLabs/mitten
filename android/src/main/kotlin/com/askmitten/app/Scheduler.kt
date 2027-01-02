@@ -448,6 +448,7 @@ object Scheduler {
         if (origin == null || !origin.startsWith(ORIGIN)) return
         val id = origin.removePrefix(ORIGIN)
         synchronized(this) { cleared.remove(id) }
+        if (keep) Rules.keepPaired(ctx, id)
         Schedules.finished(ctx, id, title, text, keep)
     }
 

@@ -99,10 +99,6 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
     private var read = emptyMap<String?, Any>()
     private var drawn: Any? = null
 
-    init {
-        ClientNotes.retryable(id)
-    }
-
     override fun refresh() {
         calls.refresh()
         val p = Clients.find(c, id) ?: return view.post { app.back() }.let {}
@@ -135,8 +131,11 @@ class ClientScreen(app: MittenActivity, private val id: String) : PageScreen(app
         part("pending", items.filter { it.note.kind != NoteKind.WAIT }.map { it.view })
         part("follow up", items.filter { it.note.kind == NoteKind.WAIT }.map { it.view })
         val said = ClientPage.standing(p, notes.isNotEmpty(), theirs)?.let {
-            if (p.unread && !working) c.banner(it, if (failure == Endpoint.TOO_OLD.lowercase()) c.button(NewVersion.OPEN, Btn.PRIMARY, small = true) { runCatching { c.startActivity(NewVersion.page()) } }
-                else c.button("try again", Btn.PRIMARY, small = true) { Clients.note(c, id) })
+            val old = failure == Endpoint.TOO_OLD.lowercase()
+            if (p.unread && !working) c.banner(it, c.column {
+                if (old) addView(c.button(NewVersion.OPEN, Btn.PRIMARY, small = true) { runCatching { c.startActivity(NewVersion.page()) } }, lp(WRAP_CONTENT, WRAP_CONTENT))
+                addView(c.button("try again", if (old) Btn.QUIET else Btn.PRIMARY, small = true) { Clients.note(c, p.id) }, lp(WRAP_CONTENT, WRAP_CONTENT))
+            })
             else c.text(c.texts.row, it).apply { setPadding(c.dp(Space.s4), 0, c.dp(Space.s4), 0) }
         }
         said?.let { body.addView(it, lp { topMargin = c.dp(Space.s24) }) }
