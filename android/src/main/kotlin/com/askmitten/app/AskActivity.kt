@@ -309,14 +309,18 @@ class AskActivity : Activity() {
         Agent.sheet = Agent.Sheet(userOpened = Agent.running, close = closer)
         listenForTests()
         if (!Agent.running) Endpoint.warm(this)
+        // Not when the sheet rises by itself with an answer or a question: the user hasn't opened Mitten then.
+        if (atRest()) NewVersion.check(this)
         recover()
         // Opened during the user's step, it says the step again for someone who can't read it.
         if (Agent.running && Agent.turn != null) Agent.sayTurn(this)
         // A sheet opened with nothing to do yet still says first what stops any task from starting.
-        if (trouble == null && !listening && !showResult && !Agent.running && !Agent.waiting && Agent.proposal() == null && Agent.memory() == null && Checks.blocking(this) != null) setupFailed()
+        if (trouble == null && !listening && atRest() && Checks.blocking(this) != null) setupFailed()
         render()
         if (Agent.waiting) sheet.post { askAloud(approvalKey()) }
     }
+
+    private fun atRest() = !showResult && !Agent.running && !Agent.waiting && Agent.proposal() == null && Agent.memory() == null
 
     // A sheet that rose by itself can land under a finger already on its way to something else, so for a moment
     // it ignores taps outside it, on the mic, the chips and the menu button.
@@ -679,7 +683,7 @@ class AskActivity : Activity() {
             val nid = i.getIntExtra(EXTRA_NOTIFICATION, -1)
             val prompt = i.getStringExtra(EXTRA_PROMPT).orEmpty()
             val source = RunSource.entries.firstOrNull { it.name == i.getStringExtra(EXTRA_SOURCE) }
-            val r = Agent.Retry(prompt, i.getStringExtra(EXTRA_TEXT) ?: prompt, i.getStringExtra(EXTRA_ORIGIN), i.getBooleanExtra(EXTRA_TRUSTED, false), source, i.getStringExtra(EXTRA_DRAFT_ONLY)?.toBoolean())
+            val r = Agent.Retry(prompt, i.getStringExtra(EXTRA_TEXT) ?: prompt, i.getStringExtra(EXTRA_ORIGIN), i.getBooleanExtra(EXTRA_TRUSTED, false), source, i.getStringExtra(EXTRA_DRAFT_ONLY)?.toBoolean(), i.getStringExtra(EXTRA_CLIENT))
             // Posted so it starts after onResume, as a task sent from an open sheet does. Each nonce starts one run; one that
             // couldn't start (busy, setup) keeps its nonce and its notification.
             if (prompt.isNotBlank()) sheet.post {
@@ -958,8 +962,8 @@ class AskActivity : Activity() {
                 chipList = if (stopped && mine) listOf(Chip("start over") { asked?.let { if (start(it)) submittedNow(it.display, voice = false, added = false) } }) else emptyList()
                 val again = if (failed) Agent.logId?.let { Agent.retryFor(it) } else null
                 if (again != null) {
-                    fix.relabel("try again")
-                    fixGo = { start(again) }
+                    fix.relabel(again.label)
+                    fixGo = { if (again.tooOld) runCatching { startActivity(NewVersion.page()) }.onSuccess { finish() } else start(again) }
                     fixVisible = true
                 }
                 // The screen handed back is under the sheet, or in an app the user has since left.
@@ -1871,7 +1875,7 @@ class AskActivity : Activity() {
         AgentLoop.submitAt = at
         val kept = shared
         shared = null
-        val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, draftOnly = r.draftOnly)
+        val error = Agent.run(this, prompt, task, interactive = r.interactive, origin = r.origin, watched = true, from = r.source, draftOnly = r.draftOnly, client = r.client)
         if (error != null) {
             shared = kept
             Log.w(TAG, "could not start: $error")
@@ -1944,6 +1948,7 @@ class AskActivity : Activity() {
         private const val EXTRA_TRUSTED = "trusted"
         private const val EXTRA_SOURCE = "source"
         private const val EXTRA_DRAFT_ONLY = "draft_only"
+        private const val EXTRA_CLIENT = "client"
         private const val EXTRA_NOTIFICATION = "notification"
         const val OPEN_LISTEN = "listen"
         const val OPEN_TYPE = "type"
@@ -2023,8 +2028,8 @@ class AskActivity : Activity() {
         fun look(ctx: Context): Intent = Intent(ctx, AskActivity::class.java)
 
         // The task goes in the intent, so Try again works even after this app was restarted; the nonce keeps other apps from starting a task this way.
-        fun retry(ctx: Context, r: Agent.Retry, notification: Int = -1): Intent = Intent(ctx, AskActivity::class.java)
+        fun retry(ctx: Context, r: Agent.Retry, notification: Int = -1): Intent = if (r.tooOld) NewVersion.page() else Intent(ctx, AskActivity::class.java)
             .putExtra(EXTRA_RETRY, Prefs.retryNonce(ctx)).putExtra(EXTRA_PROMPT, r.prompt).putExtra(EXTRA_TEXT, r.display)
-            .putExtra(EXTRA_ORIGIN, r.origin).putExtra(EXTRA_TRUSTED, r.interactive).putExtra(EXTRA_SOURCE, r.source?.name).putExtra(EXTRA_DRAFT_ONLY, r.draftOnly?.toString()).putExtra(EXTRA_NOTIFICATION, notification)
+            .putExtra(EXTRA_ORIGIN, r.origin).putExtra(EXTRA_TRUSTED, r.interactive).putExtra(EXTRA_SOURCE, r.source?.name).putExtra(EXTRA_DRAFT_ONLY, r.draftOnly?.toString()).putExtra(EXTRA_CLIENT, r.client).putExtra(EXTRA_NOTIFICATION, notification)
     }
 }

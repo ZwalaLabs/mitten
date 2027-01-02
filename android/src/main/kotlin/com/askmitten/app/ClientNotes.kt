@@ -136,6 +136,7 @@ object ClientNotes {
                 else -> "you've used today's free allowance"
             }) + ", so i couldn't look for what's pending. it's back $at."
         }
+        Endpoint.tooOld(e) -> Endpoint.TOO_OLD.lowercase()
         Endpoint.offline(ctx) -> "i'm offline, so i couldn't look for what's pending. check Wi-Fi or mobile data, then try again."
         else -> "i got no usable answer from the AI model, so i couldn't look for what's pending. try again in a minute."
     }
