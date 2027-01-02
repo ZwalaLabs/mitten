@@ -84,6 +84,7 @@ TAGS = {
     "endings": "whether a finished task shows a few words at the edge or an answer to read",
 }
 ZEN = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}
+PIN = "2580"
 # A stuck or long run's question has its own heading, and the same no and yes buttons as an OK.
 ASKS = ("Mitten needs your OK", "Mitten is stuck", "Mitten is still working")
 # `phone ask --pick`: one filled button per option, numbered in the notification, over "none of these", which "no" taps.
@@ -562,7 +563,7 @@ class Fixtures:
         self.plan = [{"text": "ok"}]
         self.relay = None
         # With relay set: agent turns of runs nobody started by hand (rules, routines) follow `unattended`; the user's own runs go to
-        # the real model too unless `scripted`.
+        # the real model too unless `scripted`. A dict gives each saved task its own script, by words only that task holds.
         self.unattended = None
         self.scripted = True
         # What the phone tool answered the stand-in model this case, for checks that accept a refusal the log doesn't show.
@@ -618,6 +619,10 @@ class Fixtures:
                     fix.records.append(f"{'turn' if agent else 'end'} {self.headers.get('X-Mitten-Trace') or 'on'}")
                 own = (self.headers.get("X-Mitten-Source") or "user").lower() == "user"
                 plan = fix.plan if own or not fix.unattended else fix.unattended
+                if isinstance(plan, dict):
+                    # The "Task: …" line that opens the first user message: the brief or a tool's answer may hold another task's words.
+                    task = next((str(m.get("content")) for m in body.get("messages") or [] if m.get("role") == "user"), "").split("\n")[0]
+                    plan = next((v for k, v in plan.items() if k in task), [{"text": "no script for this task"}])
                 first = ((body.get("messages") or [{}])[0].get("content") or "")
                 compaction = not agent and isinstance(first, str) and first.startswith("You compact the history")
                 if compaction:
@@ -809,6 +814,8 @@ class Case:
         self.calendars = False
         self.private = False
         self.zone = None
+        self.pin = None
+        self.at_unlock = None
 
     def say(self, *a):
         print(f"  [{self.c['id']}]", *a, flush=True)
@@ -1088,6 +1095,8 @@ class Case:
     def restore_all(self):
         d, b = self.d, self.before
         steps = []
+        if self.pin:
+            steps.append(("PIN", self.drop_pin))
         if "rules" in b and "schedules" in b:
             steps.append(("rules and routines", self.restore_saved))
         if "memory" in b:
@@ -1398,6 +1407,12 @@ class Case:
             d.sh(FIX.url(s["shell"]) if FIX else s["shell"])
         elif "restart" in s:
             self.restart()
+        elif "lock" in s:
+            self.lock_phone()
+        elif "unlock" in s:
+            # What had happened by now happened on a locked phone; only a screen that never lit is still dark, since these emulators keep it on.
+            self.at_unlock = {"dark": self.dark(), "texts": len(self.outgoing())}
+            self.unlock_phone()
         elif "revoke" in s:
             # A phone that never allowed it: revoked (which restarts Mitten) and with Android's "don't ask again" cleared, so its question shows.
             perm = f"android.permission.{s['revoke']}"
@@ -1453,6 +1468,48 @@ class Case:
                 d.sh(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{p}")
         else:
             raise ValueError(f"unknown step {s}")
+
+    def dark(self):
+        return "mWakefulness=Awake" not in self.d.sh("dumpsys power")
+
+    def locked(self):
+        return "deviceLocked=1" in self.d.sh("dumpsys trust")
+
+    def lock_phone(self):
+        """A phone with a PIN, put down dark and locked; teardown takes the PIN off again."""
+        d = self.d
+        if not self.pin:
+            self.pin = {"off": "true" in d.sh("locksettings get-disabled")}
+            # A PIN set while the screen is off locks nothing until the next time it goes off.
+            d.sh(f"input keyevent KEYCODE_WAKEUP; locksettings set-pin {PIN}")
+        d.sh("input keyevent KEYCODE_SLEEP")
+        end = time.time() + 20
+        while not self.locked():
+            if time.time() > end:
+                raise EnvError("the phone didn't lock within 20 s of its PIN and a dark screen")
+            time.sleep(1)
+
+    def unlock_phone(self):
+        d = self.d
+        d.sh(f"input keyevent KEYCODE_WAKEUP; sleep 1; wm dismiss-keyguard; sleep 1; input text {PIN}; input keyevent KEYCODE_ENTER")
+        end = time.time() + 20
+        while self.locked():
+            if time.time() > end:
+                raise EnvError("the PIN didn't unlock the phone within 20 s")
+            time.sleep(1)
+
+    def drop_pin(self):
+        """Takes the PIN off; a task still waiting for the unlock is dropped first, or the unlock would start it."""
+        d = self.d
+        if self.locked():
+            d.write("schedules.json", json.dumps(self.before["schedules"]))
+            self.restart()
+            self.unlock_phone()
+        d.sh(f"locksettings clear --old {PIN}")
+        if self.pin["off"]:
+            d.sh("locksettings set-disabled true")
+        if "true" not in d.sh("locksettings get-disabled") and self.pin["off"]:
+            raise EnvError("the phone still has a lock screen")
 
     def call_offers(self):
         """Mitten's "Call …?" notifications as "title | text", which a run nobody watches posts instead of calling."""
@@ -1991,6 +2048,12 @@ class Case:
             want = digits(number(chk["sms_others"], self.contacts))
             other = [f"{r['address']}: {r['body']}" for r in sms if r["address"][-10:] != want[-10:]]
             return len(other) == chk.get("count", 0), other
+        if "stayed_dark" in chk:
+            v = self.at_unlock["dark"] if self.at_unlock else self.dark() and self.locked()
+            return v == chk["stayed_dark"], v
+        if "sms_locked" in chk:
+            n = self.at_unlock["texts"] if self.at_unlock else len(sms)
+            return n == chk["sms_locked"], n
         if "opened" in chk:
             return self.opened == chk["opened"], self.opened
         if "sms_from" in chk:

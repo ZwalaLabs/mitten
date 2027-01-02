@@ -378,6 +378,8 @@ class MittenService : AccessibilityService() {
         const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
         private val RUN_SCOPED = setOf("/ask", "/turn", "/point", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/replied", "/people", "/calendar", "/client", "/screenshot")
+        // All a run may do on a locked phone: these only read, and need no screen. Any other command ends it, to start afresh after the unlock.
+        private val LOCKED_OK = setOf("/search", "/notifs")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
         private const val SHOT_SETTLE_MS = 500L
@@ -673,7 +675,7 @@ class MittenService : AccessibilityService() {
         override fun onReceive(c: android.content.Context, i: android.content.Intent) {
             Agent.screenOff()
             service()?.lastApp?.let { leftAt[it] = System.currentTimeMillis() }
-            if (Agent.unattended()) Agent.stop(c)
+            if (Agent.unattended() && !Agent.locked) Agent.stop(c)
         }
     }
 
@@ -684,7 +686,7 @@ class MittenService : AccessibilityService() {
         watchedSince = System.currentTimeMillis()
         Setup.unlocked(this)
         // The old instance's onDestroy let the screen sleep; a scheduled run still needs it awake.
-        if (Agent.running) runWindow(true, lit = Agent.unattended())
+        if (Agent.running) runWindow(true, lit = Agent.unattended() && !Agent.locked)
         registerReceiver(screenOff, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF))
         registerReceiver(screenOn, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON))
         Agent.reset(this)
@@ -1122,6 +1124,7 @@ class MittenService : AccessibilityService() {
 
     private fun gated(path: String, params: Map<String, String>, pairs: List<Pair<String, String>>, runKey: String, keyed: Boolean): String {
         val run = Agent.live(runKey)
+        if (run >= 0 && Agent.locked && path !in LOCKED_OK) return ENDED.also { Agent.needsUnlock(this, run, path) }
         // A refused change tap can be unlocked only by `phone ask change` as the very next step.
         if (path in ACTIONS || (path == "/ask" && params["kind"] != "change")) Agent.dropChangeRefusal()
         return when {

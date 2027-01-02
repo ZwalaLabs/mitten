@@ -161,6 +161,8 @@ object Runs {
 
     fun about(ctx: Context, id: String, clients: List<String>) = write(ctx) { l -> RunLog.update(l, id) { it.copy(clients = (it.clients + clients).distinct()) } }
 
+    fun drop(ctx: Context, id: String) = write(ctx) { l -> l.filter { it.id != id } }
+
     // Their page was deleted, and these answers were read from it.
     fun forget(ctx: Context, client: String) = write(ctx) { l -> l.filter { client !in it.clients } }
 

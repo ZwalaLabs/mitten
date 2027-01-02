@@ -146,6 +146,8 @@ object AgentLoop {
         current?.takeIf { it.id == id }?.why = why
     }
 
+    fun why(id: Int?) = current?.takeIf { it.id == id }?.why
+
     fun untrace() {
         current?.untraced = true
     }
