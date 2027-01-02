@@ -247,7 +247,7 @@ class MittenService : AccessibilityService() {
             "End with a reply that says when it runs. Only if the user also asked for something else to be done now, run this command again"
         // What phone chat takes as WhatsApp, spaces removed; "business" in it puts WhatsApp Business first.
         private val WHATSAPP_NAMES = setOf("whatsapp", "wa", "whatsappbusiness", "wabusiness")
-        private val NOT_IN_BATCH = setOf("ask", "done", "fail", "when", "once", "every", "cancel", "remember", "intent", "link", "chat", "call")
+        private val NOT_IN_BATCH = setOf("ask", "done", "fail", "when", "once", "every", "cancel", "pause", "resume", "remember", "intent", "link", "chat", "call")
         private const val NO_RUN = "error: no task is running"
         private const val CALL_YES = "a phone call goes through `phone call \"<who>\"`, and a call in another app through `phone call \"<who>\" --app <app>`, which check it themselves; " +
             "for someone not in contacts, a call in another app needs its own yes first: `phone ask call \"<who>\"`, or `phone ask join \"<meeting>\"` for a meeting " +
@@ -377,7 +377,7 @@ class MittenService : AccessibilityService() {
         private const val ENDED = "error: this task has ended"
         const val TYPING = "error: not done: the user is typing something to add to this task; run `phone wait 3`, then carry on with what they add"
         // Commands that ask the user or change what Mitten does; only the agent of the live run, holding its key, may send them.
-        private val RUN_SCOPED = setOf("/ask", "/turn", "/point", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/unschedule", "/remember", "/who", "/replied", "/people", "/calendar", "/client", "/screenshot")
+        private val RUN_SCOPED = setOf("/ask", "/turn", "/point", "/search", "/look", "/fail", "/intent", "/link", "/chat", "/call", "/reply", "/when", "/once", "/every", "/cancel", "/pause", "/resume", "/unschedule", "/remember", "/who", "/replied", "/people", "/calendar", "/client", "/screenshot")
         private const val OLD_PHONE = "error: phone tools are out of date; rerun scripts/install.sh"
         private const val SHEET_GONE_MS = 2_000L
         private const val SHOT_SETTLE_MS = 500L
@@ -407,10 +407,11 @@ class MittenService : AccessibilityService() {
         private const val LISTENER_MS = 10_000L
         private const val NOTIFS_OFF = "error: notification access is off for Mitten, so you can't see what came in. Don't look for it elsewhere (the shade, the user's " +
             "apps or chats) and don't ask again: say that you couldn't look, and that the switch is \"read notifications\" in Mitten's settings"
+        private const val RULE_RUNS = ", runs when such a notification arrives, at no set time"
         private const val NOTIFS_LATE = "error: notification access is on, but Android hasn't handed over the notifications yet; run `phone wait 5`, then try once more. If that fails too, say that you couldn't look yet, and to ask again in a minute"
         // Without this, asked to cancel a reminder that isn't there, it searched other apps for minutes. Said of every request and not
         // only of a cancel, it answered "bring back the morning note" with "nothing to cancel" in 3 of 4 runs.
-        private const val SAVED_ALL = "\nThat is every reminder, routine and rule there is. When the user wants one cancelled, they may name it in " +
+        private const val SAVED_ALL = "\nThat is every reminder, routine and rule there is. When the user wants one cancelled or paused, they may name it in " +
             "other words, so go by what it is about: if one fits, do it without asking; if several do, ask which; if none does, say so now and name " +
             "what is saved, and look in no other app unless the user named it."
         private const val JUST_ON = "notification access only came on now, so your reply must say that it covers only what was still in the shade."
@@ -1184,6 +1185,7 @@ class MittenService : AccessibilityService() {
         // rules, schedules and unschedule are the old verbs, kept working for prompts written before saved and cancel.
         "/saved", "/rules", "/schedules" -> SavedTasks.list(this) + SAVED_ALL
         "/cancel" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else cancelSaved(p["id"].orEmpty().trim().trimEnd('.'), run)
+        "/pause", "/resume" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else pauseSaved(p["id"].orEmpty().trim().trimEnd('.'), path == "/pause")
         "/when" -> if (!Agent.running) NO_RUN else addRule(p, run)
         "/remember" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else remember(p["text"].orEmpty(), p["replace"], run)
         "/who" -> if (!Agent.running) NO_RUN else if (Agent.halted()) STOPPED else who(p["who"].orEmpty())
@@ -2953,32 +2955,52 @@ class MittenService : AccessibilityService() {
     private fun cancelSaved(id: String, run: Int): String {
         if (!Agent.interactive) return "error: one-time tasks, routines and rules can only be cancelled in a task the user started"
         val missing = "error: nothing saved has id $id; run `phone saved`"
-        val n = Regex("r(\\d{1,6})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
+        val n = ruleNumber(id)
         if (n != null) {
             val r = Rules.load(this).firstOrNull { it.id == n } ?: return missing
-            return cancelHold("rule", "${Wording.spoken(Rules.unnamed(r))}: ${r.task}", run, ", runs when such a notification arrives, at no set time") ?: Rules.remove(this, r)
+            return cancelHold("rule", "${Wording.spoken(Rules.unnamed(r))}: ${r.task}", run, RULE_RUNS) ?: Rules.remove(this, r)
         }
         val s = Schedules.load(this).firstOrNull { it.id == id } ?: return missing
-        // Two parts of the day where people differ on the name.
-        val part = when (Schedules.parse(s.spec)?.time?.hour) {
-            null -> "at a set time"
-            4, 5 -> "at night or early in the morning"
-            in 6..11 -> "in the morning"
-            in 12..15 -> "in the afternoon"
-            16, 17 -> "in the afternoon or evening"
-            18, 19 -> "in the evening"
-            in 20..22 -> "in the evening or at night"
-            else -> "at night"
-        }
-        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}", run, (if (s.note) ", the note about the user's clients" else "") + ", runs $part") ?: Schedules.remove(this, id)
+        return cancelHold(Wording.noun(s), "${Wording.spoken(this, s)}: ${s.task}", run, runs(s)) ?: Schedules.remove(this, id)
+    }
+
+    // Two parts of the day where people differ on the name.
+    private fun runs(s: Schedules.Schedule) = (if (s.note) ", the note about the user's clients" else "") + ", runs " + when (Schedules.parse(s.spec)?.time?.hour) {
+        null -> "at a set time"
+        4, 5 -> "at night or early in the morning"
+        in 6..11 -> "in the morning"
+        in 12..15 -> "in the afternoon"
+        16, 17 -> "in the afternoon or evening"
+        18, 19 -> "in the evening"
+        in 20..22 -> "in the evening or at night"
+        else -> "at night"
+    }
+
+    private fun ruleNumber(id: String) = Regex("r(\\d{1,6})", RegexOption.IGNORE_CASE).matchEntire(id)?.groupValues?.get(1)?.toInt()
+
+    private fun pauseSaved(id: String, pause: Boolean): String {
+        if (!Agent.interactive) return "error: one-time tasks, routines and rules can only be paused or resumed in a task the user started"
+        val rule = ruleNumber(id)?.let { n -> Rules.load(this).firstOrNull { it.id == n } }
+        val s = Schedules.load(this).firstOrNull { it.id == id }
+        val what = if (rule != null) "${Wording.spoken(Rules.unnamed(rule))}: ${rule.task}" else if (s != null) "${Wording.spoken(this, s)}: ${s.task}"
+            else return "error: nothing saved has id $id; run `phone saved`, or `phone media ${if (pause) "pause" else "play"}` for music or a video"
+        // Asked to pause an evening summary that isn't saved, it paused the morning note in 11 of 12 runs, and woke a paused one in 5 of 5.
+        notMeant(if (s != null) Wording.noun(s) else "rule", what, if (s != null) runs(s) else RULE_RUNS, if (pause) "paused" else "resumed")?.let { return it }
+        if (Agent.halted()) return STOPPED
+        if (rule != null) Rules.setPaused(this, rule, pause) else Schedules.setPaused(this, id, pause)
+        // Named, as with the list alone it once told the user that another one runs again.
+        return (if (pause) "paused \"$what\": it stays saved and won't run until the user asks for it again (`phone resume $id`)\n" else "\"$what\" runs again\n" + if (rule != null) Rules.asleep(this) else "") + SavedTasks.list(this)
     }
 
     // Why this one stays, or null to cancel it. about: what its own words leave out, for the check alone.
     private fun cancelHold(noun: String, what: String, run: Int, about: String): String? {
         if (Prefs.askFirst(this)) return Agent.ask(this, "Delete this $noun? $what", 180, run, kind = "delete").let { if (it == "approved") null else "${AgentLoop.DECLINE} deleting it ($it)" }
-        if (Agent.cancelsAnother(this, "$noun, $what$about")) return "not cancelled: the user asked for a different one, and this is \"$what\". Unless another one in `phone saved` is it, say that there is none and name what is saved."
+        notMeant(noun, what, about, "cancelled")?.let { return it }
         return if (Agent.halted()) STOPPED else null
     }
+
+    private fun notMeant(noun: String, what: String, about: String, done: String): String? = if (!Agent.meansAnother(this, "$noun, $what$about")) null
+        else "not $done: the user asked for a different one, and this is \"$what\". Unless another one in `phone saved` is it, say that there is none and name what is saved."
 
     private fun remember(raw: String, replace: String?, run: Int): String {
         // A run started by a notification could be steered by its text into saving something, so only the user's own tasks may save.

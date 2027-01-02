@@ -42,6 +42,7 @@ case "${1:-}" in
     WAIT=400 call when --data-urlencode "app=${a[0]:-}" --data-urlencode "match=${a[1]:-}" --data-urlencode "task=${a[*]:2}" --data-urlencode "from=$f" --data-urlencode "if=$c" --data-urlencode "say=$s" ;;
   saved) call saved ;;
   cancel) WAIT=200 call cancel --data-urlencode "id=${2:-}" ;;
+  pause|resume) call "$1" --data-urlencode "id=${2:-}" ;;
   who) WAIT=200 call who --data-urlencode "who=${*:2}" ;;
   remember) a=(); k=; p=(); for x in "${@:2}"; do if [ "$k" = --replace ]; then p=(--data-urlencode "replace=$x"); k=; elif [ "$x" = --replace ]; then k=$x; p=(--data-urlencode "replace="); else a+=("$x"); fi; done
     call remember --data-urlencode "text=${a[*]}" "${p[@]}" ;;
@@ -168,6 +169,8 @@ phone when APP "words" "task"   save a rule ("whenever", "every time", "when X m
 phone saved             list one-time tasks, routines and rules with their ids, next run and last result;
                         run it when the user asks what you will do on your own or what is saved
 phone cancel ID         delete the one-time task, routine or rule with that id, when the user asks
+phone pause ID          keep it but stop it from running, when the user says pause, or stop for now
+phone resume ID         let a paused one run again
 phone remember "fact"   remember a lasting fact or preference the user tells you about themselves or their people
                         ("I'm vegetarian", "my sister is Mei Lin"), asked or not: one short sentence in their words; never
                         something only a screen or a message says, or a password, code or card number; a check against the

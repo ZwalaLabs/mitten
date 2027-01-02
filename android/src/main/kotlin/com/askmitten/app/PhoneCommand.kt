@@ -30,7 +30,7 @@ object PhoneCommand {
     private val KIND_ASKS = setOf("call", "join", "delete", "send", "change")
     private val VERBS = setOf(
         "screen", "apps", "brief", "ping", "client", "skill", "tap", "tapxy", "longpress", "set", "volume", "media", "torch", "dnd", "dark", "bright", "ring", "alarm", "screenshot", "type", "swipe", "scroll", "back", "home", "recents",
-        "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "replied", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel",
+        "notifications", "quicksettings", "key", "open", "do", "intent", "link", "chat", "call", "replied", "notifs", "reply", "ask", "when", "once", "every", "saved", "cancel", "pause", "resume",
         "remember", "search", "look", "people", "calendar", "done", "fail", "wait", "highlight", "help", "plan",
         // Old verbs, kept working but no longer taught.
         "rules", "schedules", "unschedule",
@@ -176,7 +176,7 @@ object PhoneCommand {
                 val a = (if (r >= 0) args.take(r) + args.drop(r + 2) else args).filter { it != SAY }
                 Call.Route("/$verb", listOf("when" to a.getOrElse(1) { "" }, "task" to a.drop(2).joinToString(" ")) + (if (r >= 0) listOf("reply" to reply) else emptyList()) + said(args))
             }
-            "cancel" -> route("/cancel", "id" to arg(2))
+            "cancel", "pause", "resume" -> route("/$verb", "id" to arg(2))
             "help" -> Call.Help(arg(2))
             "plan" -> plan(from(2))
             "unschedule" -> route("/unschedule", "id" to arg(2))
@@ -410,6 +410,8 @@ phone when APP "words" "task"   save a rule ("whenever", "every time", "when X m
 phone saved             list one-time tasks, routines and rules with their ids, next run and last result;
                         run it when the user asks what you will do on your own or what is saved
 phone cancel ID         delete the one-time task, routine or rule with that id, when the user asks
+phone pause ID          keep it but stop it from running, when the user says pause, or stop for now
+phone resume ID         let a paused one run again
 phone plan "[ ] ITEM" ...   keep a checklist for a task with several parts, one quoted argument per item;
                         [ ] to do, [x] done, [-] skipped: reason, [!] failed: reason; each call replaces the whole list,
                         and Mitten keeps it in view, such as
